@@ -30,7 +30,7 @@ Operational skills, rules, and subagents remain cleanly encapsulated within `.rn
    - Subagents reside under `.rnex/agents/` and `.rnex/plugins/<plugin>/agents/` and are invoked as subagents without external mirroring.
 
 4. **Lifecycle Hooks Integration (`.claude/settings.json`)**:
-   - Projects user-configured hooks from `rnex.yaml` into `.claude/settings.json` using Claude's native hook schema (e.g. `SessionStart`).
+   - Projects user-configured hooks from your `rnex.yaml` manifest file into `.claude/settings.json` using Claude's native hook schema (e.g. `SessionStart`).
    - Hooks are strictly opt-in; omitting `hooks` ensures `.claude/settings.json` remains clean or has managed hook entries pruned immediately.
 
 ---
@@ -57,7 +57,7 @@ rnex init --claude
 
 ## Configuration Options
 
-Configure options under `plugins.claude` in `rnex.yaml` or `.local.rnex.yaml`:
+Configure options under `plugins.claude` in your `rnex.yaml` or `.local.rnex.yaml` manifest files:
 
 ```yaml
 plugins:

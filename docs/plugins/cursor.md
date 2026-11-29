@@ -29,7 +29,7 @@ Operational skills, rules, and subagents remain cleanly encapsulated within `.rn
    - Subagents reside under `.rnex/agents/` and `.rnex/plugins/<plugin>/agents/` and are invoked as subagents without external mirroring.
 
 4. **Lifecycle Hooks Integration (`.cursor/hooks.json`)**:
-   - Projects user-configured hooks from `rnex.yaml` into `.cursor/hooks.json` (normalizing `SessionStart` to `sessionStart`).
+   - Projects user-configured hooks from your `rnex.yaml` manifest file into `.cursor/hooks.json` (normalizing `SessionStart` to `sessionStart`).
    - Hooks are strictly opt-in; omitting `hooks` ensures `.cursor/hooks.json` remains clean or is deleted if empty.
 
 ---
@@ -56,7 +56,7 @@ rnex init --cursor
 
 ## Configuration Options
 
-Configure options under `plugins.cursor` in `rnex.yaml` or `.local.rnex.yaml`:
+Configure options under `plugins.cursor` in your `rnex.yaml` or `.local.rnex.yaml` manifest files:
 
 ```yaml
 plugins:

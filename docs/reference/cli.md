@@ -21,7 +21,7 @@ rnex [global-options] <command> [command-options] [arguments]
 
 | Flag | Shorthand | Type | Description |
 |:---|:---|:---|:---|
-| `--config <file>` | `-c <file>` | string | Path to custom workspace configuration file (e.g. `/path/to/rnex.yaml`). Executes as if running from that file's directory. |
+| `--config <file>` | `-c <file>` | string | Path to custom workspace manifest file (e.g. `/path/to/rnex.yaml`). Executes as if running from that file's directory. |
 | `--help` | `-h` | boolean | Display command usage and help summary. |
 | `--version` | `-v` | boolean | Output CLI version. |
 
@@ -121,7 +121,7 @@ rnex repo add <url> [--name <name>] [--branch <branch>] [--local] [--disabled] [
 * `<url>`: Git repository URL or local repository path.
 * `--name <name>`: Custom repository name (inferred from URL basename if omitted).
 * `--branch <branch>`: Initial Git branch to checkout.
-* `--local`: Register in `.local.rnex.yaml` instead of `rnex.yaml`.
+* `--local`: Register in the `.local.rnex.yaml` local manifest file instead of `rnex.yaml`.
 * `--disabled`: Register with `enabled: false`.
 * `--readonly`: Register with `readonly: true`.
 
@@ -144,7 +144,7 @@ rnex repo set <name> [--enable|--disable] [--readonly|--readwrite] [--global|--l
 
 * `--enable` / `--disable`: Toggle active state.
 * `--readonly` / `--readwrite`: Toggle read-only flag.
-* `--local` / `--global`: Write to `.local.rnex.yaml` (default) or `rnex.yaml`.
+* `--local` / `--global`: Write to the `.local.rnex.yaml` local manifest file (default) or `rnex.yaml` manifest file.
 
 ### `rnex repo clone`
 Clones a single registered member repository into `<reposDir>/<name>` (default: `./repos/<name>`).

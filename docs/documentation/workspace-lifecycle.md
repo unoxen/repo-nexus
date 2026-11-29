@@ -5,7 +5,7 @@ description: Detailed guide for initializing, reconciling, inspecting, and manag
 
 # Workspace Lifecycle
 
-Repo Nexus provides a declarative, deterministic lifecycle for multi-repository workspaces. All workspace state flows from `rnex.yaml` and `.local.rnex.yaml`, reconciled through `rnex sync`.
+Repo Nexus provides a declarative, deterministic lifecycle for multi-repository workspaces. All workspace state flows from the `rnex.yaml` and `.local.rnex.yaml` manifest files, reconciled through `rnex sync`.
 
 ---
 
@@ -80,7 +80,7 @@ rnex status
 * Active AI provider instruction files and user skills.
 * Enabled plugins, version, and scoped directories.
 * Registered member repositories, active branch, read-only status, and clone health.
-* Configuration drift warnings if `rnex.yaml` has un-synchronized changes.
+* Configuration drift warnings if the `rnex.yaml` manifest file has un-synchronized changes.
 
 ---
 

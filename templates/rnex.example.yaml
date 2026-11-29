@@ -1,11 +1,11 @@
 # ==============================================================================
-# rnex.yaml — Repo Nexus Workspace Configuration (Exhaustive Schema Showcase)
+# rnex.yaml — Repo Nexus Workspace Manifest (Exhaustive Configuration Schema Showcase)
 # ==============================================================================
-# Central team manifest for a Repo Nexus workspace (committed to Git).
+# Central team manifest file for a Repo Nexus workspace (committed to Git).
 #
 # TWO-LEVEL CONFIGURATION:
-#   1. Team Manifest (rnex.yaml): Shared across team, tracks member repos, URLs, plugins.
-#   2. Local Overrides (.local.rnex.yaml): Machine-specific (gitignored, highest priority),
+#   1. Team Manifest (rnex.yaml): Shared manifest file across team, tracks member repos, URLs, plugins.
+#   2. Local Manifest (.local.rnex.yaml): Machine-specific local manifest file (gitignored, highest priority),
 #      overrides enable/disable states, URLs, read-only flags, or developer settings.
 
 # Workspace Metadata

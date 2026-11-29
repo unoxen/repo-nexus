@@ -44,8 +44,8 @@ my-workspace/
 │   └── hooks/                       # Git hook wrappers generated from git.hooks
 ├── .gitignore                       # Managed deterministically via git.ignore
 ├── .ignore                          # Un-ignores <reposDir>/* for code search tools
-├── rnex.yaml                        # Shared team configuration manifest
-├── .local.rnex.yaml                 # (Optional) Developer workstation overrides
+├── rnex.yaml                        # Shared workspace manifest file
+├── .local.rnex.yaml                 # (Optional) Local workstation manifest file
 │
 ├── .rnex/                           # Internal runtime harness (git-ignored)
 │   ├── ai-instructions.md           # Master compiled AI instructions router

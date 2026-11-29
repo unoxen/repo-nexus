@@ -63,7 +63,7 @@ If a command fails in any repository, `rnex exec` exits immediately with that co
 
 ## Git Hooks Automation
 
-Repo Nexus configures Git hooks declaratively through the `git.hooks` block in `rnex.yaml` (with optional workstation-specific overrides in `.local.rnex.yaml`). Dispatcher wrappers in `.git/hooks/` are installed and kept in sync automatically during `rnex init` and `rnex sync`.
+Repo Nexus configures Git hooks declaratively through the `git.hooks` block in the `rnex.yaml` manifest file (with optional workstation-specific overrides in the `.local.rnex.yaml` local manifest file). Dispatcher wrappers in `.git/hooks/` are installed and kept in sync automatically during `rnex init` and `rnex sync`.
 
 ### Configuration
 

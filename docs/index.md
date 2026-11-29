@@ -58,7 +58,7 @@ A lightweight, zero-dependency and AI-First Nexus Repository (Virtual Meta Repos
   <div class="rnex-feature-card">
     <div class="rnex-feature-icon">⚙️</div>
     <h3>Two-Level Configuration</h3>
-    <p>Commit team-wide standards in <code>rnex.yaml</code> while developers maintain personal machine overrides and private tokens in <code>.local.rnex.yaml</code>.</p>
+    <p>Commit team-wide standards in the shared manifest file <code>rnex.yaml</code> while developers maintain personal machine overrides and private tokens in the local manifest file <code>.local.rnex.yaml</code>.</p>
   </div>
   <div class="rnex-feature-card">
     <div class="rnex-feature-icon">🔄</div>

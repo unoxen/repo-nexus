@@ -90,18 +90,18 @@ This creates two major frictions:
 
 ### How does the 3-tier configuration hierarchy work?
 Repo Nexus resolves settings through a deterministic, 3-tier priority hierarchy:
-1. **Tier 1 (Highest Priority) — `.local.rnex.yaml`**: Uncommitted, developer-specific overrides on your local machine (e.g. customized paths, disabled repositories, machine-specific hooks). List values in `.local.rnex.yaml` replace the corresponding team list.
-2. **Tier 2 — `rnex.yaml`**: The committed team manifest defining active member repositories, default branches, shared plugins, and workspace lifecycle hooks.
+1. **Tier 1 (Highest Priority) — `.local.rnex.yaml`**: The uncommitted local manifest file for developer-specific overrides on your local machine (e.g. customized paths, disabled repositories, machine-specific hooks). List values in `.local.rnex.yaml` replace the corresponding team list.
+2. **Tier 2 — `rnex.yaml`**: The committed team manifest file defining active member repositories, default branches, shared plugins, and workspace lifecycle hooks.
 3. **Tier 3 (Lowest Priority) — `plugin.yaml`**: Built-in default configuration options defined within individual plugin manifests.
 
-Whenever you update configuration files, running `rnex sync` reconciles the workspace harness (`.rnex/`) and generated AI context.
+Whenever you update the manifest files, running `rnex sync` reconciles the workspace harness (`.rnex/`) and generated AI context.
 
 ### How can I skip cloning or running commands on repositories I don't work on locally?
-You can disable individual repositories locally without modifying the shared `rnex.yaml`:
+You can disable individual repositories locally without modifying the shared `rnex.yaml` manifest file:
 ```bash
 rnex repo set <repo-name> --disable --local
 ```
-This writes `enabled: false` for that repository into `.local.rnex.yaml`. Subsequent executions of `rnex clone` and `rnex exec` will automatically skip that repository on your machine while leaving the team configuration untouched.
+This writes `enabled: false` for that repository into the local manifest file `.local.rnex.yaml`. Subsequent executions of `rnex clone` and `rnex exec` will automatically skip that repository on your machine while leaving the team configuration untouched.
 
 ---
 

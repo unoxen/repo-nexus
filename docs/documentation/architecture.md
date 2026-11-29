@@ -25,11 +25,11 @@ A fully initialized Repo Nexus workspace is structured as follows:
 
 ```text
 my-workspace/
-├── .git/                            # Meta-repo Git tracking (workspace config & docs only)
+├── .git/                            # Meta-repo Git tracking (workspace manifest & docs only)
 ├── .gitignore                       # Managed deterministically via git.ignore
 ├── .ignore                          # Un-ignores <reposDir>/* for ripgrep, Claude Code, and search tools
-├── rnex.yaml                        # Team-wide workspace declaration (reposDir, repos, plugins)
-├── .local.rnex.yaml                 # (Optional) Developer workstation overrides (gitignored)
+├── rnex.yaml                        # Shared workspace manifest file (reposDir, repos, plugins)
+├── .local.rnex.yaml                 # (Optional) Local workstation manifest file (gitignored)
 │
 ├── .rnex/                           # Workspace orchestration directory (gitignored)
 │   ├── ai-instructions.md           # Master compiled AI instructions router
@@ -58,7 +58,7 @@ my-workspace/
 ## Core Architectural Pillars
 
 ### 1. Member Repository Isolation & Autonomous Git Roots (`./<reposDir>/`)
-Member repositories reside in `./<reposDir>/<name>/` (default: `./repos/<name>/`), dynamically configurable via top-level `reposDir` in `rnex.yaml` or `.local.rnex.yaml` (or via `rnex init --repos-dir <dir>`). Each repository retains its own independent `.git` directory, remote tracking branches, tags, and commit history.
+Member repositories reside in `./<reposDir>/<name>/` (default: `./repos/<name>/`), dynamically configurable via top-level `reposDir` in the `rnex.yaml` or `.local.rnex.yaml` manifest files (or via `rnex init --repos-dir <dir>`). Each repository retains its own independent `.git` directory, remote tracking branches, tags, and commit history.
 
 ::: warning Never Commit Member Repositories to Meta-Repo
 Repo Nexus automatically configures `.gitignore` in the meta-repo root with:
@@ -78,7 +78,7 @@ To ensure code search tools (ripgrep, Claude Code, VS Code search) and AI indexe
 The `.rnex/` directory encapsulates active plugins, automation hooks, and agentic context:
 * **`.rnex/ai-instructions.md`**: Master compiled AI instructions router structured in two deterministic sections:
   1. **Mandatory Execution Sequence**: Contains the pre-execution **Execution Gate** (prohibiting arbitrary scans, commands, or decisions until instructions are read), sequential plugin execution order, repository mode rules pointer (`.rnex/repos-instructions.md`), and task-scoped skills guidance.
-  2. **Plugin AI Instructions**: Sequentially lists registered plugin instructions (e.g., `1. **Mandatory**: Read and follow .rnex/plugins/<plugin>/ai-instructions.md.`) in the exact order declared in configuration (`.local.rnex.yaml` > `rnex.yaml`).
+  2. **Plugin AI Instructions**: Sequentially lists registered plugin instructions (e.g., `1. **Mandatory**: Read and follow .rnex/plugins/<plugin>/ai-instructions.md.`) in the exact order declared in the manifest files (`.local.rnex.yaml` > `rnex.yaml`).
 * **`.rnex/repos-instructions.md`**: Dedicated active member repository access matrix containing only `Path` and `Mode` (`read-write` or `read-only`), eliminating configuration overhead while strictly enforcing repository modification constraints.
 * **`.rnex/skills/`**: Core workspace-wide agentic skills owned by `rnex` (`clone-sync.md`, `batch-exec.md`, `workspace-status.md`).
 * **`.rnex/plugins/`**: Isolated directory per enabled plugin (`.rnex/plugins/<plugin-name>/`), encapsulating plugin `ai-instructions.md`, skills, rules, and commands without naming collisions.

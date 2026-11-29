@@ -17,7 +17,7 @@ GitHub Copilot operates natively within VS Code, Visual Studio, JetBrains, and G
 
 ## Configuration
 
-Enable in `rnex.yaml`:
+Enable in your `rnex.yaml` manifest file:
 
 ```yaml
 plugins:
@@ -35,7 +35,7 @@ plugins:
 | `hooks` | map | *(none)* | Strictly opt-in lifecycle hooks projected into `.github/hooks/rnex.json` (e.g. `SessionStart: ["rnex sync --quiet"]`). Cleanly removed when unconfigured. |
 | `enabled` | boolean | `true` | Enable or disable the plugin. Overridable in `.local.rnex.yaml`. |
 
-To disable locally without altering team configuration, add to `.local.rnex.yaml`:
+To disable locally without altering team configuration, add to your `.local.rnex.yaml` local manifest file:
 
 ```yaml
 plugins:

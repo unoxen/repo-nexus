@@ -1,24 +1,24 @@
 ---
 title: Configuration & Schema
-description: Comprehensive specification of rnex.yaml and .local.rnex.yaml, precedence rules, schema options, and configuration reconciliation.
+description: Comprehensive specification of the rnex.yaml and .local.rnex.yaml manifest files, precedence rules, schema options, and configuration reconciliation.
 ---
 
 # Configuration & Schema
 
-Repo Nexus uses a declarative YAML configuration system split across two layers: **Team Configuration** (`rnex.yaml`) and **Workstation Overrides** (`.local.rnex.yaml`).
+Repo Nexus declares workspace configuration across two YAML manifest files: the shared team manifest file (`rnex.yaml`) and the local workstation manifest file (`.local.rnex.yaml`), where **configuration** refers to the settings, schema, and values declared inside them.
 
 ## Two-Level Configuration Model
 
 ### 1. Team Configuration (`rnex.yaml`)
-* **Checked into Git**: Shared with all team members and CI pipelines.
+* **Checked into Git**: Shared workspace manifest file committed for all team members and CI pipelines.
 * **Establishes Defaults**: Defines member repositories, baseline plugins, and default branch settings.
 
 ### 2. Workstation Overrides (`.local.rnex.yaml`)
-* **Gitignored**: Never committed to version control.
+* **Gitignored**: Local manifest file never committed to version control.
 * **Developer Flexibility**: Enables individual engineers to disable repositories they don't work on, test experimental branches, mount workstation-local external plugins via `plugins.<name>.path`, or activate preferred editor plugins locally without polluting team configuration.
 
 ### Merging Precedence
-Settings in `.local.rnex.yaml` take precedence over `rnex.yaml`:
+Settings in the local manifest file `.local.rnex.yaml` take precedence over the shared manifest file `rnex.yaml`:
 1. If a key is present in `.local.rnex.yaml`, its value overrides the value in `rnex.yaml`.
 2. Repositories and plugins are merged by name: disabling a repository in `.local.rnex.yaml` (`enabled: false`) overrides `enabled: true` in `rnex.yaml`, and setting `plugins.<name>.path` in `.local.rnex.yaml` overrides `path` in `rnex.yaml`.
 
@@ -196,7 +196,7 @@ codeWorkspace:
 |:---|:---|:---|:---|
 | `codeWorkspace.enabled` | boolean | `false` | Enables or disables `.code-workspace` generation during `rnex sync`. |
 | `codeWorkspace.name` | string | `<workspaceDir>` | Optional workspace filename (`.code-workspace` is appended automatically if omitted). Must match `^[A-Za-z0-9][A-Za-z0-9._-]*$` without `..` or path separators. Changing `name` writes the new file; remove any previously named `.code-workspace` file manually if no longer needed. |
-| `codeWorkspace.settings` | object | Default `search.exclude` | VS Code `"settings"` JSON object. When omitted from both config files, defaults to excluding `**/node_modules`, `**/.git`, and `**/.rnex`. |
+| `codeWorkspace.settings` | object | Default `search.exclude` | VS Code `"settings"` JSON object. When omitted from both manifest files, defaults to excluding `**/node_modules`, `**/.git`, and `**/.rnex`. |
 
 **Two-Level Override & Replacement Rules:**
 * `codeWorkspace.enabled` and `codeWorkspace.name` resolve independently (`.local.rnex.yaml` > `rnex.yaml`), so you can disable or rename locally without duplicating `settings`.
@@ -234,7 +234,7 @@ Plugins provide specialized AI assistant integration, agentic skills, and domain
 
 #### External Plugin Resolution (`plugins.<name>.path`)
 
-To mount an external plugin that is not bundled with Repo Nexus, provide an explicit `path:` under the plugin's entry in `rnex.yaml` or `.local.rnex.yaml`:
+To mount an external plugin that is not bundled with Repo Nexus, provide an explicit `path:` under the plugin's entry in the `rnex.yaml` or `.local.rnex.yaml` manifest files:
 
 ```yaml
 # rnex.yaml (team-shared external plugin)

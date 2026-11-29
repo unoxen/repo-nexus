@@ -29,7 +29,7 @@ Operational skills, rules, and subagents remain cleanly encapsulated within `.rn
    - Subagents reside under `.rnex/agents/` and `.rnex/plugins/<plugin>/agents/` and are invoked as subagents without external mirroring.
 
 4. **Lifecycle Hooks Integration (`.gemini/settings.json`)**:
-   - Projects user-configured hooks from `rnex.yaml` into `.gemini/settings.json` using Gemini's native hook schema (e.g. `SessionStart`).
+   - Projects user-configured hooks from your `rnex.yaml` manifest file into `.gemini/settings.json` using Gemini's native hook schema (e.g. `SessionStart`).
    - Hooks are strictly opt-in; omitting `hooks` ensures `.gemini/settings.json` remains clean or has managed hook entries pruned immediately.
 
 ---
@@ -56,7 +56,7 @@ rnex init --gemini
 
 ## Configuration Options
 
-Configure options under `plugins.gemini` in `rnex.yaml` or `.local.rnex.yaml`:
+Configure options under `plugins.gemini` in your `rnex.yaml` or `.local.rnex.yaml` manifest files:
 
 ```yaml
 plugins:

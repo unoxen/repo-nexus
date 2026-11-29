@@ -23,7 +23,7 @@ It requires **zero external vector databases, embedding pipelines, or heavy MCP 
 
 ### 2. Multi-Repo Context Engineering & Autonomy (`rules/behavioral.md`)
 - Guidelines tailored specifically for multi-repo virtual workspaces:
-  - Always read workspace configuration (`.local.rnex.yaml` and `rnex.yaml`) first.
+  - Always read the workspace manifest files (`.local.rnex.yaml` and `rnex.yaml`) first.
   - Respect member repository autonomy (`<reposDir>/<name>/`, configured via `reposDir`).
   - Follow the deterministic 3-step retrieval protocol: B-Tree Root Router (`<wikiDir>/<indexFile>`) $\to$ Domain Shard (`<wikiDir>/<shard>.md`) $\to$ In-Place Source Document.
   - Perform Git commits directly inside individual member repositories.
@@ -71,7 +71,7 @@ rnex plugin enable --local llm-wiki
 
 ## Configuration Options
 
-Configure options under `plugins.llm-wiki` in `rnex.yaml` or `.local.rnex.yaml`:
+Configure options under `plugins.llm-wiki` in the `rnex.yaml` or `.local.rnex.yaml` manifest files:
 
 ```yaml
 plugins:
@@ -119,7 +119,7 @@ The `sources` and `exclude` settings define where the LLM Wiki discovers and fil
 - **Recursive Globs (e.g. `"repos/**/README.md"`, `"**/.DS_Store"`)**: Pure POSIX `/bin/sh` pattern resolution matches files at arbitrary directory depths. Always quote globs containing `*` in YAML.
 - **Exclusion Filtering (`exclude`)**: Accepts the exact same syntax as `sources` (file paths, directory paths, and glob/globstar patterns). Defaults to `[]` (nothing excluded by default).
 - **Active Repository Filtering**: Any resolved path located within `<reposDir>/<name>/` (default `repos/<name>/`) is checked against member repository status. If a repository is disabled (`enabled: false`) in `rnex.yaml` or `.local.rnex.yaml`, its files are automatically excluded.
-- **Two-Level Configuration Precedence**: If `sources` or `exclude` is declared in `.local.rnex.yaml`, it completely overrides the corresponding list defined in `rnex.yaml`.
+- **Two-Level Configuration Precedence**: If `sources` or `exclude` is declared in the local manifest file `.local.rnex.yaml`, it completely overrides the corresponding list defined in `rnex.yaml`.
 
 ---
 
@@ -162,7 +162,7 @@ rnex plugin llm-wiki ingest --quiet
 
 Repo Nexus enforces a strict **zero-hidden-hooks** architecture: `rnex sync` reconciles workspace state and projects user skills into configured AI assistants, but **never** runs automatic or implicit document ingestion without explicit user declaration.
 
-To execute wiki ingestion automatically at the end of each `rnex sync`, declare the lifecycle hook under `rnexHooks.afterSync` in `rnex.yaml` or `.local.rnex.yaml`:
+To execute wiki ingestion automatically at the end of each `rnex sync`, declare the lifecycle hook under `rnexHooks.afterSync` in the `rnex.yaml` or `.local.rnex.yaml` manifest files:
 
 ```yaml
 # ==============================================================================
@@ -217,7 +217,7 @@ Autonomous AI coding agents navigate the wiki using a deterministic 3-step retri
 
 ## Automated Git Hooks Integration
 
-Integrate wiki integrity checks into your Git workflow using declarative `git.hooks` configuration in `rnex.yaml`:
+Integrate wiki integrity checks into your Git workflow using declarative `git.hooks` configuration in your `rnex.yaml` manifest file:
 
 ```yaml
 git:

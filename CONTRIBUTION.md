@@ -139,7 +139,7 @@ Plugins can define executable POSIX `/bin/sh` scripts under `hooks/` to intercep
 - Read-only commands (`status`, `list`, `completion`) bypass lifecycle hooks.
 - **Hook Environment Variables**:
   - `RNEX_ROOT`: Absolute path to the workspace root.
-  - `RNEX_CONFIG_MERGED`: Path to the merged `rnex.yaml`.
+  - `RNEX_CONFIG_MERGED`: Path to the merged `rnex.yaml` manifest file.
   - `RNEX_PLUGIN_DIR`: Path to the active plugin directory (`.rnex/plugins/<name>/`).
   - `RNEX_CMD`: Name of the command being executed.
   - `RNEX_ARGS`: Arguments passed to the command.

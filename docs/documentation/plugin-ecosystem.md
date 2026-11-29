@@ -7,14 +7,14 @@ description: Modular plugin architecture for Repo Nexus, multi-provider AI conte
 
 Repo Nexus includes an extensible, modular plugin engine designed to equip multi-repo workspaces with AI assistant integrations, standardized skills, agent workflows, and shared context protocols.
 
-Each plugin is self-contained and managed declaratively via `rnex.yaml` or workstation-specific overrides in `.local.rnex.yaml`.
+Each plugin is self-contained and managed declaratively via the `rnex.yaml` manifest file or workstation-specific overrides in the `.local.rnex.yaml` local manifest file.
 
 ---
 
 ## Core Architecture
 
 ### 1. Scoped Isolation (`.rnex/plugins/<plugin-name>/`)
-When a plugin is enabled in `rnex.yaml` (or `.local.rnex.yaml`), its rules, instructions, commands, hooks, and skills are scoped directly under `.rnex/plugins/<plugin-name>/`. This keeps workspace root directories clean and avoids naming collisions between plugins while tracking active plugin configuration in `rnex.yaml`.
+When a plugin is enabled in `rnex.yaml` (or `.local.rnex.yaml`), its rules, instructions, commands, hooks, and skills are scoped directly under `.rnex/plugins/<plugin-name>/`. This keeps workspace root directories clean and avoids naming collisions between plugins while tracking active plugin configuration in the `rnex.yaml` manifest file.
 
 ### 2. Complete Member Repository Autonomy
 Member repositories live in the configured `reposDir` (default: `./repos/`) and remain 100% clean and untouched with zero `.rnex/` directories inside member trees. All workspace orchestration, caches, and sync metadata reside exclusively within `.rnex/` at the workspace root.
@@ -101,7 +101,7 @@ External plugins are configured canonicalizing the location via the per-plugin *
 When a plugin declares a `path`, Repo Nexus treats that directory as the plugin bundle's source of truth. Running `rnex sync` (or `rnex plugin enable <name>`) reads the plugin's `plugin.yaml` manifest, projects its `ai-instructions.md` into `.rnex/plugins/<name>/ai-instructions.md` (registering it in Section 2 of `.rnex/ai-instructions.md`), links or copies its `skills/` to `.rnex/plugins/<name>/skills/`, hooks its CLI scripts into `rnex plugin <name> <cmd>`, and registers its lifecycle hooks.
 
 ### Team-Shared External Plugin (`rnex.yaml`)
-In shared team workspaces, commit external plugin references to `rnex.yaml` using relative paths or submodule locations:
+In shared team workspaces, commit external plugin references to the `rnex.yaml` manifest file using relative paths or submodule locations:
 
 ```yaml
 # rnex.yaml
@@ -121,7 +121,7 @@ plugins:
 ```
 
 ### Workstation-Local Plugin Override (`.local.rnex.yaml`)
-Developers can test or enable personal external plugins locally, or override the source path of an existing team plugin without modifying the version-controlled `rnex.yaml`:
+Developers can test or enable personal external plugins locally in `.local.rnex.yaml`, or override the source path of an existing team plugin without modifying the version-controlled `rnex.yaml` manifest file:
 
 ```yaml
 # .local.rnex.yaml

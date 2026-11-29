@@ -30,7 +30,7 @@ Operational skills, rules, and subagents remain cleanly encapsulated within `.rn
    - Subagents reside under `.rnex/agents/` and `.rnex/plugins/<plugin>/agents/` and are invoked as subagents without external mirroring.
 
 4. **Lifecycle Hooks Integration (`.codex/hooks.json`)**:
-   - Projects user-configured hooks from `rnex.yaml` into `.codex/hooks.json` using Codex's native hook schema (e.g. `SessionStart`).
+   - Projects user-configured hooks from your `rnex.yaml` manifest file into `.codex/hooks.json` using Codex's native hook schema (e.g. `SessionStart`).
    - Hooks are strictly opt-in; omitting `hooks` ensures `.codex/hooks.json` remains clean or is deleted if empty.
 
 ---
@@ -57,7 +57,7 @@ rnex init --codex
 
 ## Configuration Options
 
-Configure options under `plugins.codex` in `rnex.yaml` or `.local.rnex.yaml`:
+Configure options under `plugins.codex` in your `rnex.yaml` or `.local.rnex.yaml` manifest files:
 
 ```yaml
 plugins:

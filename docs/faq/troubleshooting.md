@@ -12,7 +12,7 @@ Practical diagnostic guidance and step-by-step solutions for everyday multi-repo
 ## Troubleshooting Common Issues
 
 ### 1. "Configuration drift detected" or "Run rnex sync"
-* **Cause**: `rnex.yaml` or `.local.rnex.yaml` was modified, but the workspace harness (`.rnex/`), AI instructions, or Git hook dispatchers have not been reconciled.
+* **Cause**: The `rnex.yaml` or `.local.rnex.yaml` manifest file was modified, but the workspace harness (`.rnex/`), AI instructions, or Git hook dispatchers have not been reconciled.
 * **Solution**: Run `rnex sync`.
 
 ### 2. Search tools or AI assistants cannot find files inside configured repository directory (`<reposDir>/`)
@@ -24,7 +24,7 @@ Practical diagnostic guidance and step-by-step solutions for everyday multi-repo
 * **Solution**: Verify access via standard Git (`git ls-remote <url>`), then retry `rnex repo clone <name>` or `rnex clone`.
 
 ### 4. How do I temporarily disable a repository on my machine without affecting teammates?
-* **Solution**: Run `rnex repo set <name> --disable --local`. This writes `enabled: false` into `.local.rnex.yaml` without touching the shared `rnex.yaml`.
+* **Solution**: Run `rnex repo set <name> --disable --local`. This writes `enabled: false` into the local manifest file `.local.rnex.yaml` without touching the shared `rnex.yaml` manifest file.
 
 ### 5. Repository directory mismatch or unexpected clone location
 * **Cause**: A custom `reposDir` setting in `.local.rnex.yaml` overrides `rnex.yaml`, or a custom directory was provided during `rnex init --repos-dir <dir>`.
@@ -35,7 +35,7 @@ Practical diagnostic guidance and step-by-step solutions for everyday multi-repo
 * **Solution**: Inspect the console output to find which repository reported `[✗]`. Navigate into that repository (`cd repos/<name>`) to troubleshoot and resolve the issue, or temporarily disable the failing repository locally if it is not relevant to your current workflow (`rnex repo set <name> --disable --local`).
 
 ### 7. A member repository is skipped during `rnex clone` or `rnex exec`
-* **Cause**: The repository is marked as disabled in your local `.local.rnex.yaml` or in the team manifest `rnex.yaml`.
+* **Cause**: The repository is marked as disabled in your local manifest file `.local.rnex.yaml` or in the team manifest file `rnex.yaml`.
 * **Solution**: Run `rnex status` to view current repository states. Re-enable the repository using `rnex repo set <name> --enable --local` (or `--global`) and run `rnex sync`.
 
 ### 8. `rnex plugin llm-wiki ingest <path>` reports path validation errors

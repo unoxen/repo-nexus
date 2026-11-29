@@ -28,7 +28,7 @@ A lightweight, zero-dependency and AI-First **Nexus Repository (Virtual Meta Rep
 > - 📐 **[Architecture](https://unoxen.github.io/repo-nexus/documentation/architecture)** & **[Why Repo Nexus?](https://unoxen.github.io/repo-nexus/introduction/why-rnex)** — Virtual Meta-Repo model, directory layout, and design rationale
 > - 💻 **[CLI Reference](https://unoxen.github.io/repo-nexus/reference/cli)** — Complete command syntax, global flags, batch execution (`rnex exec`), and Git hooks
 > - 🧩 **[Plugins Guide](https://unoxen.github.io/repo-nexus/documentation/plugin-ecosystem)** — AI provider integrations (Claude, Codex, Copilot, Cursor, Gemini, Windsurf) and LLM Wiki
-> - ⚙️ **[Configuration Schema](https://unoxen.github.io/repo-nexus/documentation/configuration)** — Two-level `rnex.yaml` and `.local.rnex.yaml` specification
+> - ⚙️ **[Configuration Schema](https://unoxen.github.io/repo-nexus/documentation/configuration)** — Two-level manifest specification (`rnex.yaml` and `.local.rnex.yaml`)
 > - ❓ **[Frequently Asked Questions (FAQ)](https://unoxen.github.io/repo-nexus/faq/general)** — Common questions, Git submodule differences, and context strategies
 
 ---
@@ -61,7 +61,7 @@ A lightweight, zero-dependency and AI-First **Nexus Repository (Virtual Meta Rep
 ## Context Sync & Key Principles
 
 1. **Configuration as Single Source of Truth**:
-   Every agent workflow and command starts by reading the configuration files. `.local.rnex.yaml` takes **highest priority** over `rnex.yaml`. Top-level `reposDir` configures where member repositories reside (default: `repos`).
+   Every agent workflow and command starts by reading the manifest files. `.local.rnex.yaml` takes **highest priority** over `rnex.yaml`. Top-level `reposDir` configures where member repositories reside (default: `repos`).
 
 2. **No Git Submodules (Complete Repository Autonomy)**:
    Member repositories are cloned directly into your configured `reposDir` (default: `./repos/<name>`). The root workspace `.gitignore` dynamically ignores the configured `reposDir/`, ensuring the workspace repository never tracks or interferes with member Git histories, remotes, branches, or commits.
@@ -155,7 +155,7 @@ repo-nexus/
 ├── plugins/                        # Built-in scoped workspace plugins with independent tests
 ├── skills/                         # Core workspace agentic skills
 ├── templates/
-│   └── rnex.example.yaml           # Full config reference with examples
+│   └── rnex.example.yaml           # Full manifest template with configuration examples
 ├── AGENTS.md                       # Routing-only universal AI instructions
 ├── CHANGELOG.md                    # Release history and migration notes
 ├── CONTRIBUTION.md                 # POSIX standards, testing setup, and plugin contract
