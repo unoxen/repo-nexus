@@ -1,0 +1,96 @@
+# =============================================================================
+# File: .github/workflows/vscode-ci.yml
+# Architectural Layer: VS Code Extension Continuous Integration
+# Single Responsibility: Validate dependencies, strict TypeScript types,
+# esbuild bundling, `.vscodeignore` allowlist hygiene, and `.vsix` packaging
+# for `editors/vscode/` on pull requests and main-branch pushes.
+#
+# Security: Least-privilege `contents: read` permissions, isolated lockfile
+# verification (`npm ci` + `npm audit`), and zero secret access.
+# =============================================================================
+
+name: VS Code Extension CI
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'editors/vscode/**'
+      - 'LICENSE'
+      - '.github/workflows/vscode-ci.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'editors/vscode/**'
+      - 'LICENSE'
+      - '.github/workflows/vscode-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vscode-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Typecheck, Bundle & Package VSIX
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: editors/vscode
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+          cache-dependency-path: 'editors/vscode/package-lock.json'
+
+      - name: Install Isolated Dependencies
+        run: npm ci
+
+      - name: Audit Extension Dependencies
+        run: npm audit --audit-level=moderate
+
+      - name: Run Strict TypeScript Check
+        run: npm run typecheck
+
+      - name: Bundle Extension
+        run: npm run build
+
+      - name: Verify VSIX File Allowlist
+        run: |
+          set -eu
+          MANIFEST_FILES="$(npx --no-install @vscode/vsce ls)"
+          printf '%s\n' "$MANIFEST_FILES"
+          if printf '%s\n' "$MANIFEST_FILES" | grep -Eq '^(node_modules|src)/'; then
+            echo "::error::Forbidden source or node_modules files detected in VSIX allowlist."
+            exit 1
+          fi
+
+      - name: Package VSIX Artifact
+        run: |
+          set -eu
+          rm -f ./*.vsix
+          npm run package
+          node -e '
+            const ext = require("./dist/extension.js");
+            if (typeof ext.activate !== "function" || typeof ext.deactivate !== "function") {
+              throw new Error("Bundled dist/extension.js must export activate() and deactivate()");
+            }
+          '
+
+      - name: Upload VSIX Artifact for Manual Testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-nexus-vscode-vsix
+          path: editors/vscode/*.vsix
+          if-no-files-found: error
+          retention-days: 14

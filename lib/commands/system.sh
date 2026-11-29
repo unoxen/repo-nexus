@@ -28,7 +28,8 @@ cmd_install() {
 
   mkdir -p "$_install_dir"
   if [ "$_src_root" != "$_install_dir" ]; then
-    rm -rf "${_install_dir:?}/docs"
+    # Purge non-runtime directories (docs/, editors/) if left over from an older install
+    rm -rf "${_install_dir:?}/docs" "${_install_dir:?}/editors"
     cp "$_source_cli" "$_install_dir/rnex"
     [ -f "$_src_root/package.json" ] && cp "$_src_root/package.json" "$_install_dir/package.json"
     for _asset in lib templates plugins skills; do

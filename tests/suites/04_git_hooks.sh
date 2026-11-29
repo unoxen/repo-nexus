@@ -974,6 +974,83 @@ git -C "$TEST_MAINT_WS" diff --quiet package.json || { fail "package.json left d
 pass
 
 # --------------------------------------------------------------------------
+run_test "Maintainer git hooks & CI workflows: skip CLI bumps/publishes for docs/ and editors/, ignore vscode-v* tags"
+_v102_sha="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.2^{commit}")"
+
+# 1. docs/-only commit must NOT bump root package.json or create a CLI tag
+sleep 1
+mkdir -p "$TEST_MAINT_WS/docs"
+echo "# Documentation update" > "$TEST_MAINT_WS/docs/guide.md"
+git -C "$TEST_MAINT_WS" add docs/guide.md
+git -C "$TEST_MAINT_WS" commit -m "docs: update guide" >/dev/null
+_v_docs="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
+[ "$_v_docs" = "1.0.2" ] || { fail "docs/-only commit bumped root package.json to $_v_docs"; exit 1; }
+! git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.3" >/dev/null 2>&1 || { fail "docs/-only commit created tag v1.0.3"; exit 1; }
+
+# 2. editors/-only commit (including editors/vscode/package.json & .gitattributes) must NOT bump root package.json
+sleep 1
+mkdir -p "$TEST_MAINT_WS/editors/vscode"
+cat << 'EOF_EXT_PKG' > "$TEST_MAINT_WS/editors/vscode/package.json"
+{
+  "name": "repo-nexus-vscode",
+  "version": "0.1.0"
+}
+EOF_EXT_PKG
+echo "editors/** -linguist-detectable" > "$TEST_MAINT_WS/.gitattributes"
+git -C "$TEST_MAINT_WS" add editors/vscode/package.json .gitattributes
+git -C "$TEST_MAINT_WS" commit -m "feat(vscode): bump extension to 0.1.0" >/dev/null
+_v_editors="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
+[ "$_v_editors" = "1.0.2" ] || { fail "editors/-only commit bumped root package.json to $_v_editors"; exit 1; }
+! git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.3" >/dev/null 2>&1 || { fail "editors/-only commit created tag v1.0.3"; exit 1; }
+
+# 3. Amending an editors/-only commit must NOT bump root package.json or hijack prior v1.0.2 tag
+echo "# Extension README" > "$TEST_MAINT_WS/editors/vscode/README.md"
+git -C "$TEST_MAINT_WS" add editors/vscode/README.md
+git -C "$TEST_MAINT_WS" commit --amend -m "feat(vscode): bump extension to 0.1.0 with readme" >/dev/null
+_v102_after_amend="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.2^{commit}")"
+[ "$_v102_sha" = "$_v102_after_amend" ] || { fail "Amending editors/-only commit hijacked v1.0.2 tag"; exit 1; }
+
+# 4. vscode-v* tags are completely ignored by maintainer hooks
+git -C "$TEST_MAINT_WS" tag -a "vscode-v0.1.0" -m "Release vscode-v0.1.0"
+_vscode_tag_sha="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/vscode-v0.1.0^{commit}")"
+printf 'vscode-v0.1.0\n' > "$TEST_MAINT_WS/.git/PENDING_VERSION_TAG"
+echo "# More docs" >> "$TEST_MAINT_WS/docs/guide.md"
+git -C "$TEST_MAINT_WS" add docs/guide.md
+git -C "$TEST_MAINT_WS" commit -m "docs: more docs" >/dev/null
+_vscode_tag_after="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/vscode-v0.1.0^{commit}")"
+[ "$_vscode_tag_sha" = "$_vscode_tag_after" ] || { fail "post-commit altered vscode-v0.1.0 tag"; exit 1; }
+
+# 5. Mixed or CLI commit still bumps root package.json to 1.0.3 and creates v1.0.3 while preserving vscode-v0.1.0
+sleep 1
+echo "cli change" > "$TEST_MAINT_WS/cli_feature.sh"
+git -C "$TEST_MAINT_WS" add cli_feature.sh
+git -C "$TEST_MAINT_WS" commit -m "feat(cli): add cli_feature" >/dev/null
+_v_cli="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
+[ "$_v_cli" = "1.0.3" ] || { fail "Expected CLI commit to bump root version to 1.0.3, got: $_v_cli"; exit 1; }
+git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.3" >/dev/null || { fail "CLI commit did not create tag v1.0.3"; exit 1; }
+[ "$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/vscode-v0.1.0^{commit}")" = "$_vscode_tag_sha" ] || { fail "CLI commit altered vscode-v0.1.0 tag"; exit 1; }
+
+# 6. Verify CI & release workflow contracts exclude docs/, editors/, and vscode-v* tags
+grep -q "':!docs'" "$DIR/.github/workflows/ci.yml" || { fail "ci.yml missing ':!docs' path exclusion"; exit 1; }
+grep -q "':!editors'" "$DIR/.github/workflows/ci.yml" || { fail "ci.yml missing ':!editors' path exclusion"; exit 1; }
+grep -q "'!vscode-\\*'" "$DIR/.github/workflows/ci.yml" || { fail "ci.yml missing '!vscode-*' tag exclusion"; exit 1; }
+! grep -Eq "tags:[[:space:]]*\\[[[:space:]]*'v\\*'[[:space:]]*\\]" "$DIR/.github/workflows/ci.yml" || { fail "ci.yml still uses bare 'v*' tag filter that matches vscode-v*"; exit 1; }
+grep -q "vscode-\\*" "$DIR/.github/workflows/release.yml" || { fail "release.yml missing explicit vscode-* tag guard"; exit 1; }
+
+# 7. Verify independent VS Code CI & multi-registry release workflow contracts (vscode-ci.yml & vscode-release.yml)
+[ -f "$DIR/.github/workflows/vscode-ci.yml" ] || { fail "vscode-ci.yml missing"; exit 1; }
+[ -f "$DIR/.github/workflows/vscode-release.yml" ] || { fail "vscode-release.yml missing"; exit 1; }
+grep -q "working-directory: editors/vscode" "$DIR/.github/workflows/vscode-ci.yml" || { fail "vscode-ci.yml missing working-directory: editors/vscode"; exit 1; }
+grep -q "working-directory: editors/vscode" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing working-directory: editors/vscode"; exit 1; }
+grep -q "'vscode-v\\*'" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing 'vscode-v*' tag trigger"; exit 1; }
+grep -q "dry_run:" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing dry_run workflow_dispatch input"; exit 1; }
+grep -q "vsce publish" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing vsce publish step"; exit 1; }
+grep -q "ovsx@1 publish" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing ovsx publish step"; exit 1; }
+grep -q "gh release create" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing gh release create step"; exit 1; }
+! grep -Ev '^[[:space:]]*#' "$DIR/.github/workflows/vscode-ci.yml" "$DIR/.github/workflows/vscode-release.yml" | grep -Eq 'set -[a-z]*x' || { fail "Shell xtrace (set -x) forbidden in VS Code workflows to prevent secret leakage"; exit 1; }
+pass
+
+# --------------------------------------------------------------------------
 run_test "Lifecycle hooks: deprecated keys (rnex_hooks, rnex-hooks, repos_dir, code_workspace, after_sync, wiki_dir) and malformed syntax trigger errors cleanly"
 TEST_HOOK_AUDIT_WS="$TEST_TMP/hooks-audit-ws"
 mkdir -p "$TEST_HOOK_AUDIT_WS"

@@ -233,27 +233,39 @@ _stamp_val="$(cat "$TEST_CFG_EXT_WS/.rnex/sync_stamp" 2>/dev/null)"
 pass
 
 # --------------------------------------------------------------------------
-run_test "Exclude docs/ and tests/ from installations, npm packaging, and remove remaining .gitkeep files"
-# 1. Verify package.json files array excludes docs/
+run_test "Exclude docs/, editors/, and tests/ from installations, npm packaging, and Linguist detection"
+# 1. Verify package.json files array excludes docs/ and editors/
 grep -q '"docs/"' "$DIR/package.json" && { fail "package.json files array still includes docs/"; exit 1; }
+grep -q '"editors/"' "$DIR/package.json" && { fail "package.json files array includes editors/"; exit 1; }
 grep -q '"rnex"' "$DIR/package.json" || { fail "package.json missing rnex in files"; exit 1; }
 grep -q '"lib/"' "$DIR/package.json" || { fail "package.json missing lib/ in files"; exit 1; }
 grep -q '"templates/"' "$DIR/package.json" || { fail "package.json missing templates/ in files"; exit 1; }
 grep -q '"plugins/"' "$DIR/package.json" || { fail "package.json missing plugins/ in files"; exit 1; }
 grep -q '"skills/"' "$DIR/package.json" || { fail "package.json missing skills/ in files"; exit 1; }
 
-# 2. Verify .npmignore contains /docs/ and plugins/*/tests/
+# 2. Verify .npmignore excludes /docs/, /editors/, .gitattributes, and plugins/*/tests/
 grep -q '/docs/' "$DIR/.npmignore" || { fail ".npmignore missing /docs/"; exit 1; }
+grep -q '/editors/' "$DIR/.npmignore" || { fail ".npmignore missing /editors/"; exit 1; }
+grep -q '^\.gitattributes$' "$DIR/.npmignore" || { fail ".npmignore missing .gitattributes"; exit 1; }
 grep -q 'plugins/\*/tests/' "$DIR/.npmignore" || { fail ".npmignore missing plugins/*/tests/"; exit 1; }
 
-# 3. Verify no tracked .gitkeep files remain in repository
+# 3. Verify .gitattributes masks editors/** from GitHub Linguist detection
+_linguist_attr="$(git -C "$DIR" check-attr linguist-detectable -- editors/vscode/src/extension.ts 2>/dev/null || true)"
+echo "$_linguist_attr" | grep -q 'linguist-detectable: unset' || { fail ".gitattributes did not unset linguist-detectable for editors/**: got '$_linguist_attr'"; exit 1; }
+
+# 4. Verify .gitignore ignores VS Code extension build artifacts and packages
+for _ignored_path in editors/vscode/node_modules/pkg editors/vscode/dist/extension.js editors/vscode/repo-nexus-vscode-0.0.1.vsix; do
+  git -C "$DIR" check-ignore -q "$_ignored_path" || { fail ".gitignore does not ignore $_ignored_path"; exit 1; }
+done
+
+# 5. Verify no tracked .gitkeep files remain in repository
 _gitkeep_count="$(git -C "$DIR" ls-files "*.gitkeep" 2>/dev/null | wc -l | tr -d ' ')"
 [ "$_gitkeep_count" -eq 0 ] || { fail "Found $_gitkeep_count tracked .gitkeep files"; exit 1; }
 
-# 4. Verify rnex install copies runtime assets and excludes docs/ and tests/
+# 6. Verify rnex install copies runtime assets and excludes docs/, editors/, and tests/
 TEST_CLI_INST_BIN="$TEST_TMP/test-cli-inst-bin"
 TEST_CLI_INST_SHARE="$TEST_TMP/test-cli-inst-share"
-mkdir -p "$TEST_CLI_INST_BIN" "$TEST_CLI_INST_SHARE"
+mkdir -p "$TEST_CLI_INST_BIN" "$TEST_CLI_INST_SHARE/editors/vscode"
 RNEX_INSTALL_DIR="$TEST_CLI_INST_SHARE" "$DIR/rnex" install "$TEST_CLI_INST_BIN" >/dev/null
 [ -x "$TEST_CLI_INST_BIN/rnex" ] || { fail "rnex install did not create executable in bin dir"; exit 1; }
 [ -d "$TEST_CLI_INST_SHARE/lib" ] || { fail "rnex install did not copy lib/ to install dir"; exit 1; }
@@ -261,30 +273,38 @@ RNEX_INSTALL_DIR="$TEST_CLI_INST_SHARE" "$DIR/rnex" install "$TEST_CLI_INST_BIN"
 [ -d "$TEST_CLI_INST_SHARE/plugins" ] || { fail "rnex install did not copy plugins/ to install dir"; exit 1; }
 [ -d "$TEST_CLI_INST_SHARE/skills" ] || { fail "rnex install did not copy skills/ to install dir"; exit 1; }
 [ ! -d "$TEST_CLI_INST_SHARE/docs" ] || { fail "rnex install leaked docs/ into install dir"; exit 1; }
+[ ! -d "$TEST_CLI_INST_SHARE/editors" ] || { fail "rnex install leaked or retained editors/ in install dir"; exit 1; }
 [ ! -d "$TEST_CLI_INST_SHARE/plugins/claude/tests" ] || { fail "rnex install leaked tests into install dir"; exit 1; }
 
-# 5. Verify scripts/install.sh copies runtime assets and excludes docs/ and tests/
+# 7. Verify scripts/install.sh copies runtime assets and excludes docs/, editors/, and tests/
+TEST_SCRIPT_SRC="$TEST_TMP/test-script-src"
 TEST_SCRIPT_INST_BIN="$TEST_TMP/test-script-inst-bin"
 TEST_SCRIPT_INST_SHARE="$TEST_TMP/test-script-inst-share"
-mkdir -p "$TEST_SCRIPT_INST_BIN" "$TEST_SCRIPT_INST_SHARE"
-RNEX_REPO_URL="$DIR" RNEX_INSTALL_DIR="$TEST_SCRIPT_INST_SHARE" RNEX_BIN_DIR="$TEST_SCRIPT_INST_BIN" sh "$DIR/scripts/install.sh" >/dev/null
+mkdir -p "$TEST_SCRIPT_SRC/docs" "$TEST_SCRIPT_SRC/editors/vscode/src" "$TEST_SCRIPT_INST_BIN" "$TEST_SCRIPT_INST_SHARE"
+cp "$DIR/rnex" "$DIR/package.json" "$TEST_SCRIPT_SRC/"
+cp -R "$DIR/lib" "$DIR/templates" "$DIR/plugins" "$DIR/skills" "$TEST_SCRIPT_SRC/"
+printf '# docs placeholder\n' > "$TEST_SCRIPT_SRC/docs/index.md"
+printf 'export function activate() {}\n' > "$TEST_SCRIPT_SRC/editors/vscode/src/extension.ts"
+RNEX_REPO_URL="$TEST_SCRIPT_SRC" RNEX_INSTALL_DIR="$TEST_SCRIPT_INST_SHARE" RNEX_BIN_DIR="$TEST_SCRIPT_INST_BIN" sh "$DIR/scripts/install.sh" >/dev/null
 [ -x "$TEST_SCRIPT_INST_BIN/rnex" ] || { fail "scripts/install.sh did not create executable in bin dir"; exit 1; }
 [ -d "$TEST_SCRIPT_INST_SHARE/lib" ] || { fail "scripts/install.sh did not copy lib/ to install dir"; exit 1; }
 [ -d "$TEST_SCRIPT_INST_SHARE/templates" ] || { fail "scripts/install.sh did not copy templates/ to install dir"; exit 1; }
 [ -d "$TEST_SCRIPT_INST_SHARE/plugins" ] || { fail "scripts/install.sh did not copy plugins/ to install dir"; exit 1; }
 [ -d "$TEST_SCRIPT_INST_SHARE/skills" ] || { fail "scripts/install.sh did not copy skills/ to install dir"; exit 1; }
 [ ! -d "$TEST_SCRIPT_INST_SHARE/docs" ] || { fail "scripts/install.sh leaked docs/ into install dir"; exit 1; }
+[ ! -d "$TEST_SCRIPT_INST_SHARE/editors" ] || { fail "scripts/install.sh leaked editors/ into install dir"; exit 1; }
 [ ! -d "$TEST_SCRIPT_INST_SHARE/plugins/claude/tests" ] || { fail "scripts/install.sh leaked tests into install dir"; exit 1; }
 
-# 6. Verify scripts/install.sh auto-detects local repository checkout without RNEX_REPO_URL
+# 8. Verify scripts/install.sh auto-detects local repository checkout without RNEX_REPO_URL
 TEST_LOCAL_INST_BIN="$TEST_TMP/test-local-inst-bin"
 TEST_LOCAL_INST_SHARE="$TEST_TMP/test-local-inst-share"
 mkdir -p "$TEST_LOCAL_INST_BIN" "$TEST_LOCAL_INST_SHARE"
 RNEX_INSTALL_DIR="$TEST_LOCAL_INST_SHARE" RNEX_BIN_DIR="$TEST_LOCAL_INST_BIN" sh "$DIR/scripts/install.sh" >/dev/null
 [ -x "$TEST_LOCAL_INST_BIN/rnex" ] || { fail "scripts/install.sh local checkout mode did not create executable"; exit 1; }
 [ -d "$TEST_LOCAL_INST_SHARE/plugins" ] || { fail "scripts/install.sh local checkout mode did not copy plugins/"; exit 1; }
+[ ! -d "$TEST_LOCAL_INST_SHARE/editors" ] || { fail "scripts/install.sh local checkout mode leaked editors/"; exit 1; }
 
-# 7. Verify zero obsolete toolkit/ path references remain in core scripts, lib, plugins, and tests
+# 9. Verify zero obsolete toolkit/ path references remain in core scripts, lib, plugins, and tests
 if grep -rnE '(^|[^a-zA-Z0-9_-])toolkit/' "$DIR/rnex" "$DIR/lib" "$DIR/scripts" "$DIR/plugins" "$DIR/tests/test_cli.sh" "$DIR/tests/test_helper.sh" "$DIR/.npmignore" >/dev/null 2>&1; then
   fail "Obsolete 'toolkit/' path reference found in scripts, lib, or tests"; exit 1
 fi

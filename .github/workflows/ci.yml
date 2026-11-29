@@ -1,9 +1,27 @@
+# =============================================================================
+# File: .github/workflows/ci.yml
+# Architectural Layer: CLI Continuous Integration & Package Publishing
+# Single Responsibility: Lint, test, and publish the POSIX `rnex` CLI package
+# to npm and GitHub Packages when CLI-relevant paths change.
+#
+# Isolation Contract:
+# - Uses a fast `changes` path-filter job (instead of top-level `paths-ignore`)
+#   so GitHub Branch Protection checks resolve cleanly as Skipped (never stuck
+#   in "Waiting for status") on PRs touching only `docs/**` or `editors/**`.
+# - Restricts tag triggers to `v[0-9]*` (`!vscode-*`) so `vscode-v*` extension
+#   release tags never trigger CLI CI or npm/GitHub Packages publishing.
+# - Enforces a defense-in-depth path & tag guard inside `publish` prior to
+#   invoking `npm`.
+# =============================================================================
+
 name: CI
 
 on:
   push:
     branches: [ main, master ]
-    tags: [ 'v*' ]
+    tags:
+      - 'v[0-9]*'
+      - '!vscode-*'
   pull_request:
     branches: [ main, master ]
 
@@ -11,8 +29,93 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect CLI Path Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      cli_changed: ${{ steps.filter.outputs.cli_changed }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Evaluate Changed Paths Against Non-CLI Exclusions
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          HEAD_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+
+          # Reject VS Code extension tags immediately (managed by vscode-release.yml)
+          case "$REF_NAME" in
+            refs/tags/vscode-*)
+              echo "Detected VS Code extension tag ($REF_NAME); skipping CLI pipeline."
+              echo "cli_changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+
+          # Return CLI-relevant files changed between two refs (excluding docs, editors, and non-CLI workflows)
+          diff_cli_paths() {
+            git diff --name-only "$1" "$2" -- \
+              . \
+              ':!docs' \
+              ':!editors' \
+              ':!.gitattributes' \
+              ':!.github/workflows/vscode-*' \
+              ':!.github/workflows/deploy-docs.yml'
+          }
+
+          CLI_CHANGED="true"
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            if git rev-parse --verify --quiet "origin/${BASE_REF}^{commit}" >/dev/null; then
+              MERGE_BASE="$(git merge-base "origin/${BASE_REF}" "$HEAD_SHA" || true)"
+              if [ -n "$MERGE_BASE" ]; then
+                CHANGED_FILES="$(diff_cli_paths "$MERGE_BASE" "$HEAD_SHA")"
+                if [ -z "$CHANGED_FILES" ]; then
+                  CLI_CHANGED="false"
+                fi
+              fi
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            case "$REF_NAME" in
+              refs/tags/v[0-9]*)
+                PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${HEAD_SHA}^" 2>/dev/null || true)"
+                if [ -n "$PREV_TAG" ]; then
+                  CHANGED_FILES="$(diff_cli_paths "$PREV_TAG" "$HEAD_SHA")"
+                  if [ -z "$CHANGED_FILES" ]; then
+                    CLI_CHANGED="false"
+                  fi
+                fi
+                ;;
+              *)
+                if [ -n "$BEFORE_SHA" ] && \
+                   [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && \
+                   git rev-parse --verify --quiet "${BEFORE_SHA}^{commit}" >/dev/null; then
+                  CHANGED_FILES="$(diff_cli_paths "$BEFORE_SHA" "$HEAD_SHA")"
+                  if [ -z "$CHANGED_FILES" ]; then
+                    CLI_CHANGED="false"
+                  fi
+                fi
+                ;;
+            esac
+          fi
+
+          echo "CLI path changes detected: ${CLI_CHANGED}"
+          echo "cli_changed=${CLI_CHANGED}" >> "$GITHUB_OUTPUT"
+
   lint:
     name: ShellCheck Lint
+    needs: changes
+    if: needs.changes.outputs.cli_changed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -27,7 +130,8 @@ jobs:
 
   test:
     name: Automated Tests (${{ matrix.os }})
-    needs: lint
+    needs: [changes, lint]
+    if: needs.changes.outputs.cli_changed == 'true'
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -45,8 +149,15 @@ jobs:
 
   publish:
     name: Publish to npm & GitHub Packages
-    needs: [lint, test]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [changes, lint, test]
+    if: >-
+      needs.changes.outputs.cli_changed == 'true' &&
+      github.event_name == 'push' &&
+      (
+        github.ref == 'refs/heads/main' ||
+        github.ref == 'refs/heads/master' ||
+        (startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/vscode-'))
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -58,16 +169,63 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify CLI Publish Eligibility (Defense-in-Depth Guard)
+        id: publish_guard
+        env:
+          REF_NAME: ${{ github.ref }}
+          HEAD_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -eu
+
+          case "$REF_NAME" in
+            refs/tags/vscode-*)
+              echo "Skipping publish: '$REF_NAME' is a VS Code extension tag."
+              echo "eligible=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+
+          ELIGIBLE="true"
+          case "$REF_NAME" in
+            refs/tags/v[0-9]*)
+              PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${HEAD_SHA}^" 2>/dev/null || true)"
+              if [ -n "$PREV_TAG" ]; then
+                CHANGED="$(git diff --name-only "$PREV_TAG" "$HEAD_SHA" -- . ':!docs' ':!editors' ':!.gitattributes' ':!.github/workflows/vscode-*' ':!.github/workflows/deploy-docs.yml')"
+                if [ -z "$CHANGED" ]; then
+                  echo "Skipping publish: zero CLI paths changed between ${PREV_TAG} and ${REF_NAME}."
+                  ELIGIBLE="false"
+                fi
+              fi
+              ;;
+            *)
+              if [ -n "$BEFORE_SHA" ] && \
+                 [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && \
+                 git rev-parse --verify --quiet "${BEFORE_SHA}^{commit}" >/dev/null; then
+                CHANGED="$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" -- . ':!docs' ':!editors' ':!.gitattributes' ':!.github/workflows/vscode-*' ':!.github/workflows/deploy-docs.yml')"
+                if [ -z "$CHANGED" ]; then
+                  echo "Skipping publish: zero CLI paths changed between ${BEFORE_SHA} and ${HEAD_SHA}."
+                  ELIGIBLE="false"
+                fi
+              fi
+              ;;
+          esac
+
+          echo "eligible=${ELIGIBLE}" >> "$GITHUB_OUTPUT"
+
       - name: Setup Node.js
+        if: steps.publish_guard.outputs.eligible == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Update npm CLI
+        if: steps.publish_guard.outputs.eligible == 'true'
         run: npm install -g npm@latest
 
       - name: Check and Stage Publish to npm
+        if: steps.publish_guard.outputs.eligible == 'true'
         run: |
           PKG_NAME=$(node -p "require('./package.json').name")
           PKG_VERSION=$(node -p "require('./package.json').version")
@@ -83,6 +241,7 @@ jobs:
           fi
 
       - name: Publish to GitHub Packages
+        if: steps.publish_guard.outputs.eligible == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GPR_OWNER: ${{ github.repository_owner }}
@@ -94,8 +253,9 @@ jobs:
 
           CURRENT_COMMIT=$(git rev-parse HEAD)
 
-          # Backfill any missing tagged versions to GitHub Packages
-          for TAG in $(git tag -l "v*"); do
+          # Backfill any missing CLI tagged versions (v[0-9]*; never vscode-v*) to GitHub Packages
+          for TAG in $(git tag -l "v[0-9]*" --sort=version:refname); do
+            printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$' || continue
             TAG_VER="${TAG#v}"
             echo "Checking if @${OWNER}/repo-nexus@${TAG_VER} is published on GitHub Packages..."
             GPR_VER=$(npm view "@${OWNER}/repo-nexus@${TAG_VER}" version --registry=https://npm.pkg.github.com 2>/dev/null || true)

@@ -1,0 +1,8 @@
+# ============================================================================
+# .gitattributes — GitHub Linguist & Repository Metadata Rules
+# ============================================================================
+# Keep GitHub's repository language bar at Shell 100% by excluding nested
+# editor extension sources from Linguist detection, while avoiding
+# `linguist-vendored` so pull request diffs under editors/ remain expanded
+# and syntax-highlighted during code review.
+editors/** -linguist-detectable

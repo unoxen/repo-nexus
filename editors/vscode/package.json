@@ -1,0 +1,52 @@
+{
+  "name": "repo-nexus-vscode",
+  "displayName": "Repo Nexus (rnex)",
+  "description": "Visual Studio Code integration for Repo Nexus (rnex) multi-repository workspaces and shared AI context.",
+  "version": "0.0.1",
+  "publisher": "unoxen",
+  "author": "Anton Shramkov",
+  "license": "Apache-2.0",
+  "homepage": "https://unoxen.github.io/repo-nexus/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/unoxen/repo-nexus.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/unoxen/repo-nexus/issues"
+  },
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "keywords": [
+    "repo-nexus",
+    "rnex",
+    "multi-repo",
+    "meta-repository",
+    "nexus-repository",
+    "ai-context"
+  ],
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {},
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node esbuild.config.mjs",
+    "package": "vsce package --no-dependencies",
+    "vscode:prepublish": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "minimatch": "^11.0.9"
+  }
+}

@@ -9,6 +9,12 @@ node_modules/
 docs/.vitepress/dist/
 docs/.vitepress/cache/
 
+# VS Code extension build artifacts & packages
+editors/vscode/node_modules/
+editors/vscode/dist/
+editors/vscode/LICENSE
+editors/vscode/*.vsix
+
 # Todo list
 TODO.md
 

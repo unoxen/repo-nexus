@@ -1,6 +1,8 @@
-# Exclude documentation, VitePress config, cache, dist, tests, and OS artifacts from npm package
+# Exclude documentation, VitePress config, editor extensions, repo metadata, tests, and OS artifacts from npm package
 /docs/
 docs/.vitepress/
+/editors/
+.gitattributes
 plugins/*/tests/
 .DS_Store
 **/.DS_Store

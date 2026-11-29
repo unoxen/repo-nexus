@@ -1,5 +1,18 @@
 #!/bin/sh
 # shellcheck shell=sh
+# ============================================================================
+# scripts/githooks/pre-commit — Maintainer CLI Release Version Bump Hook
+#
+# Automatically bumps the root CLI patch version (`package.json` and built-in
+# `plugins/*/plugin.yaml`) and queues a `vX.Y.Z` release tag when staged CLI
+# files are committed.
+#
+# Isolation Contract:
+# - Exits early with zero version bump or tag queuing when all changed paths
+#   are confined to non-CLI scopes (`docs/`, `editors/`, `.gitattributes`,
+#   `deploy-docs.yml`, or `vscode-*` workflows).
+# - Never inspects or modifies `editors/vscode/package.json` or `vscode-v*` tags.
+# ============================================================================
 set -e
 
 # Ensure standard user & package manager bin directories are in PATH (for GUI Git clients on macOS/Linux)
@@ -37,6 +50,41 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
+# Determine whether a repository-relative path belongs exclusively to non-CLI
+# documentation or editor-extension scopes (excluded from CLI version bumps).
+is_non_cli_path() {
+  case "$1" in
+    docs/*|editors/*|.gitattributes|.github/workflows/vscode-*|.github/workflows/deploy-docs.yml)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Return 0 if at least one changed file affects the CLI package/runtime, or 1
+# when all changed files are confined to non-CLI paths (`docs/`, `editors/`, etc.).
+has_cli_changes() {
+  _diff_ref="$1"
+  if [ -n "$_diff_ref" ]; then
+    _changed_list="$(git -c core.quotepath=false diff --cached --name-only "$_diff_ref" 2>/dev/null || true)"
+  else
+    _changed_list="$(git -c core.quotepath=false diff --cached --name-only 2>/dev/null || true)"
+  fi
+  [ -n "$_changed_list" ] || return 1
+
+  printf '%s\n' "$_changed_list" | (
+    while IFS= read -r _file_path; do
+      [ -n "$_file_path" ] || continue
+      if ! is_non_cli_path "$_file_path"; then
+        exit 0
+      fi
+    done
+    exit 1
+  )
+}
+
 # Extract top-level semver version from package.json
 read_pkg_version() {
   awk '/^[ \t]*"version"[ \t]*:[ \t]*"[0-9]/ { sub(/.*"version"[ \t]*:[ \t]*"/, ""); sub(/".*/, ""); print; exit }' "$PKG_JSON"
@@ -59,19 +107,6 @@ sync_plugin_versions() {
   done
 }
 
-# If package.json top-level semver version was already explicitly bumped in the staged diff,
-# ensure all plugin manifests match and do not bump again.
-# Matches: '+' followed by whitespace, '"version"', ':', and a semver starting with a digit.
-# This prevents falsely matching script keys (e.g. "version": "./scripts/...") or dependency changes.
-if git diff --cached "$PKG_JSON" 2>/dev/null | grep -q '^[+][ ]*"version"[ ]*:[ ]*"[0-9]'; then
-  CUR_VERSION="$(read_pkg_version)"
-  if [ -n "$CUR_VERSION" ]; then
-    sync_plugin_versions "$CUR_VERSION"
-    printf 'v%s\n' "$CUR_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
-  fi
-  exit 0
-fi
-
 # Detect git commit --amend across Linux /proc, POSIX ps, and Git author date invariance
 _is_amend=0
 if [ -f "/proc/$PPID/cmdline" ]; then
@@ -92,11 +127,45 @@ if [ "$_is_amend" -eq 0 ] && [ -n "$GIT_AUTHOR_DATE" ] && git rev-parse --verify
   fi
 fi
 
+# Compute diff baseline (HEAD^ when amending a non-root commit, empty tree on root amend, Index vs HEAD otherwise)
+_diff_base=""
 if [ "$_is_amend" -eq 1 ]; then
+  if git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+    _diff_base="HEAD^"
+  else
+    _diff_base="$(git hash-object -t tree /dev/null 2>/dev/null || true)"
+  fi
+fi
+
+# Exit early without bumping root package.json or queueing CLI tags when only docs/ or editors/ changed
+if ! has_cli_changes "$_diff_base"; then
+  rm -f "$GIT_DIR/PENDING_VERSION_TAG"
+  exit 0
+fi
+
+# If package.json top-level semver version was already explicitly bumped in the staged diff,
+# ensure all plugin manifests match and do not bump again.
+# Matches: '+' followed by whitespace, '"version"', ':', and a semver starting with a digit.
+# This prevents falsely matching script keys (e.g. "version": "./scripts/...") or dependency changes.
+if git diff --cached "$PKG_JSON" 2>/dev/null | grep -q '^[+][ ]*"version"[ ]*:[ ]*"[0-9]'; then
   CUR_VERSION="$(read_pkg_version)"
   if [ -n "$CUR_VERSION" ]; then
     sync_plugin_versions "$CUR_VERSION"
     printf 'v%s\n' "$CUR_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
+  fi
+  exit 0
+fi
+
+if [ "$_is_amend" -eq 1 ]; then
+  CUR_VERSION="$(read_pkg_version)"
+  if [ -n "$CUR_VERSION" ]; then
+    sync_plugin_versions "$CUR_VERSION"
+    _cur_head="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+    _cur_tag_sha="$(git rev-parse -q --verify "refs/tags/v${CUR_VERSION}^{commit}" 2>/dev/null || true)"
+    # Only re-point v<CUR_VERSION> when HEAD actually owns that release tag (never hijack an older CLI tag)
+    if [ -z "$_cur_tag_sha" ] || [ "$_cur_tag_sha" = "$_cur_head" ]; then
+      printf 'v%s\n' "$CUR_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
+    fi
   fi
   exit 0
 fi

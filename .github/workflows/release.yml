@@ -67,6 +67,20 @@ jobs:
             exit 1
           fi
 
+          # Reject VS Code extension tags explicitly (use vscode-release.yml instead)
+          case "$INPUT_TARGET_REF" in
+            vscode-*|refs/tags/vscode-*)
+              printf '::error::Tag "%s" belongs to the VS Code extension. Use the VS Code release workflow instead.\n' "$INPUT_TARGET_REF"
+              exit 1
+              ;;
+          esac
+          case "$INPUT_RELEASE_TAG" in
+            vscode-*)
+              printf '::error::Release tag "%s" belongs to the VS Code extension. Expected CLI tag vX.Y.Z.\n' "$INPUT_RELEASE_TAG"
+              exit 1
+              ;;
+          esac
+
           # 2. Check if target_ref is an existing tag or a valid commit object
           if git show-ref --tags --quiet --verify -- "refs/tags/${INPUT_TARGET_REF}"; then
             RESOLVED_SHA="$(git rev-list -n 1 "refs/tags/${INPUT_TARGET_REF}")"

@@ -1,0 +1,10 @@
+# ============================================================================
+# .vscodeignore — Deny-by-default VSIX packaging allowlist
+# Ships strictly runtime bundle and Marketplace metadata.
+# ============================================================================
+**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE
+!dist/**

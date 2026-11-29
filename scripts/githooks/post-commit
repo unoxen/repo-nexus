@@ -1,5 +1,11 @@
 #!/bin/sh
 # shellcheck shell=sh
+# ============================================================================
+# scripts/githooks/post-commit — Maintainer CLI Release Tagging Hook
+#
+# Creates or updates `vX.Y.Z` Git tags queued by `pre-commit` for CLI releases.
+# Strictly ignores `vscode-v*` extension tags and non-CLI commits.
+# ============================================================================
 set -e
 
 # Ensure standard user & package manager bin directories are in PATH (for GUI Git clients on macOS/Linux)
@@ -25,9 +31,17 @@ if [ -f "$TAG_FILE" ]; then
   rm -f "$TAG_FILE"
 fi
 
-# Fallback: if package.json was bumped in HEAD without pre-commit queueing it
+# Ignore VS Code extension tags completely (managed independently from CLI tags)
+case "$TAG_NAME" in
+  vscode-*)
+    exit 0
+    ;;
+esac
+
+# Fallback: if root package.json top-level version was explicitly bumped in HEAD without pre-commit queueing it
 if [ -z "$TAG_NAME" ] && [ -f "$REPO_ROOT/package.json" ]; then
-  if git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null | grep -qx "package.json"; then
+  if git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null | grep -qx "package.json" && \
+     git show --format= HEAD -- package.json 2>/dev/null | grep -q '^[+][ ]*"version"[ ]*:[ ]*"[0-9]'; then
     _cur_ver="$(awk '/^[ \t]*"version"[ \t]*:[ \t]*"[0-9]/ { sub(/.*"version"[ \t]*:[ \t]*"/, ""); sub(/".*/, ""); print; exit }' "$REPO_ROOT/package.json")"
     if [ -n "$_cur_ver" ]; then
       TAG_NAME="v$_cur_ver"
@@ -35,7 +49,8 @@ if [ -z "$TAG_NAME" ] && [ -f "$REPO_ROOT/package.json" ]; then
   fi
 fi
 
-if [ -n "$TAG_NAME" ]; then
+# Only create or update canonical CLI release tags (vX.Y.Z); never touch vscode-v* tags
+if [ -n "$TAG_NAME" ] && printf '%s\n' "$TAG_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
   _head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
   _tag_sha="$(git rev-parse -q --verify "refs/tags/$TAG_NAME^{commit}" 2>/dev/null || true)"
 

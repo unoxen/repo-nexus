@@ -1,0 +1,238 @@
+# =============================================================================
+# File: .github/workflows/vscode-release.yml
+# Architectural Layer: VS Code Extension Multi-Registry Release Automation
+# Single Responsibility: Validate `vscode-vX.Y.Z` tag-to-manifest version
+# parity, build and package a deterministic `.vsix` artifact, and publish it to
+# the Visual Studio Marketplace, Open VSX Registry, and GitHub Releases.
+#
+# Security:
+# - Default `permissions: { contents: read }`; `contents: write` scoped strictly
+#   to the release job.
+# - OWASP-compliant environment variable binding (zero inline `${{ ... }}`
+#   shell interpolation) and step-scoped secret exposure (`VSCE_PAT`, `OVSX_PAT`,
+#   `GH_TOKEN`) with `set -eu` (never `set -x`) so tokens are never logged.
+# - Safe `workflow_dispatch` mode (`dry_run: true` by default) to validate the
+#   entire build, parity contract, and packaging pipeline without publishing.
+# =============================================================================
+
+name: VS Code Extension Release
+
+on:
+  push:
+    tags:
+      - 'vscode-v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Validate version check, build, and .vsix packaging without publishing externally'
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: 'Optional vscode-vX.Y.Z tag to verify/release on manual dispatch (defaults to current tag or vscode-v<package.json>)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vscode-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Verify & Publish VS Code Extension
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: editors/vscode
+
+    steps:
+      - name: Checkout Repository with Tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+          cache-dependency-path: 'editors/vscode/package-lock.json'
+
+      - name: Verify Tag-to-Manifest Version Contract
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          GITHUB_REF_SHORT: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -eu
+
+          MANIFEST_VERSION="$(node -p "require('./package.json').version")"
+          PKG_NAME="$(node -p "require('./package.json').name")"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            IS_DRY_RUN="${INPUT_DRY_RUN:-true}"
+          else
+            IS_DRY_RUN="false"
+          fi
+
+          # Determine target vscode-v* tag across tag pushes and manual workflow_dispatch runs
+          if [ -n "${INPUT_RELEASE_TAG:-}" ]; then
+            EFFECTIVE_TAG="$INPUT_RELEASE_TAG"
+          elif printf '%s\n' "$GITHUB_REF_FULL" | grep -Eq '^refs/tags/vscode-v'; then
+            EFFECTIVE_TAG="$GITHUB_REF_SHORT"
+          elif [ "$IS_DRY_RUN" = "true" ]; then
+            EFFECTIVE_TAG="vscode-v${MANIFEST_VERSION}"
+          else
+            printf '::error::Non-dry-run release requires a vscode-vX.Y.Z tag ref or release_tag input (current ref: "%s").\n' "$GITHUB_REF_FULL"
+            exit 1
+          fi
+
+          # Validate strict vscode-vX.Y.Z semantic tag syntax (prevents CLI v* crossover or command injection)
+          if ! printf '%s\n' "$EFFECTIVE_TAG" | grep -Eq '^vscode-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
+            printf '::error::Invalid VS Code extension tag "%s" (expected vscode-vX.Y.Z).\n' "$EFFECTIVE_TAG"
+            exit 1
+          fi
+
+          # When publishing for real via manual dispatch, ensure the tag exists in Git and Checkout matches it
+          if [ "$IS_DRY_RUN" != "true" ]; then
+            if ! git show-ref --tags --quiet --verify -- "refs/tags/${EFFECTIVE_TAG}"; then
+              printf '::error::Tag "%s" does not exist in Git repository.\n' "$EFFECTIVE_TAG"
+              exit 1
+            fi
+            TAG_COMMIT="$(git rev-list -n 1 "refs/tags/${EFFECTIVE_TAG}")"
+            CURRENT_COMMIT="$(git rev-parse HEAD)"
+            if [ "$TAG_COMMIT" != "$CURRENT_COMMIT" ]; then
+              git checkout --detach "$TAG_COMMIT"
+              MANIFEST_VERSION="$(node -p "require('./package.json').version")"
+              PKG_NAME="$(node -p "require('./package.json').name")"
+            fi
+          fi
+
+          # Fail-Fast Version Contract Check: tag version must strictly match editors/vscode/package.json
+          TAG_VERSION="${EFFECTIVE_TAG#vscode-v}"
+          if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ]; then
+            printf '::error::Version mismatch: tag "%s" (%s) != editors/vscode/package.json version "%s".\n' \
+              "$EFFECTIVE_TAG" "$TAG_VERSION" "$MANIFEST_VERSION"
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          case "$TAG_VERSION" in
+            *-*) IS_PRERELEASE="true" ;;
+          esac
+
+          VSIX_FILENAME="${PKG_NAME}-${MANIFEST_VERSION}.vsix"
+
+          printf 'Verified release contract: tag=%s version=%s vsix=%s dry_run=%s prerelease=%s\n' \
+            "$EFFECTIVE_TAG" "$MANIFEST_VERSION" "$VSIX_FILENAME" "$IS_DRY_RUN" "$IS_PRERELEASE"
+
+          {
+            printf 'tag=%s\n' "$EFFECTIVE_TAG"
+            printf 'version=%s\n' "$MANIFEST_VERSION"
+            printf 'vsix=%s\n' "$VSIX_FILENAME"
+            printf 'dry_run=%s\n' "$IS_DRY_RUN"
+            printf 'prerelease=%s\n' "$IS_PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Clean Install, Audit, Typecheck, Build & Package VSIX
+        env:
+          EXPECTED_VSIX: ${{ steps.meta.outputs.vsix }}
+        run: |
+          set -eu
+          rm -f ./*.vsix
+          npm ci
+          npm audit --audit-level=moderate
+          npm run typecheck
+          npm run build
+          npm run package
+
+          if [ ! -f "$EXPECTED_VSIX" ]; then
+            printf '::error::Expected VSIX artifact "%s" was not produced by npm run package.\n' "$EXPECTED_VSIX"
+            exit 1
+          fi
+
+      - name: Upload VSIX Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-nexus-vscode-${{ steps.meta.outputs.version }}-vsix
+          path: editors/vscode/${{ steps.meta.outputs.vsix }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish to Visual Studio Marketplace
+        if: steps.meta.outputs.dry_run != 'true'
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          VSIX_FILE: ${{ steps.meta.outputs.vsix }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -eu
+          if [ -z "${VSCE_PAT:-}" ]; then
+            echo "::error::Missing required repository secret VSCE_PAT for Visual Studio Marketplace publishing."
+            exit 1
+          fi
+
+          set -- npx --no-install @vscode/vsce publish --packagePath "$VSIX_FILE" -p "$VSCE_PAT"
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            set -- "$@" --pre-release
+          fi
+          "$@"
+
+      - name: Publish to Open VSX Registry
+        if: steps.meta.outputs.dry_run != 'true'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          VSIX_FILE: ${{ steps.meta.outputs.vsix }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -eu
+          if [ -z "${OVSX_PAT:-}" ]; then
+            echo "::error::Missing required repository secret OVSX_PAT for Open VSX publishing."
+            exit 1
+          fi
+
+          set -- npx --yes ovsx@1 publish "$VSIX_FILE" -p "$OVSX_PAT"
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            set -- "$@" --pre-release
+          fi
+          "$@"
+
+      - name: Create GitHub Release with VSIX Asset
+        if: steps.meta.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          VSIX_FILE: ${{ steps.meta.outputs.vsix }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -eu
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            printf '::error::A GitHub Release for tag "%s" already exists.\n' "$RELEASE_TAG"
+            exit 1
+          fi
+
+          TAG_COMMIT="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+          PREV_VSCODE_TAG="$(git describe --tags --abbrev=0 --match 'vscode-v*' "${TAG_COMMIT}^" 2>/dev/null || true)"
+
+          set -- gh release create "$RELEASE_TAG" "$VSIX_FILE" \
+            --verify-tag \
+            --title "Repo Nexus VS Code Extension (${RELEASE_TAG})" \
+            --generate-notes
+
+          if [ -n "$PREV_VSCODE_TAG" ]; then
+            set -- "$@" --notes-start-tag "$PREV_VSCODE_TAG"
+          fi
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            set -- "$@" --prerelease
+          fi
+
+          "$@"
