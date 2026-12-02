@@ -23,7 +23,6 @@ rnex init [options] [directory]
 |:---|:---|:---|:---|:---|
 | `directory` | | string | `$PWD` | Target directory to initialize. |
 | `--yes` | `-y` | boolean | `false` | Non-interactive mode; accepts all defaults automatically. |
-| `--code-workspace` | | boolean \| string | `false` | Enable VS Code multi-root workspace file. Pass string for custom name. |
 | `--hooks` | | boolean | `true` (if git) | Force-enable automated Git hooks setup during initialization. |
 | `--no-hooks` | | boolean | `false` | Skip Git hooks configuration during initialization. |
 | `--copilot` | | boolean | `false` | Enable GitHub Copilot plugin (`.github/copilot-instructions.md`, `.github/skills/`). |
@@ -32,6 +31,7 @@ rnex init [options] [directory]
 | `--codex` | | boolean | `false` | Enable OpenAI Codex plugin (`CODEX.md`, `.codex/skills/`). |
 | `--gemini` | | boolean | `false` | Enable Google Gemini plugin (`GEMINI.md`, `.agents/skills/`). |
 | `--windsurf` | | boolean | `false` | Enable Windsurf plugin (`.windsurfrules`, `.windsurf/rules/`). |
+| `--vscode` | | boolean | `false` | Enable VS Code plugin (generates `<name>.code-workspace` via `plugins.vscode.codeWorkspace`). |
 | `--llm-wiki` | | boolean | `false` | Enable LLM Wiki plugin (`wiki/`, `docs/`). |
 | `--plugin <name>` | | string | | Enable any specified plugin during initialization (repeatable). |
 
@@ -59,9 +59,9 @@ rnex sync [options]
 3. Compiles `.rnex/ai-instructions.md` (two-section router with Execution Gate and ordered plugin instructions) and `.rnex/repos-instructions.md` (active member repositories matrix with Path and Mode). Writes single strict directive to top-level provider files (`AGENTS.md`, `CLAUDE.md`, `CODEX.md`, etc.).
 4. Syncs core agentic skills from `skills/` to `.rnex/skills/` and generates zero-logic User Skills (`rnex-*`) in active AI provider directories.
 5. Re-syncs enabled plugin assets into `.rnex/plugins/` (member repositories remain completely clean with zero `.rnex/` folders).
-6. Dispatches lifecycle hooks (`beforeSync`, `afterSync`).
+6. Dispatches workspace lifecycle hooks (`beforeSync`, `afterSync`).
 7. Reconciles Git hook dispatchers in `.git/hooks/` against declarative `git.hooks` commands.
-8. Updates multi-root `.code-workspace` folder mappings if configured.
+8. Runs enabled plugin `afterSync` hooks (for example, regenerating `<name>.code-workspace` via `plugins.vscode`).
 9. Updates the checksum stamp in `.rnex/sync_stamp`.
 
 ---

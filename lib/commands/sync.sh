@@ -35,8 +35,8 @@ EOF
 
 # Primary workspace reconciliation command:
 # Reconciles .gitignore / .ignore routing, AGENTS.md / provider instruction files,
-# core skills, AI instruction compilation, active plugins, Git hooks, member
-# repositories, and VS Code / Cursor workspace files.
+# core skills, AI instruction compilation, active plugins, Git hooks, and member
+# repositories.
 # Usage:
 #   rnex sync [-y|--yes] [-q|--quiet]
 cmd_sync() {
@@ -112,10 +112,7 @@ cmd_sync() {
     fi
   done
 
-  # 3.4. Reconcile VS Code / Cursor multi-root workspace if configured
-  sync_code_workspace
-
-  # 3.5. Validate configuration schema, deprecated keys, and declared plugins (Fail-Fast)
+  # 3.4. Validate configuration schema, deprecated keys, and declared plugins (Fail-Fast)
   _sync_validation_failed=0
   if command -v validate_workspace_config >/dev/null 2>&1; then
     validate_workspace_config || _sync_validation_failed=1

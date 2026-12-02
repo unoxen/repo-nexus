@@ -120,7 +120,11 @@ check_auto_sync() {
     _prev_ignore="${RNEX_IGNORE_HOOKS:-0}"
     RNEX_IGNORE_HOOKS=1
     export RNEX_IGNORE_HOOKS
-    cmd_sync -y --quiet
+    if cmd_sync -y --quiet; then
+      if command -v run_internal_plugin_hooks >/dev/null 2>&1; then
+        _sync_quiet=1 run_internal_plugin_hooks "after_sync"
+      fi
+    fi
     RNEX_IGNORE_HOOKS="$_prev_ignore"
     export RNEX_IGNORE_HOOKS
   fi
@@ -150,7 +154,6 @@ require_workspace() {
     _init_local_yaml
     _load_workspace_version
     _load_repos_dir
-    _load_code_workspace
     log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}(via config: $WORKSPACE_YAML)${_NC}"
     return 0
   fi
@@ -180,7 +183,6 @@ require_workspace() {
   _init_local_yaml
   _load_workspace_version
   _load_repos_dir
-  _load_code_workspace
 
   log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}($(basename "$WORKSPACE_YAML") found)${_NC}"
 }
@@ -197,26 +199,6 @@ _load_repos_dir() {
   REPOS_DIR_REL="$(yaml_get_repos_dir)"
   REPOS_DIR="$(get_repos_root)"
   export REPOS_DIR_REL REPOS_DIR
-}
-
-_load_code_workspace() {
-  _cw="${1:-}"
-  [ -n "$_cw" ] || _cw="$(yaml_get_top_level "codeWorkspace")"
-  case "$_cw" in
-    true|yes|1)
-      _ws_basename="$(basename "$NEXUS_DIR")"
-      CODE_WORKSPACE_FILE="$_ws_basename.code-workspace"
-      ;;
-    false|no|0|none|"")
-      CODE_WORKSPACE_FILE=""
-      ;;
-    *)
-      case "$_cw" in
-        *.code-workspace) CODE_WORKSPACE_FILE="$_cw" ;;
-        *) CODE_WORKSPACE_FILE="$_cw.code-workspace" ;;
-      esac
-      ;;
-  esac
 }
 
 # ----------------------------------------------------------------------------

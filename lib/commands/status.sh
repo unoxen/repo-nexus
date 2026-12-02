@@ -14,6 +14,9 @@ _status_has_rnex_skills() {
 # git hooks status, and member repository status.
 cmd_status() {
   require_workspace
+  if command -v yaml_check_deprecated_manifest_keys >/dev/null 2>&1; then
+    yaml_check_deprecated_manifest_keys || return 1
+  fi
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -49,9 +52,6 @@ cmd_status() {
     printf '  %b○%b Local Config:  %s %b(not found — using repo defaults)%b\n' "$_DIM" "$_NC" "$WORKSPACE_LOCAL_YAML" "$_DIM" "$_NC"
   fi
   printf '  %b●%b Repos Dir:     %s\n' "$_DIM" "$_NC" "$REPOS_DIR"
-  if [ -n "$CODE_WORKSPACE_FILE" ]; then
-    printf '  %b●%b Workspace:   %s\n' "$_DIM" "$_NC" "$CODE_WORKSPACE_FILE"
-  fi
 
   _stamp_file="$NEXUS_DIR/.rnex/sync_stamp"
   _cur_sum="$(get_config_sum "$NEXUS_DIR")"
@@ -74,7 +74,7 @@ cmd_status() {
       _gi_has_markers=1
       _gi_exp_tmp="$(mktemp)"
       _gi_act_tmp="$(mktemp)"
-      _build_rnex_gitignore_section > "$_gi_exp_tmp"
+      _build_rnex_gitignore_section "$NEXUS_DIR" > "$_gi_exp_tmp"
       awk -v s="${GITIGNORE_MARKER_START:-# REPO-NEXUS:START}" -v e="${GITIGNORE_MARKER_END:-# REPO-NEXUS:END}" '
         $0 == s { in_b = 1 }
         in_b { print }
@@ -157,18 +157,6 @@ cmd_status() {
     _target_ifile="${_active_ifiles:-AGENTS.md}"
     printf '  %b✗%b %s %b(instructions directive — MISSING; run "rnex sync" to create)%b\n' "$_R" "$_NC" "$_target_ifile" "$_R" "$_NC"
   fi
-  if [ -n "$CODE_WORKSPACE_FILE" ]; then
-    if [ -f "$NEXUS_DIR/$CODE_WORKSPACE_FILE" ]; then
-      printf '  %b✓%b %s %b(VS Code / Cursor workspace)%b\n' "$_G" "$_NC" "$CODE_WORKSPACE_FILE" "$_DIM" "$_NC"
-    else
-      printf '  %b✗%b %s %b(VS Code / Cursor workspace — MISSING; run "rnex sync" to create)%b\n' "$_R" "$_NC" "$CODE_WORKSPACE_FILE" "$_R" "$_NC"
-    fi
-  fi
-  for _found_cw in "$NEXUS_DIR"/*.code-workspace; do
-    if [ -f "$_found_cw" ] && [ "$(basename "$_found_cw")" != "$CODE_WORKSPACE_FILE" ]; then
-      printf '  %b✓%b %s %b(VS Code / Cursor workspace)%b\n' "$_G" "$_NC" "$(basename "$_found_cw")" "$_DIM" "$_NC"
-    fi
-  done
   if [ -d "$NEXUS_DIR/.rnex" ]; then
     printf '  %b✓%b %s\n' "$_G" "$_NC" ".rnex/"
   fi

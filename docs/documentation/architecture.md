@@ -52,7 +52,7 @@ my-workspace/
 ├── AGENTS.md                        # Permanent universal AI agent router
 ├── CLAUDE.md                        # Permanent Claude Code router
 ├── CODEX.md                         # Permanent OpenAI Codex router
-└── workspace.code-workspace         # (Optional) VS Code / Cursor multi-root configuration
+└── rnex.code-workspace              # (Optional) VS Code multi-root workspace (managed by plugins.vscode)
 ```
 
 ## Core Architectural Pillars
@@ -97,4 +97,4 @@ Any custom guidelines, rules, or documentation authored outside the `<!-- REPO-N
 :::
 
 ### 4. Multi-Root IDE Workspaces
-When enabled via `--code-workspace`, Repo Nexus generates a VS Code / Cursor `.code-workspace` file that automatically registers the workspace root and every active member repository in `./<reposDir>/`. Opening the workspace file opens all repositories in a single unified editor window.
+When the built-in [`vscode` plugin](/plugins/vscode) is enabled (via `rnex init --vscode`, `rnex plugin enable vscode`, or `plugins.vscode` in `rnex.yaml`), Repo Nexus generates a VS Code / Cursor `<name>.code-workspace` file (default: `rnex.code-workspace`) that automatically registers the workspace root and every enabled member repository in `./<reposDir>/` (with configurable read-only filtering via `plugins.vscode.codeWorkspace.includeReadonlyRepos` and custom `settings`). Opening the workspace file opens all selected repositories in a single unified editor window.

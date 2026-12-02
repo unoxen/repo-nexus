@@ -61,6 +61,7 @@ Plugins are not limited to built-in packages. Any external plugin directory on d
 | [`gemini`](../plugins/gemini) | AI Provider | Google Gemini CLI & Antigravity IDE integration: maintains `GEMINI.md`, `.geminiignore`, and generates user skills in `.agents/skills/`. | [Read Guide](../plugins/gemini) |
 | [`copilot`](../plugins/copilot) | AI Provider | GitHub Copilot integration: maintains `.github/copilot-instructions.md` and generates user skills in `.github/skills/`. | [Read Guide](../plugins/copilot) |
 | [`windsurf`](../plugins/windsurf) | AI Provider | Windsurf IDE integration: maintains `.windsurfrules` and generates user skills in `.windsurf/rules/`. | [Read Guide](../plugins/windsurf) |
+| [`vscode`](../plugins/vscode) | IDE Integration | VS Code & Cursor multi-root workspace integration: generates `<name>.code-workspace` (default `rnex.code-workspace`) with enabled-only filtering, read-only repo controls, custom `settings`, and automatic `.gitignore` management. | [Read Guide](../plugins/vscode) |
 
 ---
 

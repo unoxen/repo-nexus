@@ -127,6 +127,7 @@ _run_hook_internal() {
     esac
   fi
 
+  _plugin_hook_rc=0
   if [ "$_run_plugin_scripts" -eq 1 ]; then
     if [ -n "$_hook_target_plugin" ]; then
       _plugins="$_hook_target_plugin"
@@ -149,6 +150,7 @@ _run_hook_internal() {
 
       if [ -n "$_hook_script" ] && [ -f "$_hook_script" ]; then
         chmod +x "$_hook_script" 2>/dev/null || true
+        _ph_rc=0
         # shellcheck disable=SC2030
         (
           RNEX_ROOT="$_hook_root"
@@ -162,7 +164,8 @@ _run_hook_internal() {
           set -- "$@"
           # shellcheck source=/dev/null
           . "$_hook_script"
-        ) || true
+        ) || _ph_rc=$?
+        [ "$_ph_rc" -eq 0 ] || _plugin_hook_rc="$_ph_rc"
       fi
     done
   fi
@@ -175,7 +178,10 @@ _run_hook_internal() {
   WORKSPACE_LOCAL_YAML="$_old_local_yaml"
   WORKSPACE_YAML="$_old_yaml"
   NEXUS_DIR="$_old_nexus"
-  return "$_stage_rc"
+  if [ "$_stage_rc" -ne 0 ]; then
+    return "$_stage_rc"
+  fi
+  return "$_plugin_hook_rc"
 }
 
 # ==============================================================================

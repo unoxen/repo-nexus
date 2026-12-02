@@ -38,7 +38,6 @@ rnex init [options] [directory]
 
 * `-y`, `--yes`: Non-interactive mode; accepts all defaults automatically.
 * `--repos-dir <dir>`: Set custom directory for member repositories (default: `repos`).
-* `--code-workspace`: Enable VS Code multi-root workspace file (pass string for custom file name).
 * `--hooks`: Force-enable automated Git hooks setup during initialization.
 * `--no-hooks`: Skip Git hooks configuration during initialization.
 * `--copilot`: Enable GitHub Copilot plugin (`.github/copilot-instructions.md`, `.github/skills/`).
@@ -47,6 +46,7 @@ rnex init [options] [directory]
 * `--codex`: Enable OpenAI Codex plugin (`CODEX.md`, `.codex/skills/`).
 * `--gemini`: Enable Google Gemini plugin (`GEMINI.md`, `.agents/skills/`).
 * `--windsurf`: Enable Windsurf plugin (`.windsurfrules`, `.windsurf/rules/`).
+* `--vscode`: Enable VS Code plugin (generates `<name>.code-workspace` via `plugins.vscode.codeWorkspace`).
 * `--llm-wiki`: Enable LLM Wiki plugin (`plugins.llm-wiki.wikiDir`, `plugins.llm-wiki.sources`).
 * `--plugin <name>`: Enable any specified plugin during initialization (repeatable).
 

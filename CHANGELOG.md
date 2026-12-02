@@ -5,6 +5,48 @@ All notable changes to Repo Nexus (`rnex`) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Breaking Changes
+- **Removed Top-Level `codeWorkspace` Manifest Key & `--code-workspace` CLI Flag**:
+  - VS Code / Cursor `.code-workspace` generation has been extracted out of `rnex` core (`lib/ai.sh`, `lib/yaml.sh`, `lib/commands/init.sh`) into the built-in scoped `vscode` plugin (`plugins/vscode/`).
+  - Legacy top-level `codeWorkspace` / `code_workspace` keys in `rnex.yaml` or `.local.rnex.yaml` now fail fast during `rnex sync`, `rnex status`, `rnex clone`, and `rnex repo clone` with a migration error.
+  - The default generated workspace filename is now `rnex.code-workspace` (`plugins.vscode.codeWorkspace.name: "rnex"`), replacing the previous `<workspaceDir>.code-workspace` fallback.
+  - **Migration (Before -> After):**
+    ```yaml
+    # BEFORE (no longer supported)
+    codeWorkspace:
+      enabled: true
+      name: "my-workspace"
+      settings:
+        search.exclude:
+          "**/node_modules": true
+          "**/.git": true
+          "**/.rnex": true
+    ```
+    ```yaml
+    # AFTER (scoped vscode plugin)
+    plugins:
+      vscode:
+        enabled: true
+        codeWorkspace:
+          enabled: true
+          name: "my-workspace"        # Optional; defaults to "rnex" (rnex.code-workspace)
+          includeReadonlyRepos: true  # Optional; set false to exclude readonly repos
+          settings:
+            search.exclude:
+              "**/node_modules": true
+              "**/.git": true
+              "**/.rnex": true
+    ```
+    Replace `rnex init --code-workspace` with `rnex init --vscode` (or run `rnex plugin enable vscode` in an existing workspace).
+
+### Added
+- **Built-In Scoped `vscode` Plugin (`plugins/vscode/`)**:
+  - Generates `<name>.code-workspace` (default: `rnex.code-workspace`) via `plugins.vscode.codeWorkspace` with atomic writes and deterministic JSON escaping.
+  - Strictly includes only enabled member repositories (`enabled: true`), skipping disabled repositories (`enabled: false`), and supports excluding read-only repositories via `includeReadonlyRepos: false`.
+  - Supports two-level `.local.rnex.yaml` overrides (`enabled`, `name`, `includeReadonlyRepos` independently; `settings` full-replacement semantics), fail-fast schema validation, and dynamic `.gitignore` ownership with automatic cleanup on rename or disable.
+
 ## [0.10.2] - 2026-11-17
 
 ### Added

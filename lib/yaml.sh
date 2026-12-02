@@ -195,97 +195,108 @@ get_repo_path() {
 }
 
 # Extract all item keys defined under a given top-level section (e.g., 'repos' or 'plugins').
-# Handles map items ("  name:") and list items ("  - name").
+# Handles map items ("  name:", including quoted keys with spaces/escapes) and list items ("  - name").
 _yaml_section_keys() {
   _ysk_f="$1"; _ysk_sec="$2"
   [ -f "$_ysk_f" ] || return 0
-  awk -v sec="$_ysk_sec" '
+  LC_ALL=C awk -v sec="$_ysk_sec" "${_RNEX_YAML_AWK_LEX}"'
     $0 ~ ("^[ \t]*" sec ":[ \t]*(#.*)?$") { in_sec=1; sec_indent=-1; next }
     in_sec && /^[^ \t#]/ { in_sec=0 }
     !in_sec { next }
     {
-      match($0, /^[ \t]*/)
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/)
       indent = RLENGTH
-      trimmed = substr($0, indent + 1)
+      trimmed = substr(cl, indent + 1)
+      if (trimmed == "") next
     }
-    trimmed ~ /^([#]|$)/ { next }
 
     in_sec && (sec_indent == -1) && (indent > 0) {
       sec_indent = indent
     }
 
     in_sec && (indent == sec_indent) {
-      if (trimmed ~ /^["\047]?[a-zA-Z0-9_.-]+["\047]?:/) {
-        line = trimmed
-        sub(/:.*/, "", line)
-        gsub(/^["\047]|["\047]$/, "", line)
-        gsub(/[[:space:]]/, "", line)
+      if (sec == "plugins" && is_seq_line(trimmed)) {
+        line = trim(substr(trimmed, 2))
+        cp = find_colon(line)
+        if (cp > 0) line = trim(substr(line, 1, cp - 1))
+        line = unquote_val(line)
         if (length(line) > 0) print line
-      } else if (sec == "plugins" && trimmed ~ /^-[ \t]+["\047]?[a-zA-Z0-9_.-]+/) {
-        line = trimmed
-        sub(/^-[ \t]+/, "", line)
-        sub(/[ \t]*#.*/, "", line)
-        sub(/:.*/, "", line)
-        gsub(/^["\047]|["\047]$/, "", line)
-        gsub(/[[:space:]]/, "", line)
-        if (length(line) > 0) print line
+      } else if (!is_seq_line(trimmed)) {
+        cp = find_colon(trimmed)
+        if (cp > 0) {
+          k = unquote_val(substr(trimmed, 1, cp - 1))
+          if (length(k) > 0) print k
+        }
       }
     }
   ' "$_ysk_f"
 }
 
-# Read the value of a specific property ($key) within an item ($item) of a section ($sec).
+# Read the direct scalar property ($key) within an item ($item) of a section ($sec).
+# Tracks direct child indentation (prop_indent) so nested grandchild keys inside
+# sub-objects (e.g., plugins.<name>.<subblock>.enabled) never shadow direct properties.
 # Example: _yaml_section_get "rnex.yaml" "repos" "backend" "url"
 _yaml_section_get() {
   _ysg_f="$1"; _ysg_sec="$2"; _ysg_item="$3"; _ysg_key="$4"
   [ -f "$_ysg_f" ] || return 0
-  awk -v sec="$_ysg_sec" -v item="$_ysg_item" -v key="$_ysg_key" '
-    $0 ~ ("^[ \t]*" sec ":[ \t]*(#.*)?$") { in_sec=1; in_target=0; item_indent=-1; next }
+  LC_ALL=C _YSG_SEC="$_ysg_sec" _YSG_ITEM="$_ysg_item" _YSG_KEY="$_ysg_key" \
+    awk "${_RNEX_YAML_AWK_LEX}"'
+    BEGIN {
+      sec = ENVIRON["_YSG_SEC"]
+      item = ENVIRON["_YSG_ITEM"]
+      key = ENVIRON["_YSG_KEY"]
+    }
+    $0 ~ ("^[ \t]*" sec ":[ \t]*(#.*)?$") { in_sec=1; in_target=0; item_indent=-1; prop_indent=-1; next }
     in_sec && /^[^ \t#]/ { in_sec=0; in_target=0 }
     !in_sec { next }
     {
-      match($0, /^[ \t]*/)
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/)
       indent = RLENGTH
-      trimmed = substr($0, indent + 1)
+      trimmed = substr(cl, indent + 1)
+      if (trimmed == "") next
     }
-    trimmed ~ /^([#]|$)/ { next }
 
     in_target && (indent <= item_indent) {
       in_target=0
+      prop_indent=-1
     }
 
     !in_target {
-      k = trimmed
-      sub(/:.*/, "", k)
-      gsub(/^["\047]|["\047]$/, "", k)
-      gsub(/[[:space:]]/, "", k)
-      if (k == item && trimmed ~ /:[ \t]*(\{\})?[ \t]*(#.*)?$/) {
-        in_target=1
-        item_indent=indent
-        next
+      if (!is_seq_line(trimmed)) {
+        cp = find_colon(trimmed)
+        if (cp > 0) {
+          k = unquote_val(substr(trimmed, 1, cp - 1))
+          pv = trim(substr(trimmed, cp + 1))
+          if (k == item && (pv == "" || pv == "{}")) {
+            in_target=1
+            item_indent=indent
+            prop_indent=-1
+            next
+          }
+        }
       }
     }
 
     in_target && (indent > item_indent) {
-      k = trimmed
-      sub(/:.*/, "", k)
-      gsub(/^["\047]|["\047]$/, "", k)
-      gsub(/[[:space:]]/, "", k)
-      if (k == key && trimmed ~ /:[ \t]*/) {
-        val = trimmed
-        sub(/^[^:]*:[ \t]*/, "", val)
-        if (val ~ /^"[^"]*"/) {
-          match(val, /^"[^"]*"/)
-          val = substr(val, 2, RLENGTH - 2)
-        } else if (val ~ /^\047[^\047]*\047/) {
-          match(val, /^\047[^\047]*\047/)
-          val = substr(val, 2, RLENGTH - 2)
-        } else {
-          sub(/[ \t]*#.*$/, "", val)
-          sub(/[ \t]+$/, "", val)
+      if (!is_seq_line(trimmed)) {
+        if (prop_indent == -1 || indent < prop_indent) {
+          prop_indent = indent
         }
-        print val
-        exit
+        if (indent == prop_indent) {
+          cp = find_colon(trimmed)
+          if (cp > 0) {
+            k = unquote_val(substr(trimmed, 1, cp - 1))
+            if (k == key) {
+              val = trim(substr(trimmed, cp + 1))
+              print unquote_val(val)
+              exit
+            }
+          }
+        }
       }
     }
   ' "$_ysg_f"
@@ -1332,11 +1343,6 @@ _yaml_audit_config_file() {
       in_rnex_hooks = 0; in_plugins = 0; plugin_entry_indent = -1; plugin_setting_indent = -1
       next
     }
-    indent == 0 && trimmed ~ /^code_workspace:[ \t]*/ {
-      printf "LEGACY_CODE_WORKSPACE|%d|code_workspace\n", NR
-      in_rnex_hooks = 0; in_plugins = 0; plugin_entry_indent = -1; plugin_setting_indent = -1
-      next
-    }
     indent == 0 && trimmed ~ /^rnex_hooks:[ \t]*(#.*)?$/ {
       printf "LEGACY_RNEX_HOOKS|%d|%s\n", NR, trimmed
       in_rnex_hooks = 0; in_plugins = 0; plugin_entry_indent = -1; plugin_setting_indent = -1
@@ -1447,6 +1453,50 @@ _yaml_audit_config_file() {
   ' "$_yacf_f"
 }
 
+# ==============================================================================
+# yaml_check_deprecated_manifest_keys
+# ==============================================================================
+# Fail-Fast manifest schema audit detecting removed top-level workspace keys
+# (`codeWorkspace` and legacy `code_workspace`) in `rnex.yaml` and
+# `.local.rnex.yaml`. Emits actionable migration diagnostics pointing to
+# `plugins.vscode.codeWorkspace` and returns 1 when any removed key is present.
+#
+# @returns 0 if no removed top-level keys exist; 1 if any removed key is found.
+# @sideEffects Writes non-suppressible migration errors via log_err (stderr).
+# ==============================================================================
+yaml_check_deprecated_manifest_keys() {
+  _yaml_resolve_files
+  _ycd_err=0
+  for _ycd_file in "${NEXUS_CONFIG:-$_wy}" "${NEXUS_LOCAL_CONFIG:-$_wly}"; do
+    [ -f "$_ycd_file" ] || continue
+    _ycd_name="$(basename "$_ycd_file")"
+    _ycd_hits="$(LC_ALL=C awk '
+      /^[ \t]*#/ || /^[ \t]*$/ { next }
+      {
+        match($0, /^[ \t]*/)
+        indent = RLENGTH
+        trimmed = substr($0, indent + 1)
+      }
+      indent == 0 && trimmed ~ /^["\047]?(codeWorkspace|code_workspace)["\047]?[ \t]*:/ {
+        k = trimmed
+        sub(/:.*/, "", k)
+        gsub(/^["\047]|["\047]$/, "", k)
+        printf "%d|%s\n", NR, k
+      }
+    ' "$_ycd_file" 2>/dev/null || true)"
+    [ -n "$_ycd_hits" ] || continue
+
+    while IFS='|' read -r _ycd_line _ycd_key; do
+      [ -n "$_ycd_key" ] || continue
+      log_err "Removed top-level key '${_ycd_key}:' at ${_ycd_name}:${_ycd_line} — migrate VS Code workspace configuration under 'plugins.vscode.codeWorkspace' (e.g., plugins -> vscode -> codeWorkspace)."
+      _ycd_err=1
+    done <<EOF_YCD
+$_ycd_hits
+EOF_YCD
+  done
+  return "$_ycd_err"
+}
+
 # Validate merged workspace configuration files (rnex.yaml and .local.rnex.yaml)
 # against deprecated keys and malformed YAML hook list syntax.
 #
@@ -1467,10 +1517,6 @@ validate_workspace_config() {
       case "$_f_code" in
         LEGACY_REPOS_DIR)
           log_err "Deprecated configuration key 'repos_dir:' at $_vwc_name:$_f_line — rename it to 'reposDir:'."
-          _vwc_rc_tmp=1
-          ;;
-        LEGACY_CODE_WORKSPACE)
-          log_err "Deprecated configuration key 'code_workspace:' at $_vwc_name:$_f_line — rename it to 'codeWorkspace:'."
           _vwc_rc_tmp=1
           ;;
         LEGACY_RNEX_HOOKS)
@@ -1509,10 +1555,7 @@ $_vwc_findings
 EOF_VWC
     [ "$_vwc_rc_tmp" -eq 0 ] || _vwc_err=1
   done
-  if rnex_get_code_workspace_enabled 2>/dev/null; then
-    rnex_get_code_workspace_name >/dev/null 2>&1 || _vwc_err=1
-    rnex_get_code_workspace_settings_json >/dev/null 2>&1 || _vwc_err=1
-  fi
+  yaml_check_deprecated_manifest_keys || _vwc_err=1
   return "$_vwc_err"
 }
 
@@ -2193,56 +2236,13 @@ yaml_set_top_level() {
 }
 
 # ==============================================================================
-# Structured `codeWorkspace` Resolver & Pure POSIX YAML-to-JSON Serializer
+# Generic Nested YAML Path Query & Pure POSIX YAML-to-JSON Serializer
 # Architectural Layer: Configuration Contract & Serialization Module
 # Pattern: Pure Query Facade + AST Pretty-Printer (POSIX /bin/sh + POSIX awk)
 # Responsibility:
-#   Centralize `codeWorkspace` constants, OWASP A03 filename validation,
-#   nested key presence detection, POSIX YAML-to-JSON serialization, and pure
-#   two-level config getters (.local.rnex.yaml > rnex.yaml > defaults).
+#   Provide plugin-agnostic lexical helpers, nested key/path extraction, and
+#   pure POSIX YAML-to-JSON serialization consumed by lib/sdk.sh and plugins.
 # ==============================================================================
-
-RNEX_CODE_WORKSPACE_EXT=".code-workspace"
-RNEX_DEFAULT_CODE_WORKSPACE_SETTINGS_JSON='{
-  "search.exclude": {
-    "**/node_modules": true,
-    "**/.git": true,
-    "**/.rnex": true
-  }
-}'
-
-# ------------------------------------------------------------------------------
-# Validate a candidate `codeWorkspace.name` against a strict OWASP A03 ASCII
-# allowlist (^[A-Za-z0-9][A-Za-z0-9._-]*$, rejecting '..', trailing '.', '/',
-# '\', whitespace, newlines, and control characters).
-# @param $1 - Candidate workspace name string.
-# @returns 0 if valid; 1 if missing, empty, or invalid (zero output).
-# @pure
-# ------------------------------------------------------------------------------
-rnex_validate_workspace_name() {
-  [ $# -ge 1 ] && [ -n "$1" ] || return 1
-  case "$1" in
-    [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) return 1 ;;
-    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*) return 1 ;;
-    *..*|*.) return 1 ;;
-  esac
-  return 0
-}
-
-# ------------------------------------------------------------------------------
-# Normalize a validated workspace name to '<name>.code-workspace' without
-# duplicating RNEX_CODE_WORKSPACE_EXT if already present.
-# @param $1 - Candidate workspace name.
-# @returns Normalized filename on stdout (exit 0), or nothing (exit 1) if invalid.
-# @pure
-# ------------------------------------------------------------------------------
-rnex_normalize_workspace_filename() {
-  [ $# -ge 1 ] && rnex_validate_workspace_name "$1" || return 1
-  case "$1" in
-    *"$RNEX_CODE_WORKSPACE_EXT") printf '%s' "$1" ;;
-    *) printf '%s%s' "$1" "$RNEX_CODE_WORKSPACE_EXT" ;;
-  esac
-}
 
 # Shared POSIX awk lexical helpers (quote-aware comment stripping, mapping
 # colon lookup, scalar unquoting, and sequence indicator detection).
@@ -2453,6 +2453,220 @@ rnex_yaml_has_nested_key() {
 # @pure
 rnex_yaml_extract_nested_block() {
   _rnex_yaml_nested "extract" "${1:-}" "${2:-}" "${3:-}"
+}
+
+# ==============================================================================
+# Multi-Level YAML Path Query Engine (Arbitrary Nesting Depth)
+# Architectural Layer: Configuration Parser Layer (Plugin-Agnostic Contract)
+# Responsibility:
+#   Query key presence ("has"), extract raw YAML subtrees ("extract"), and
+#   validate mapping containers ("is_map") or scalar values across N-level YAML
+#   paths (e.g., plugins.<plugin>.<section>.<subsection>...) in pure POSIX awk.
+# ==============================================================================
+
+# Internal engine for rnex_yaml_has_path, rnex_yaml_extract_path_block, and
+# rnex_yaml_is_path_mapping. Supports block mappings and inline `{...}` flow maps
+# at any depth without cross-branch or grandchild key shadowing.
+# @param $1 mode ("has"|"extract"|"is_map")
+# @param $2 file_path
+# @param $3... Path segments <key1> [<key2> ...]
+# @returns 0 if matched (and valid for mode); 1 if absent; 2 if type mismatch ("is_map").
+# @pure
+_rnex_yaml_path_query() {
+  [ $# -ge 3 ] && [ -f "$2" ] || return 1
+  _ryp_mode="$1"
+  _ryp_file="$2"
+  shift 2
+
+  _ryp_sep="$(printf '\034')"
+  _ryp_joined=""
+  _ryp_cnt=0
+  for _ryp_seg in "$@"; do
+    [ -n "$_ryp_seg" ] || return 1
+    _ryp_cnt=$((_ryp_cnt + 1))
+    if [ "$_ryp_cnt" -eq 1 ]; then
+      _ryp_joined="$_ryp_seg"
+    else
+      _ryp_joined="${_ryp_joined}${_ryp_sep}${_ryp_seg}"
+    fi
+  done
+
+  # shellcheck disable=SC2016
+  LC_ALL=C _RYP_MODE="$_ryp_mode" _RYP_PATH="$_ryp_joined" \
+    awk "${_RNEX_YAML_AWK_LEX}"'
+    function scan_inline_path(s, idx,    len, i, c, sq, dq, d, st, seg, cp, rv) {
+      s = trim(s); len = length(s)
+      if (len < 2 || substr(s, 1, 1) != "{" || substr(s, len, 1) != "}") return 0
+      s = substr(s, 2, len - 2); len = length(s)
+      sq = 0; dq = 0; d = 0; st = 1
+      for (i = 1; i <= len + 1; i++) {
+        c = (i <= len) ? substr(s, i, 1) : ","
+        if (i <= len) {
+          if (sq) { if (c == "\047") { if (substr(s, i + 1, 1) == "\047") i++; else sq = 0 } continue }
+          if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
+          if (c == "\047") { sq = 1; continue }
+          if (c == "\"") { dq = 1; continue }
+          if (c == "{" || c == "[") { d++; continue }
+          if (c == "}" || c == "]") { d--; continue }
+        }
+        if (c == "," && d == 0) {
+          seg = trim(substr(s, st, i - st)); st = i + 1
+          if (seg == "") continue
+          cp = find_colon(seg)
+          if (cp > 0 && unquote_val(substr(seg, 1, cp - 1)) == P[idx]) {
+            rv = trim(substr(seg, cp + 1))
+            if (idx == DEPTH) {
+              found = 1
+              if (MODE == "has") exit 0
+              if (MODE == "is_map") {
+                if (rv == "" || (substr(rv, 1, 1) == "{" && substr(rv, length(rv), 1) == "}")) exit 0
+                bad_type = 1; exit 2
+              }
+              if (MODE == "extract" && rv != "") print rv
+              exit 0
+            }
+            if (substr(rv, 1, 1) == "{") {
+              if (scan_inline_path(rv, idx + 1)) return 1
+            }
+            return 0
+          }
+        }
+      }
+      return 0
+    }
+
+    BEGIN {
+      MODE = ENVIRON["_RYP_MODE"]
+      DEPTH = split(ENVIRON["_RYP_PATH"], P, "\034")
+      found = 0; bad_type = 0; cur_d = 0; in_ext = 0; ext_ind = -1
+    }
+    {
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/); ind = RLENGTH; ws = substr(cl, 1, ind); tr = substr(cl, ind + 1)
+      if (tr == "") next
+
+      if (in_ext) {
+        if (ind == 0 && (tr == "---" || tr == "...")) exit 0
+        if (MODE == "is_map") {
+          if (ws ~ /\t/) { bad_type = 1; exit 2 }
+          if (ind > ext_ind) {
+            if (is_seq_line(tr)) { bad_type = 1; exit 2 }
+            if (find_colon(tr) > 0) exit 0
+            bad_type = 1; exit 2
+          }
+          if (ind == ext_ind && is_seq_line(tr)) { bad_type = 1; exit 2 }
+          exit 0
+        }
+        if (ws ~ /\t/ || ind > ext_ind || (ind == ext_ind && is_seq_line(tr))) {
+          print cl; next
+        }
+        exit 0
+      }
+
+      if (ind == 0 && (tr == "---" || tr == "...")) { cur_d = 0; next }
+
+      while (cur_d >= 1 && ind <= match_ind[cur_d]) {
+        cur_d--
+      }
+
+      if (cur_d == 0) {
+        if (ind != 0) next
+      } else {
+        if (child_col[cur_d] == -1) {
+          if (is_seq_line(tr)) next
+          child_col[cur_d] = ind
+        }
+        if (ind != child_col[cur_d]) next
+      }
+
+      if (is_seq_line(tr)) next
+      cp = find_colon(tr)
+      if (cp <= 0) next
+      if (unquote_val(substr(tr, 1, cp - 1)) != P[cur_d + 1]) next
+
+      val = trim(substr(tr, cp + 1))
+      if (cur_d + 1 == DEPTH) {
+        found = 1
+        if (MODE == "has") exit 0
+        if (MODE == "is_map") {
+          if (val == "") { in_ext = 1; ext_ind = ind; next }
+          if (substr(val, 1, 1) == "{" && substr(val, length(val), 1) == "}") exit 0
+          bad_type = 1; exit 2
+        }
+        if (val != "") { print val; exit 0 }
+        in_ext = 1; ext_ind = ind; next
+      }
+
+      if (val == "") {
+        cur_d++
+        match_ind[cur_d] = ind
+        child_col[cur_d] = -1
+        next
+      }
+      if (substr(val, 1, 1) == "{") {
+        scan_inline_path(val, cur_d + 2)
+      }
+    }
+    END {
+      if (bad_type) exit 2
+      exit (found ? 0 : 1)
+    }
+  ' "$_ryp_file"
+}
+
+# Check whether an arbitrary N-level key path is explicitly declared in a YAML file.
+# @param $1 file_path
+# @param $2... Path segments <key1> [<key2> ...]
+# @returns 0 if declared, 1 if absent or file missing.
+# @pure
+rnex_yaml_has_path() {
+  _rnex_yaml_path_query "has" "$@"
+}
+
+# Extract raw YAML subtree (or inline expression) at an N-level key path.
+# @param $1 file_path
+# @param $2... Path segments <key1> [<key2> ...]
+# @returns Extracted YAML lines on stdout (exit 0), or exit 1 if absent.
+# @pure
+rnex_yaml_extract_path_block() {
+  _rnex_yaml_path_query "extract" "$@"
+}
+
+# Verify that an N-level key path (if declared) resolves to a YAML mapping (or empty block).
+# @param $1 file_path
+# @param $2... Path segments <key1> [<key2> ...]
+# @returns 0 if mapping/empty; 1 if absent; 2 if non-mapping (scalar or sequence).
+# @pure
+rnex_yaml_is_path_mapping() {
+  _rnex_yaml_path_query "is_map" "$@"
+}
+
+# Extract and unquote a single-line scalar value at an N-level key path.
+# Distinguishes absent keys (exit 1) from explicitly empty scalars `""` (exit 0)
+# and malformed/non-scalar values such as maps, arrays, or unclosed quotes (exit 2).
+# @param $1 file_path
+# @param $2... Path segments <key1> [<key2> ...]
+# @returns Unquoted scalar string on stdout (exit 0); exit 1 if absent; exit 2 if non-scalar.
+# @pure
+rnex_yaml_get_path_scalar() {
+  rnex_yaml_has_path "$@" || return 1
+  _rygps_raw="$(rnex_yaml_extract_path_block "$@")" || return 2
+  # shellcheck disable=SC2016
+  printf '%s\n' "$_rygps_raw" | LC_ALL=C awk "${_RNEX_YAML_AWK_LEX}"'
+    BEGIN { n = 0; v = "" }
+    { s = trim($0); if (s == "") next; n++; if (n > 1) exit 2; v = s }
+    END {
+      if (n == 0) exit 0
+      if (is_seq_line(v)) exit 2
+      fc = substr(v, 1, 1); len = length(v)
+      if (fc == "{" || fc == "[" || fc == "&" || fc == "*" || fc == "!") exit 2
+      if (fc == "\"" && (len < 2 || substr(v, len, 1) != "\"")) exit 2
+      if (fc == "\047" && (len < 2 || substr(v, len, 1) != "\047")) exit 2
+      if (fc != "\"" && fc != "\047" && find_colon(v) != 0) exit 2
+      printf "%s", unquote_val(v)
+    }
+  '
 }
 
 # Pure POSIX awk YAML-to-JSON AST serializer backing rnex_yaml_block_to_json.
@@ -2732,183 +2946,5 @@ rnex_yaml_block_to_json() {
       exit 1
     fi
     printf '%s\n' "$_out"
-  )
-}
-
-# Internal helper: resolve (_cw_local, _cw_base) config paths for optional <root>.
-_rnex_cw_config_files() {
-  if [ -n "${1:-}" ]; then
-    if [ -n "${NEXUS_DIR:-}" ] && [ "$1" = "$NEXUS_DIR" ] && [ -n "${WORKSPACE_YAML:-}" ]; then
-      _cw_base="$WORKSPACE_YAML"
-      _cw_local="${WORKSPACE_LOCAL_YAML:-$1/${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}}"
-    else
-      _cw_base="$1/${RNEX_CONFIG_FILE:-rnex.yaml}"
-      [ -f "$_cw_base" ] || { [ -f "$1/.rnex.yaml" ] && _cw_base="$1/.rnex.yaml"; }
-      _cw_local="$1/${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}"
-    fi
-  else
-    _yaml_resolve_files
-    _cw_base="$_wy"
-    _cw_local="$_wly"
-  fi
-}
-
-# Internal helper: inspect top-level `codeWorkspace:` in $1 for legacy scalar form.
-# Returns 0 and prints unquoted scalar if legacy scalar; returns 1 if absent or object.
-_rnex_cw_legacy_scalar_in_file() {
-  [ -n "${1:-}" ] && [ -f "$1" ] || return 1
-  # shellcheck disable=SC2016
-  LC_ALL=C awk "${_RNEX_YAML_AWK_LEX}"'
-    BEGIN { kind = "absent"; raw = "" }
-    {
-      cl = strip_comment($0); if (cl == "") next
-      match(cl, /^[ \t]*/); if (RLENGTH != 0) next
-      if (cl == "---" || cl == "...") next
-      cp = find_colon(cl)
-      if (cp > 0 && unquote_val(substr(cl, 1, cp - 1)) == "codeWorkspace") {
-        pv = trim(substr(cl, cp + 1))
-        if (pv == "" || substr(pv, 1, 1) == "{") { kind = "object"; raw = "" }
-        else { kind = "scalar"; raw = pv }
-      }
-    }
-    END { if (kind == "scalar") { print unquote_val(raw); exit 0 } exit 1 }
-  ' "$1"
-}
-
-# Internal helper: extract and unquote a single-line scalar under codeWorkspace.<child>.
-# Returns 0 and prints plain string if valid single-line scalar; 1 if non-scalar/malformed.
-_rnex_cw_nested_scalar() {
-  _raw="$(rnex_yaml_extract_nested_block "$1" "codeWorkspace" "$2")" || return 1
-  # shellcheck disable=SC2016
-  printf '%s\n' "$_raw" | LC_ALL=C awk "${_RNEX_YAML_AWK_LEX}"'
-    BEGIN { n = 0; v = "" }
-    { s = trim($0); if (s == "") next; n++; if (n > 1) exit 1; v = s }
-    END {
-      if (n == 0) exit 0
-      fc = substr(v, 1, 1); len = length(v)
-      if (fc == "{" || fc == "[" || fc == "&" || fc == "*" || fc == "!") exit 1
-      if (fc == "\"" && (len < 2 || substr(v, len, 1) != "\"")) exit 1
-      if (fc == "\047" && (len < 2 || substr(v, len, 1) != "\047")) exit 1
-      printf "%s", unquote_val(v)
-    }
-  '
-}
-
-# ------------------------------------------------------------------------------
-# Return 0 if either active config file (.local.rnex.yaml or rnex.yaml) uses
-# deprecated scalar `codeWorkspace: true|false|<name>` syntax; 1 otherwise.
-# @param $1 - Optional workspace root directory.
-# @returns 0 if legacy scalar syntax is present; 1 otherwise (zero output).
-# @pure
-# ------------------------------------------------------------------------------
-rnex_is_legacy_code_workspace() {
-  (
-    _rnex_cw_config_files "${1:-}"
-    if _rnex_cw_legacy_scalar_in_file "$_cw_local" >/dev/null 2>&1; then exit 0; fi
-    if _rnex_cw_legacy_scalar_in_file "$_cw_base" >/dev/null 2>&1; then exit 0; fi
-    exit 1
-  )
-}
-
-# ------------------------------------------------------------------------------
-# Pure predicate returning 0 if `codeWorkspace` is enabled, 1 if disabled.
-# Precedence: .local.rnex.yaml (`codeWorkspace.enabled` > legacy scalar) >
-#             rnex.yaml (`codeWorkspace.enabled` > legacy scalar) > false.
-# @param $1 - Optional workspace root directory.
-# @returns 0 if enabled, 1 if disabled (zero stdout/stderr side effects).
-# @pure
-# ------------------------------------------------------------------------------
-rnex_get_code_workspace_enabled() {
-  (
-    set +e
-    _rnex_cw_config_files "${1:-}"
-    for _f in "$_cw_local" "$_cw_base"; do
-      [ -f "$_f" ] || continue
-      if rnex_yaml_has_nested_key "$_f" "codeWorkspace" "enabled"; then
-        _v="$(_rnex_cw_nested_scalar "$_f" "enabled")" || exit 1
-        is_truthy "$_v"; exit $?
-      fi
-      if _lv="$(_rnex_cw_legacy_scalar_in_file "$_f")"; then
-        _lc="$(printf '%s' "$_lv" | tr '[:upper:]' '[:lower:]')"
-        case "$_lc" in
-          false|no|0|off|none|disabled|null|"~"|"" ) exit 1 ;;
-          *) exit 0 ;;
-        esac
-      fi
-    done
-    exit 1
-  )
-}
-
-# ------------------------------------------------------------------------------
-# Resolve `codeWorkspace.name` across .local.rnex.yaml > rnex.yaml (with legacy
-# non-boolean filename scalar compatibility). Outputs empty string (exit 0) if
-# omitted; validates via rnex_validate_workspace_name and fails fast (exit 1)
-# on invalid names.
-# @param $1 - Optional workspace root directory.
-# @returns Validated name (or empty string) on stdout (exit 0); exit 1 if invalid.
-# @pure
-# ------------------------------------------------------------------------------
-rnex_get_code_workspace_name() {
-  (
-    set +e
-    _rnex_cw_config_files "${1:-}"
-    for _f in "$_cw_local" "$_cw_base"; do
-      [ -f "$_f" ] || continue
-      if rnex_yaml_has_nested_key "$_f" "codeWorkspace" "name"; then
-        _nm="$(_rnex_cw_nested_scalar "$_f" "name")"
-        _rc=$?
-        if [ "$_rc" -ne 0 ] || ! rnex_validate_workspace_name "$_nm"; then
-          printf '%b[✗]%b Invalid codeWorkspace.name in %s: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ without path separators or "..".\n' \
-            "${_R:-}" "${_NC:-}" "$(basename "$_f")" >&2
-          exit 1
-        fi
-        printf '%s' "$_nm"
-        exit 0
-      fi
-    done
-
-    # Backward compatibility for legacy scalar filename (`codeWorkspace: custom.code-workspace`)
-    for _f in "$_cw_local" "$_cw_base"; do
-      [ -f "$_f" ] || continue
-      if _lv="$(_rnex_cw_legacy_scalar_in_file "$_f")"; then
-        _lc="$(printf '%s' "$_lv" | tr '[:upper:]' '[:lower:]')"
-        case "$_lc" in
-          true|false|yes|no|1|0|on|off|none|enabled|disabled|null|"~"|"" ) exit 0 ;;
-          *)
-            if ! rnex_validate_workspace_name "$_lv"; then
-              printf '%b[✗]%b Invalid codeWorkspace filename in %s.\n' "${_R:-}" "${_NC:-}" "$(basename "$_f")" >&2
-              exit 1
-            fi
-            printf '%s' "$_lv"
-            exit 0
-            ;;
-        esac
-      fi
-    done
-    exit 0
-  )
-}
-
-# ------------------------------------------------------------------------------
-# Resolve `codeWorkspace.settings` JSON with atomic block replacement (no merge):
-#   .local.rnex.yaml `settings` > rnex.yaml `settings` > built-in defaults.
-# @param $1 - Optional workspace root directory.
-# @returns Valid RFC 8259 JSON object on stdout (exit 0); exit 1 on YAML error.
-# @pure
-# ------------------------------------------------------------------------------
-rnex_get_code_workspace_settings_json() {
-  (
-    set +e
-    _rnex_cw_config_files "${1:-}"
-    for _f in "$_cw_local" "$_cw_base"; do
-      [ -f "$_f" ] || continue
-      if rnex_yaml_has_nested_key "$_f" "codeWorkspace" "settings"; then
-        _blk="$(rnex_yaml_extract_nested_block "$_f" "codeWorkspace" "settings")" || exit 1
-        printf '%s\n' "$_blk" | rnex_yaml_block_to_json
-        exit $?
-      fi
-    done
-    printf '%s\n' "$RNEX_DEFAULT_CODE_WORKSPACE_SETTINGS_JSON"
   )
 }

@@ -180,7 +180,9 @@ dispatch_action() {
   esac
   _rc=$?
   set -e
-  run_hook "after_$_action" "$@"
+  if [ "$_rc" -eq 0 ] || [ "$_action" = "exec" ]; then
+    run_hook "after_$_action" "$@"
+  fi
   if [ "$_action" = "clone" ] && [ "$_rc" -eq 0 ]; then
     run_internal_plugin_hooks "after_sync" "$@"
   fi

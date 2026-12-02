@@ -101,11 +101,10 @@ Subcommands:
 EOF
 }
 
-# Refresh derived workspace artifacts (.rnex/ai-instructions.md, .code-workspace, sync_stamp)
+# Refresh derived workspace artifacts (.rnex/ai-instructions.md, sync_stamp)
 # after mutating repository configuration.
 _refresh_workspace_repo_views() {
   build_ai_instructions "$NEXUS_DIR"
-  sync_code_workspace
   update_sync_stamp "$NEXUS_DIR"
 }
 
@@ -349,6 +348,9 @@ cmd_repo_set() {
 #   rnex repo clone <name>
 cmd_repo_clone() {
   require_workspace
+  if command -v yaml_check_deprecated_manifest_keys >/dev/null 2>&1; then
+    yaml_check_deprecated_manifest_keys || return 1
+  fi
   [ $# -gt 0 ] || die "Usage: rnex repo clone <name>"
   _name="$1"
   yaml_has_repo "$_name" || die "Repo '$_name' is not registered in configuration"
@@ -369,7 +371,6 @@ cmd_repo_clone() {
   _branch="$(yaml_get_repo_branch "$_name")"
   if git_clone_member_repo "$_name" "$_url" "$_dest" "$_branch"; then
     log_ok "Successfully cloned '$_name'"
-    sync_code_workspace
     update_sync_stamp "$NEXUS_DIR"
   else
     die "Failed to clone '$_name' from $_url"
@@ -443,6 +444,9 @@ cmd_repo_exec() {
 # Skips disabled repositories and already existing clones. Respects repo branch setting.
 cmd_clone() {
   require_workspace
+  if command -v yaml_check_deprecated_manifest_keys >/dev/null 2>&1; then
+    yaml_check_deprecated_manifest_keys || return 1
+  fi
   ensure_repos_dir
 
   _all_repos="$(yaml_list_repos)"
@@ -479,7 +483,6 @@ cmd_clone() {
       fi
     fi
   done
-  sync_code_workspace
   update_sync_stamp "$NEXUS_DIR"
   printf '\n'
 }

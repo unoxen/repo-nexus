@@ -23,6 +23,7 @@ if ! command -v log_ok >/dev/null 2>&1; then
     for _sdk_cand in \
       "$RNEX_ROOT/lib" \
       "$(dirname "$0")/../lib" \
+      "$(dirname "$0")/../../lib" \
       "$(dirname "$0")/../../../lib" \
       "$(dirname "$0")/../../../../lib"; do
       if [ -d "$_sdk_cand" ] && [ -f "$_sdk_cand/core.sh" ]; then
@@ -36,6 +37,21 @@ if ! command -v log_ok >/dev/null 2>&1; then
     . "$RNEX_LIB_DIR/core.sh" 2>/dev/null || true
     # shellcheck source=/dev/null
     [ -f "$RNEX_LIB_DIR/yaml.sh" ] && . "$RNEX_LIB_DIR/yaml.sh" 2>/dev/null || true
+    # shellcheck source=/dev/null
+    [ -f "$RNEX_LIB_DIR/workspace.sh" ] && . "$RNEX_LIB_DIR/workspace.sh" 2>/dev/null || true
+    # shellcheck source=/dev/null
+    [ -f "$RNEX_LIB_DIR/repos.sh" ] && . "$RNEX_LIB_DIR/repos.sh" 2>/dev/null || true
+  fi
+fi
+
+if [ -n "${RNEX_LIB_DIR:-}" ]; then
+  if ! command -v rnex_yaml_has_path >/dev/null 2>&1 && [ -f "$RNEX_LIB_DIR/yaml.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$RNEX_LIB_DIR/yaml.sh" 2>/dev/null || true
+  fi
+  if ! command -v repo_is_readonly >/dev/null 2>&1 && [ -f "$RNEX_LIB_DIR/repos.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$RNEX_LIB_DIR/repos.sh" 2>/dev/null || true
   fi
 fi
 
@@ -86,22 +102,30 @@ _sdk_yaml_plugin_query() {
   _syp_file="$1"; _syp_plugin="$2"; _syp_key="$3"
   [ -f "$_syp_file" ] || return 0
   awk -v p="$_syp_plugin" -v o="$_syp_key" '
-    /^plugins:/ { in_p=1; next }
+    /^plugins:/ { in_p=1; p_ind=-1; prop_ind=-1; next }
     in_p && /^[^ #]/ { in_p=0; in_target=0 }
-    in_p && match($0, "^[ ]*" p ":[ ]*(\\{\\})?[ ]*(#.*)?$") {
-      if (o == "__exists__") { print "true"; exit }
-      in_target=1; next
+    in_p && /^[ ]*(#|$)/ { next }
+    in_p {
+      match($0, /^[ ]*/)
+      ind = RLENGTH
     }
-    in_p && match($0, "^[ ]*-[ ]*" p "[ ]*(#.*)?$") {
+    in_target && ind <= p_ind { in_target=0; prop_ind=-1 }
+    in_p && !in_target && match($0, "^[ ]*" p ":[ ]*(\\{\\})?[ ]*(#.*)?$") {
+      if (o == "__exists__") { print "true"; exit }
+      in_target=1; p_ind=ind; prop_ind=-1; next
+    }
+    in_p && !in_target && match($0, "^[ ]*-[ ]*" p "[ ]*(#.*)?$") {
       if (o == "__exists__" || o == "enabled") { print "true"; exit }
     }
-    in_target && (/^[ ]{1,2}[^ #]/ || /^[^ #]/) { in_target=0 }
-    in_target && $0 ~ ("^[ ]*" o ":[ ]*") {
-      sub("^[ ]*" o ":[ ]*", "")
-      sub(/[ ]*#.*/, "")
-      gsub(/["\047]/, "")
-      print
-      exit
+    in_target && ind > p_ind {
+      if (prop_ind == -1 || ind < prop_ind) prop_ind = ind
+      if (ind == prop_ind && $0 ~ ("^[ ]*" o ":[ ]*")) {
+        sub("^[ ]*" o ":[ ]*", "")
+        sub(/[ ]*#.*/, "")
+        gsub(/["\047]/, "")
+        print
+        exit
+      }
     }
   ' "$_syp_file"
 }
@@ -1187,4 +1211,423 @@ rnex_sdk_disable_provider() {
     [ "$_sdp_iparent" != "." ] && rmdir "$_sdp_ws/$_sdp_iparent" 2>/dev/null || true
   fi
   return 0
+}
+
+# ============================================================================
+# Scoped Plugin Configuration, Repository Metadata & Gitignore SDK Contracts
+# ============================================================================
+# Dependency Inversion Principle (DIP) & Interface Segregation Principle (ISP):
+# Provides clean, read-only workspace/repository/plugin configuration contracts
+# and managed .gitignore registration so scoped plugins never parse rnex.yaml
+# or .local.rnex.yaml directly.
+# ============================================================================
+
+# Internal helper: resolve canonical workspace root and (_sdk_wy, _sdk_wly) paths.
+_sdk_resolve_ws_config_files() {
+  _sdk_ws="${1:-${RNEX_ROOT:-${NEXUS_DIR:-$PWD}}}"
+  if command -v resolve_path >/dev/null 2>&1; then
+    _sdk_ws="$(resolve_path "$_sdk_ws" 2>/dev/null || printf '%s' "$_sdk_ws")"
+  elif [ -d "$_sdk_ws" ]; then
+    _sdk_ws="$(cd "$_sdk_ws" 2>/dev/null && pwd -P)"
+  fi
+
+  if [ -n "${NEXUS_DIR:-}" ] && [ "$_sdk_ws" = "$NEXUS_DIR" ] && [ -n "${WORKSPACE_YAML:-}" ]; then
+    _sdk_wy="$WORKSPACE_YAML"
+    _sdk_wly="${WORKSPACE_LOCAL_YAML:-$_sdk_ws/${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}}"
+  else
+    _sdk_wy="$_sdk_ws/${RNEX_CONFIG_FILE:-rnex.yaml}"
+    if [ ! -f "$_sdk_wy" ] && [ -f "$_sdk_ws/.rnex.yaml" ]; then
+      _sdk_wy="$_sdk_ws/.rnex.yaml"
+    fi
+    _sdk_wly="$_sdk_ws/${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}"
+  fi
+}
+
+# ============================================================================
+# rnex_sdk_get_workspace_root
+# ============================================================================
+# Resolves the canonical physical workspace root directory path.
+#
+# @param ws_root (string, optional) - Candidate workspace root path
+# @returns (string) - Canonical absolute workspace root path on stdout
+# @pure
+# ============================================================================
+rnex_sdk_get_workspace_root() {
+  (
+    _sdk_resolve_ws_config_files "${1:-}"
+    [ -n "$_sdk_ws" ] || exit 1
+    printf '%s' "$_sdk_ws"
+  )
+}
+
+# ============================================================================
+# rnex_sdk_get_repos_dir
+# ============================================================================
+# Resolves the normalized workspace-relative member repositories directory
+# (`reposDir`, defaulting to `"repos"`), honoring `.local.rnex.yaml` overrides.
+#
+# @param ws_root (string, optional) - Workspace root directory
+# @returns (string) - Normalized relative directory path on stdout
+# @pure
+# ============================================================================
+rnex_sdk_get_repos_dir() {
+  (
+    _sdk_resolve_ws_config_files "${1:-}"
+    NEXUS_DIR="$_sdk_ws"
+    WORKSPACE_YAML="$_sdk_wy"
+    WORKSPACE_LOCAL_YAML="$_sdk_wly"
+    if command -v yaml_get_repos_dir >/dev/null 2>&1; then
+      yaml_get_repos_dir
+    else
+      printf '%s' "${REPOS_DIR_REL:-repos}"
+    fi
+  )
+}
+
+# ============================================================================
+# rnex_sdk_plugin_is_enabled
+# ============================================================================
+# Determines whether a plugin is declared and enabled in merged workspace
+# configuration (`.local.rnex.yaml` > `rnex.yaml`).
+#
+# @param ws_root     (string) - Workspace root directory
+# @param plugin_name (string) - Target plugin identifier
+# @returns 0 if enabled, 1 if disabled or undeclared
+# @pure
+# ============================================================================
+rnex_sdk_plugin_is_enabled() {
+  [ $# -ge 2 ] && [ -n "$2" ] || return 1
+  (
+    _sdk_resolve_ws_config_files "$1"
+    NEXUS_DIR="$_sdk_ws"
+    RNEX_ROOT="$_sdk_ws"
+    WORKSPACE_YAML="$_sdk_wy"
+    WORKSPACE_LOCAL_YAML="$_sdk_wly"
+    provider_plugin_enabled "$2"
+  )
+}
+
+# ============================================================================
+# rnex_sdk_plugin_has_config
+# ============================================================================
+# Checks whether a nested configuration key path `plugins.<plugin>.<key1>...`
+# is explicitly declared in `.local.rnex.yaml` or `rnex.yaml`.
+#
+# @param ws_root     (string) - Workspace root directory
+# @param plugin_name (string) - Target plugin identifier
+# @param keys...     (string) - One or more nested key path segments
+# @returns 0 if declared in either manifest file; 1 if absent
+# @pure
+# ============================================================================
+rnex_sdk_plugin_has_config() {
+  [ $# -ge 3 ] || return 1
+  (
+    _sdk_resolve_ws_config_files "$1"
+    _sp_plugin="$2"
+    shift 2
+    if [ -f "$_sdk_wly" ] && rnex_yaml_has_path "$_sdk_wly" "plugins" "$_sp_plugin" "$@"; then
+      exit 0
+    fi
+    if [ -f "$_sdk_wy" ] && rnex_yaml_has_path "$_sdk_wy" "plugins" "$_sp_plugin" "$@"; then
+      exit 0
+    fi
+    exit 1
+  )
+}
+
+# ============================================================================
+# rnex_sdk_plugin_validate_config_map
+# ============================================================================
+# Validates that a nested configuration path `plugins.<plugin>.<key1>...`
+# (whenever declared in `.local.rnex.yaml` or `rnex.yaml`) is a YAML mapping
+# object rather than a stray scalar or sequence.
+#
+# @param ws_root     (string) - Workspace root directory
+# @param plugin_name (string) - Target plugin identifier
+# @param keys...     (string) - Nested key path segments
+# @returns 0 if valid mapping ( in at least one file ); 1 if absent; 2 if non-mapping
+# @pure
+# ============================================================================
+rnex_sdk_plugin_validate_config_map() {
+  [ $# -ge 3 ] || return 1
+  (
+    set +e
+    _sdk_resolve_ws_config_files "$1"
+    _sp_plugin="$2"
+    shift 2
+    _any_found=0
+    for _f in "$_sdk_wly" "$_sdk_wy"; do
+      [ -f "$_f" ] || continue
+      rnex_yaml_is_path_mapping "$_f" "plugins" "$_sp_plugin" "$@"
+      _rc=$?
+      if [ "$_rc" -eq 2 ]; then
+        exit 2
+      elif [ "$_rc" -eq 0 ]; then
+        _any_found=1
+      fi
+    done
+    [ "$_any_found" -eq 1 ] && exit 0
+    exit 1
+  )
+}
+
+# ============================================================================
+# rnex_sdk_plugin_get_config_scalar
+# ============================================================================
+# Resolves a single-line scalar setting at `plugins.<plugin>.<key1>...` with
+# strict `.local.rnex.yaml` > `rnex.yaml` override precedence.
+# Distinguishes omitted keys (exit 1) from explicitly empty `""` scalars (exit 0)
+# and malformed/non-scalar values (exit 2) for Fail-Fast validation.
+#
+# @param ws_root     (string) - Workspace root directory
+# @param plugin_name (string) - Target plugin identifier
+# @param keys...     (string) - Nested key path segments
+# @returns Unquoted scalar on stdout (exit 0); exit 1 if omitted; exit 2 if invalid
+# @pure
+# ============================================================================
+rnex_sdk_plugin_get_config_scalar() {
+  [ $# -ge 3 ] || return 1
+  (
+    set +e
+    _sdk_resolve_ws_config_files "$1"
+    _sp_plugin="$2"
+    shift 2
+    for _f in "$_sdk_wly" "$_sdk_wy"; do
+      [ -f "$_f" ] || continue
+      if rnex_yaml_has_path "$_f" "plugins" "$_sp_plugin" "$@"; then
+        rnex_yaml_get_path_scalar "$_f" "plugins" "$_sp_plugin" "$@"
+        exit $?
+      fi
+    done
+    exit 1
+  )
+}
+
+# ============================================================================
+# rnex_sdk_plugin_get_config_json
+# ============================================================================
+# Resolves a nested YAML mapping at `plugins.<plugin>.<key1>...` with atomic
+# block replacement (`.local.rnex.yaml` > `rnex.yaml`) and serializes it into
+# 2-space-indented strict RFC 8259 JSON.
+#
+# @param ws_root     (string) - Workspace root directory
+# @param plugin_name (string) - Target plugin identifier
+# @param keys...     (string) - Nested key path segments
+# @returns JSON object string on stdout (exit 0); exit 1 if omitted; exit 2 if invalid
+# @pure
+# ============================================================================
+rnex_sdk_plugin_get_config_json() {
+  [ $# -ge 3 ] || return 1
+  (
+    set +e
+    _sdk_resolve_ws_config_files "$1"
+    _sp_plugin="$2"
+    shift 2
+    for _f in "$_sdk_wly" "$_sdk_wy"; do
+      [ -f "$_f" ] || continue
+      if rnex_yaml_has_path "$_f" "plugins" "$_sp_plugin" "$@"; then
+        rnex_yaml_is_path_mapping "$_f" "plugins" "$_sp_plugin" "$@"
+        _mrc=$?
+        [ "$_mrc" -eq 0 ] || exit 2
+        _blk="$(rnex_yaml_extract_path_block "$_f" "plugins" "$_sp_plugin" "$@")" || exit 2
+        _json="$(printf '%s\n' "$_blk" | rnex_yaml_block_to_json 2>/dev/null)" || exit 2
+        [ "$_json" = "null" ] && _json="{}"
+        case "$_json" in
+          "{"*) printf '%s\n' "$_json"; exit 0 ;;
+          *) exit 2 ;;
+        esac
+      fi
+    done
+    exit 1
+  )
+}
+
+# ============================================================================
+# rnex_sdk_list_repos
+# ============================================================================
+# Enumerates all configured member repository identifiers in declaration order
+# across `rnex.yaml` and `.local.rnex.yaml` (deduplicated).
+#
+# @param ws_root (string, optional) - Workspace root directory
+# @returns Newline-delimited repository names on stdout
+# @pure
+# ============================================================================
+rnex_sdk_list_repos() {
+  (
+    _sdk_resolve_ws_config_files "${1:-}"
+    NEXUS_DIR="$_sdk_ws"
+    WORKSPACE_YAML="$_sdk_wy"
+    WORKSPACE_LOCAL_YAML="$_sdk_wly"
+    yaml_list_repos
+  )
+}
+
+# ============================================================================
+# rnex_sdk_repo_is_enabled
+# ============================================================================
+# Canonical read-only predicate checking whether a member repository is enabled
+# in merged workspace configuration (`.local.rnex.yaml` > `rnex.yaml`).
+#
+# @param ws_root   (string) - Workspace root directory
+# @param repo_name (string) - Member repository name
+# @returns 0 if enabled, 1 if disabled
+# @pure
+# ============================================================================
+rnex_sdk_repo_is_enabled() {
+  [ $# -ge 2 ] && [ -n "$2" ] || return 1
+  (
+    _sdk_resolve_ws_config_files "$1"
+    NEXUS_DIR="$_sdk_ws"
+    WORKSPACE_YAML="$_sdk_wy"
+    WORKSPACE_LOCAL_YAML="$_sdk_wly"
+    repo_is_enabled "$2"
+  )
+}
+
+# ============================================================================
+# rnex_sdk_repo_is_readonly
+# ============================================================================
+# Canonical read-only predicate checking whether a member repository is
+# configured as read-only (`readonly: true`, `mode: readonly`, `access: readonly`)
+# in merged workspace configuration (`.local.rnex.yaml` > `rnex.yaml`).
+#
+# @param ws_root   (string) - Workspace root directory
+# @param repo_name (string) - Member repository name
+# @returns 0 if read-only, 1 if read-write
+# @pure
+# ============================================================================
+rnex_sdk_repo_is_readonly() {
+  [ $# -ge 2 ] && [ -n "$2" ] || return 1
+  (
+    _sdk_resolve_ws_config_files "$1"
+    NEXUS_DIR="$_sdk_ws"
+    WORKSPACE_YAML="$_sdk_wy"
+    WORKSPACE_LOCAL_YAML="$_sdk_wly"
+    repo_is_readonly "$2"
+  )
+}
+
+# ============================================================================
+# rnex_sdk_repo_get_path
+# ============================================================================
+# Resolves the normalized workspace-relative folder path (or explicit custom
+# `path`) for a member repository under `reposDir`.
+#
+# @param ws_root   (string) - Workspace root directory
+# @param repo_name (string) - Member repository name
+# @returns Normalized repository folder path on stdout
+# @pure
+# ============================================================================
+rnex_sdk_repo_get_path() {
+  [ $# -ge 2 ] && [ -n "$2" ] || return 1
+  (
+    _sdk_resolve_ws_config_files "$1"
+    NEXUS_DIR="$_sdk_ws"
+    WORKSPACE_YAML="$_sdk_wy"
+    WORKSPACE_LOCAL_YAML="$_sdk_wly"
+    repo_get_workspace_rel_path "$2"
+  )
+}
+
+# ============================================================================
+# rnex_sdk_list_repos_metadata
+# ============================================================================
+# Enumerates all configured member repositories with their resolved metadata in
+# a single pass, emitting tab-delimited records:
+#   <repo_name>\t<enabled:true|false>\t<readonly:true|false>\t<rel_path>
+#
+# @param ws_root (string, optional) - Workspace root directory
+# @returns Tab-delimited repository metadata lines on stdout
+# @pure
+# ============================================================================
+rnex_sdk_list_repos_metadata() {
+  (
+    _sdk_resolve_ws_config_files "${1:-}"
+    NEXUS_DIR="$_sdk_ws"
+    WORKSPACE_YAML="$_sdk_wy"
+    WORKSPACE_LOCAL_YAML="$_sdk_wly"
+    yaml_list_repos | while IFS= read -r _slrm_name || [ -n "$_slrm_name" ]; do
+      [ -n "$_slrm_name" ] || continue
+      _slrm_en="false"
+      repo_is_enabled "$_slrm_name" && _slrm_en="true"
+      _slrm_ro="false"
+      repo_is_readonly "$_slrm_name" && _slrm_ro="true"
+      _slrm_path="$(repo_get_workspace_rel_path "$_slrm_name")"
+      printf '%s\t%s\t%s\t%s\n' "$_slrm_name" "$_slrm_en" "$_slrm_ro" "$_slrm_path"
+    done
+  )
+}
+
+# ============================================================================
+# rnex_sdk_register_gitignore_entries
+# ============================================================================
+# Registers one or more plugin-managed `.gitignore` entries inside the plugin's
+# encapsulated scope (`.rnex/plugins/<plugin_name>/.gitignore_entries`) and
+# reconciles the workspace root `.gitignore` delimited block.
+#
+# @param ws_root     (string) - Workspace root directory
+# @param plugin_name (string) - Owning plugin identifier (allowlist-validated)
+# @param entries...  (string) - Managed `.gitignore` entries to register
+# @returns 0 on success; 1 on invalid plugin identifier or workspace root
+# @sideEffects Writes `.rnex/plugins/<plugin>/.gitignore_entries` and reconciles `.gitignore`
+# ============================================================================
+rnex_sdk_register_gitignore_entries() {
+  [ $# -ge 2 ] || return 1
+  _srge_ws="$1"
+  _srge_plugin="$2"
+  shift 2
+
+  case "$_srge_plugin" in
+    *[!a-zA-Z0-9._-]*|""|.|..) return 1 ;;
+  esac
+
+  (
+    _sdk_resolve_ws_config_files "$_srge_ws"
+    [ -d "$_sdk_ws" ] || exit 1
+    _srge_pdir="$_sdk_ws/.rnex/plugins/$_srge_plugin"
+    _srge_file="$_srge_pdir/.gitignore_entries"
+
+    if [ $# -eq 0 ]; then
+      rm -f "$_srge_file"
+    else
+      mkdir -p "$_srge_pdir" || exit 1
+      _srge_tmp="$_srge_pdir/.tmp.gitignore_entries.$$"
+      : > "$_srge_tmp"
+      for _srge_item in "$@"; do
+        [ -n "$_srge_item" ] || continue
+        printf '%s\n' "$_srge_item" >> "$_srge_tmp"
+      done
+      awk '!seen[$0]++' "$_srge_tmp" > "${_srge_tmp}.dedup" && mv "${_srge_tmp}.dedup" "$_srge_tmp"
+      if [ -f "$_srge_file" ] && cmp -s "$_srge_tmp" "$_srge_file"; then
+        rm -f "$_srge_tmp"
+      else
+        mv "$_srge_tmp" "$_srge_file"
+      fi
+    fi
+
+    if ! command -v reconcile_gitignore >/dev/null 2>&1 && [ -n "${RNEX_LIB_DIR:-}" ] && [ -f "$RNEX_LIB_DIR/ai.sh" ]; then
+      # shellcheck source=/dev/null
+      . "$RNEX_LIB_DIR/ai.sh" 2>/dev/null || true
+    fi
+    if command -v reconcile_gitignore >/dev/null 2>&1; then
+      NEXUS_DIR="$_sdk_ws" WORKSPACE_YAML="$_sdk_wy" WORKSPACE_LOCAL_YAML="$_sdk_wly" \
+        _sync_quiet=1 reconcile_gitignore "$_sdk_ws"
+    fi
+  )
+}
+
+# ============================================================================
+# rnex_sdk_unregister_gitignore_entries
+# ============================================================================
+# Removes all managed `.gitignore` entries registered by `<plugin_name>` and
+# reconciles the workspace root `.gitignore` delimited block.
+#
+# @param ws_root     (string) - Workspace root directory
+# @param plugin_name (string) - Owning plugin identifier
+# @returns 0 on success; 1 on invalid plugin identifier
+# @sideEffects Deletes `.rnex/plugins/<plugin>/.gitignore_entries` and reconciles `.gitignore`
+# ============================================================================
+rnex_sdk_unregister_gitignore_entries() {
+  [ $# -ge 2 ] || return 1
+  rnex_sdk_register_gitignore_entries "$1" "$2"
 }

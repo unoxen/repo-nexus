@@ -59,6 +59,66 @@ resolve_repo_path() {
   get_repo_path "$1"
 }
 
+# Canonical predicate determining whether a member repository is enabled in merged
+# workspace configuration (.local.rnex.yaml > rnex.yaml; defaults to true).
+# @param $1 Repository logical name.
+# @returns 0 if enabled, 1 if disabled.
+# @pure
+repo_is_enabled() {
+  [ -n "${1:-}" ] || return 1
+  yaml_repo_enabled "$1"
+}
+
+# Canonical predicate determining whether a member repository is configured in
+# read-only access mode (.local.rnex.yaml > rnex.yaml; defaults to false).
+# Normalizes schema variations (`readonly: true`, `mode: readonly|read-only|reference`,
+# `access: readonly|read-only`) behind a single contract.
+# @param $1 Repository logical name.
+# @returns 0 if read-only, 1 if read-write.
+# @pure
+repo_is_readonly() {
+  _rir_name="${1:-}"
+  [ -n "$_rir_name" ] || return 1
+
+  _rir_ro="$(yaml_get "$_rir_name" "readonly" 2>/dev/null || true)"
+  if [ -n "$_rir_ro" ]; then
+    is_truthy "$_rir_ro"
+    return $?
+  fi
+
+  for _rir_fld in mode access; do
+    _rir_val="$(yaml_get "$_rir_name" "$_rir_fld" 2>/dev/null || true)"
+    if [ -n "$_rir_val" ]; then
+      _rir_lc="$(printf '%s' "$_rir_val" | tr '[:upper:]' '[:lower:]')"
+      case "$_rir_lc" in
+        readonly|read-only|ro|reference) return 0 ;;
+        readwrite|read-write|rw|default|writable) return 1 ;;
+      esac
+    fi
+  done
+
+  return 1
+}
+
+# Resolve the normalized workspace-relative (or explicit custom) folder path for
+# a member repository, honoring `repos.<name>.path` and `reposDir`.
+# @param $1 Repository logical name.
+# @returns Normalized folder path on stdout (e.g. "repos/backend").
+# @pure
+repo_get_workspace_rel_path() {
+  _rgwp_name="${1:-}"
+  [ -n "$_rgwp_name" ] || return 1
+  _rgwp_custom="$(yaml_get "$_rgwp_name" "path" 2>/dev/null || true)"
+  if [ -n "$_rgwp_custom" ]; then
+    clean_rel_subpath "$_rgwp_custom"
+    return 0
+  fi
+  _rgwp_rdir="$(yaml_get_repos_dir 2>/dev/null || printf 'repos')"
+  [ -n "$_rgwp_rdir" ] || _rgwp_rdir="repos"
+  _rgwp_rdir="$(clean_rel_subpath "$_rgwp_rdir")"
+  printf '%s/%s' "$_rgwp_rdir" "$_rgwp_name"
+}
+
 # Ensure the repositories root folder exists on disk (creates directory if missing).
 ensure_repos_dir() {
   [ -n "$REPOS_DIR" ] || REPOS_DIR="$(get_repos_root)"

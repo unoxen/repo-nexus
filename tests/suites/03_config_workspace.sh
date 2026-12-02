@@ -183,32 +183,86 @@ pass
 
 
 # --------------------------------------------------------------------------
-run_test "Configurable codeWorkspace generates and updates .code-workspace file"
-echo "codeWorkspace: true" >> "$TEST_WORKSPACE/rnex.yaml"
-_status_ws="$("$TEST_WORKSPACE/rnex" status 2>&1)"
-echo "$_status_ws" | grep -q "nexus-workspace.code-workspace" || { fail "Status did not detect configured codeWorkspace file"; exit 1; }
-echo "$_status_ws" | grep -q "MISSING" || { fail "Status did not highlight missing code-workspace"; exit 1; }
-"$TEST_WORKSPACE/rnex" sync >/dev/null
-[ -f "$TEST_WORKSPACE/nexus-workspace.code-workspace" ] || { fail "code-workspace file was not created by fix"; exit 1; }
-grep -q '"folders"' "$TEST_WORKSPACE/nexus-workspace.code-workspace" || { fail "folders array missing in workspace file"; exit 1; }
-grep -q 'nexus-workspace (Workspace Root)' "$TEST_WORKSPACE/nexus-workspace.code-workspace" || { fail "Root folder missing in workspace file"; exit 1; }
-grep -q 'local-app' "$TEST_WORKSPACE/nexus-workspace.code-workspace" || { fail "local-app missing in workspace file"; exit 1; }
-# Re-enable test-app and verify code-workspace updates automatically
+run_test "Core decoupling: rnex sync without plugins.vscode generates zero .code-workspace files; top-level codeWorkspace fails fast"
+# Re-enable test-app for downstream tests and verify zero .code-workspace files are generated
 "$TEST_WORKSPACE/rnex" repo set test-app --enable --local >/dev/null
-grep -q 'test-app' "$TEST_WORKSPACE/nexus-workspace.code-workspace" || { fail "test-app not added to workspace file upon enable"; exit 1; }
-_status_ws_ok="$("$TEST_WORKSPACE/rnex" status 2>&1)"
-echo "$_status_ws_ok" | grep "nexus-workspace.code-workspace" | grep -q "VS Code / Cursor workspace" || { fail "Status did not mark workspace file valid"; exit 1; }
+"$TEST_WORKSPACE/rnex" sync >/dev/null
+if ls "$TEST_WORKSPACE"/*.code-workspace >/dev/null 2>&1; then
+  fail "rnex sync generated a .code-workspace file without plugins.vscode enabled"
+  exit 1
+fi
+
+# Verify top-level codeWorkspace fails fast on sync, status, and clone (rnex.yaml and .local.rnex.yaml)
+TEST_LEGACY_CW_WS="$TEST_TMP/legacy-codeworkspace-ws"
+mkdir -p "$TEST_LEGACY_CW_WS"
+cp "$CLI" "$TEST_LEGACY_CW_WS/rnex"
+chmod +x "$TEST_LEGACY_CW_WS/rnex"
+cp "$DIR/package.json" "$TEST_LEGACY_CW_WS/package.json"
+link_dir_contents "$DIR/lib" "$TEST_LEGACY_CW_WS/lib"
+link_dir_contents "$DIR/plugins" "$TEST_LEGACY_CW_WS/plugins"
+link_dir_contents "$DIR/skills" "$TEST_LEGACY_CW_WS/skills"
+"$TEST_LEGACY_CW_WS/rnex" init -y "$TEST_LEGACY_CW_WS" >/dev/null
+
+# 1. Top-level codeWorkspace mapping in rnex.yaml fails sync, status, and clone with migration message
+cat <<'EOF_LEG_CW' > "$TEST_LEGACY_CW_WS/rnex.yaml"
+version: 1.0.0
+reposDir: "repos"
+codeWorkspace:
+  enabled: true
+  name: "legacy"
+repos:
+plugins:
+EOF_LEG_CW
+
+for _leg_cmd in "sync" "status" "clone"; do
+  set +e
+  (cd "$TEST_LEGACY_CW_WS" && ./rnex "$_leg_cmd" >/dev/null 2>"$TEST_LEGACY_CW_WS/err_${_leg_cmd}.log")
+  _lrc=$?
+  set -e
+  [ "$_lrc" -ne 0 ] || { fail "Expected non-zero exit for top-level codeWorkspace on 'rnex $_leg_cmd'"; exit 1; }
+  grep -qF "plugins.vscode.codeWorkspace" "$TEST_LEGACY_CW_WS/err_${_leg_cmd}.log" || {
+    fail "Missing plugins.vscode.codeWorkspace migration message on 'rnex $_leg_cmd': $(cat "$TEST_LEGACY_CW_WS/err_${_leg_cmd}.log")"
+    exit 1
+  }
+done
+if ls "$TEST_LEGACY_CW_WS"/*.code-workspace >/dev/null 2>&1; then
+  fail "Legacy top-level codeWorkspace unexpectedly created a .code-workspace file"
+  exit 1
+fi
+
+# 2. Top-level codeWorkspace scalar in .local.rnex.yaml also fails fast
+cat <<'EOF_CLEAN_CW' > "$TEST_LEGACY_CW_WS/rnex.yaml"
+version: 1.0.0
+reposDir: "repos"
+repos:
+plugins:
+EOF_CLEAN_CW
+printf 'codeWorkspace: true\n' > "$TEST_LEGACY_CW_WS/.local.rnex.yaml"
+set +e
+(cd "$TEST_LEGACY_CW_WS" && ./rnex sync >/dev/null 2>"$TEST_LEGACY_CW_WS/err_local_cw.log")
+_loc_cw_rc=$?
+set -e
+[ "$_loc_cw_rc" -ne 0 ] || { fail "Expected non-zero exit for top-level codeWorkspace in .local.rnex.yaml"; exit 1; }
+grep -qF "plugins.vscode.codeWorkspace" "$TEST_LEGACY_CW_WS/err_local_cw.log" || {
+  fail "Missing plugins.vscode.codeWorkspace migration message for .local.rnex.yaml"
+  exit 1
+}
 pass
 
 # --------------------------------------------------------------------------
-run_test "Init with --code-workspace flag configures and creates workspace file"
+run_test "Init without --vscode omits codeWorkspace; init --vscode enables scoped vscode plugin"
 TEST_VS_WS="$TEST_TMP/vscode-workspace"
 mkdir -p "$TEST_VS_WS"
 cp "$CLI" "$TEST_VS_WS/rnex"
 chmod +x "$TEST_VS_WS/rnex"
-"$TEST_VS_WS/rnex" init -y --code-workspace "$TEST_VS_WS" >/dev/null
-[ -f "$TEST_VS_WS/vscode-workspace.code-workspace" ] || { fail ".code-workspace was not created by init --code-workspace"; exit 1; }
-grep -q "codeWorkspace:[ ]*true" "$TEST_VS_WS/rnex.yaml" || { fail "codeWorkspace not enabled in rnex.yaml"; exit 1; }
+cp "$DIR/package.json" "$TEST_VS_WS/package.json"
+link_dir_contents "$DIR/lib" "$TEST_VS_WS/lib"
+link_dir_contents "$DIR/plugins" "$TEST_VS_WS/plugins"
+link_dir_contents "$DIR/skills" "$TEST_VS_WS/skills"
+"$TEST_VS_WS/rnex" init -y --vscode "$TEST_VS_WS" >/dev/null
+[ -f "$TEST_VS_WS/rnex.code-workspace" ] || { fail "rnex.code-workspace was not created by init --vscode via scoped plugin"; exit 1; }
+grep -q "^  vscode:" "$TEST_VS_WS/rnex.yaml" || { fail "plugins.vscode not enabled in rnex.yaml by init --vscode"; exit 1; }
+! grep -q "^codeWorkspace:" "$TEST_VS_WS/rnex.yaml" || { fail "Removed top-level codeWorkspace key was written by rnex init"; exit 1; }
 pass
 
 # --------------------------------------------------------------------------
@@ -788,7 +842,7 @@ link_dir_contents "$DIR/plugins" "$TEST_REG_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_REG_WS/skills"
 
 # 1. init --repos-dir <custom> --llm-wiki expands {reposDir} using the custom dir
-(cd "$TEST_REG_WS" && ./rnex init -y --repos-dir packages-src --code-workspace reg.code-workspace --llm-wiki --copilot >/dev/null)
+(cd "$TEST_REG_WS" && ./rnex init -y --repos-dir packages-src --vscode --llm-wiki --copilot >/dev/null)
 grep -q 'packages-src/\*\*/README.md' "$TEST_REG_WS/rnex.yaml" || {
   fail "init --repos-dir did not expand {reposDir} in plugin defaults: $(cat "$TEST_REG_WS/rnex.yaml")"; exit 1;
 }
@@ -801,7 +855,7 @@ grep -q 'packages-src/\*\*/README.md' "$TEST_REG_WS/rnex.yaml" || {
 grep -q '^  acmeXio:' "$TEST_REG_WS/rnex.yaml" || { fail "Removing acme.io accidentally removed acmeXio"; exit 1; }
 ! grep -q '^  acme\.io:' "$TEST_REG_WS/rnex.yaml" || { fail "acme.io was not removed from rnex.yaml"; exit 1; }
 
-# 3. Custom repo path is reflected in .code-workspace folders
+# 3. Custom repo path is reflected in scoped vscode plugin rnex.code-workspace folders
 mkdir -p "$TEST_REG_WS/external/custom-svc"
 cat <<EOF_REG_CUSTOM >> "$TEST_REG_WS/rnex.yaml"
   custom-svc:
@@ -809,8 +863,8 @@ cat <<EOF_REG_CUSTOM >> "$TEST_REG_WS/rnex.yaml"
     url: $TEST_REPO
 EOF_REG_CUSTOM
 (cd "$TEST_REG_WS" && ./rnex sync --quiet)
-grep -q '"path": "external/custom-svc"' "$TEST_REG_WS/reg.code-workspace" || {
-  fail ".code-workspace did not honor custom repo path: $(cat "$TEST_REG_WS/reg.code-workspace")"; exit 1;
+grep -q '"path": "external/custom-svc"' "$TEST_REG_WS/rnex.code-workspace" || {
+  fail "rnex.code-workspace did not honor custom repo path: $(cat "$TEST_REG_WS/rnex.code-workspace")"; exit 1;
 }
 
 # 4. Standalone env -i provider hook resolves .rnex/plugins/<name>/plugin.yaml without root plugins/
@@ -823,65 +877,54 @@ env -i PATH="$PATH" HOME="$HOME" RNEX_ROOT="$TEST_REG_WS" RNEX_LIB_DIR="$DIR/lib
 pass
 
 # --------------------------------------------------------------------------
-run_test "codeWorkspace Unit 1: resolver, filename validators, legacy detection, and pure POSIX YAML-to-JSON"
+run_test "Core YAML primitives: arbitrary-depth path queries, pure POSIX YAML-to-JSON, and zero core code-workspace logic"
 (
   SCRIPT_LOCATION="$DIR"
   # shellcheck source=lib/core.sh
   . "$DIR/lib/core.sh"
   # shellcheck source=lib/yaml.sh
   . "$DIR/lib/yaml.sh"
+  # shellcheck source=lib/ai.sh
+  . "$DIR/lib/ai.sh"
 
-  _u1_ws="$TEST_TMP/cw-unit1-ws"
-  mkdir -p "$_u1_ws"
+  # 1. Confirm deleted core VS Code workspace functions no longer exist in core libs
+  if command -v sync_code_workspace >/dev/null 2>&1; then exit 5; fi
+  if command -v rnex_get_code_workspace_enabled >/dev/null 2>&1; then exit 6; fi
+  if command -v rnex_get_code_workspace_name >/dev/null 2>&1; then exit 7; fi
+  if command -v rnex_get_code_workspace_settings_json >/dev/null 2>&1; then exit 8; fi
+  if command -v rnex_is_legacy_code_workspace >/dev/null 2>&1; then exit 9; fi
 
-  # 1. Filename validation & normalization (OWASP A03 allowlist)
-  for _ok_name in "my-workspace" "team_v2" "app.dev" "app.code-workspace"; do
-    rnex_validate_workspace_name "$_ok_name" || exit 10
-  done
-  [ "$(rnex_normalize_workspace_filename "my-workspace")" = "my-workspace.code-workspace" ] || exit 11
-  [ "$(rnex_normalize_workspace_filename "app.code-workspace")" = "app.code-workspace" ] || exit 12
+  _yaml_ws="$TEST_TMP/yaml-primitives-ws"
+  mkdir -p "$_yaml_ws"
 
-  for _bad_name in "../escape" "sub/dir" 'sub\dir' ".hidden" ".code-workspace" "foo..bar" "a b" "" "foo;rm -rf /"; do
-    if rnex_validate_workspace_name "$_bad_name"; then exit 13; fi
-    if rnex_normalize_workspace_filename "$_bad_name" >/dev/null 2>&1; then exit 14; fi
-  done
+  # 2. Multi-level nested YAML path extraction & YAML-to-JSON serialization (5 levels deep)
+  cat <<'EOF_YP_MIXED' > "$_yaml_ws/rnex.yaml"
+plugins:
+  sample:
+    nested:
+      enabled: true
+      options:
+        editor.tabSize: 2
+        editor.formatOnSave: true
+        files.eol: "\n"
+        custom.null: null
+        custom.tilde: ~
+        workbench.colorCustomizations:
+          "editor.background": "#ff0000" # inline comment stripped outside quotes
+        eslint.workingDirectories: ["repos/api", "repos/web"]
+        block.items:
+          - alpha
+          - "beta"
+        "key\"quoted:colon": 'val''s'
+EOF_YP_MIXED
 
-  # 2. Nested YAML-to-JSON serialization (search.exclude, mixed scalars, arrays, # comments, quoted keys)
-  cat <<'EOF_U1_YAML' > "$_u1_ws/rnex.yaml"
-version: 1.0.0
-codeWorkspace:
-  enabled: true
-  settings:
-    search.exclude:
-      "**/node_modules": true
-      "**/.git": true
-      "**/.rnex": true
-EOF_U1_YAML
-  _ser_def="$(rnex_get_code_workspace_settings_json "$_u1_ws")" || exit 20
-  [ "$_ser_def" = "$RNEX_DEFAULT_CODE_WORKSPACE_SETTINGS_JSON" ] || exit 21
-
-  cat <<'EOF_U1_MIXED' > "$_u1_ws/rnex.yaml"
-codeWorkspace:
-  enabled: true
-  settings:
-    editor.tabSize: 2
-    editor.formatOnSave: true
-    files.eol: "\n"
-    custom.null: null
-    custom.tilde: ~
-    workbench.colorCustomizations:
-      "editor.background": "#ff0000" # inline comment stripped outside quotes
-    eslint.workingDirectories: ["repos/api", "repos/web"]
-    block.items:
-      - alpha
-      - "beta"
-    "key\"quoted:colon": 'val''s'
-EOF_U1_MIXED
-  _ser_mix="$(rnex_get_code_workspace_settings_json "$_u1_ws")" || exit 22
+  rnex_yaml_has_path "$_yaml_ws/rnex.yaml" "plugins" "sample" "nested" "options" || exit 20
+  [ "$(rnex_yaml_get_path_scalar "$_yaml_ws/rnex.yaml" "plugins" "sample" "nested" "enabled")" = "true" ] || exit 21
+  _ser_mix="$(rnex_yaml_extract_path_block "$_yaml_ws/rnex.yaml" "plugins" "sample" "nested" "options" | rnex_yaml_block_to_json)" || exit 22
   if printf '%s\n' "$_ser_mix" | grep -qE ',[[:space:]]*[}\]]'; then exit 23; fi
   if printf '%s\n' "$_ser_mix" | grep -q 'inline comment stripped'; then exit 24; fi
   if command -v node >/dev/null 2>&1; then
-    node - "$_ser_mix" <<'EOF_U1_NODE' || exit 25
+    node - "$_ser_mix" <<'EOF_YP_NODE' || exit 25
 const assert = require("assert");
 const obj = JSON.parse(process.argv[2]);
 assert.strictEqual(obj["editor.tabSize"], 2);
@@ -893,211 +936,28 @@ assert.strictEqual(obj["workbench.colorCustomizations"]["editor.background"], "#
 assert.deepStrictEqual(obj["eslint.workingDirectories"], ["repos/api", "repos/web"]);
 assert.deepStrictEqual(obj["block.items"], ["alpha", "beta"]);
 assert.strictEqual(obj['key"quoted:colon'], "val's");
-EOF_U1_NODE
+EOF_YP_NODE
   fi
 
-  # 3. Explicit empty `settings: {}` produces `{}` rather than defaults
-  printf 'codeWorkspace:\n  enabled: true\n  settings: {}\n' > "$_u1_ws/rnex.yaml"
-  rnex_yaml_has_nested_key "$_u1_ws/rnex.yaml" "codeWorkspace" "settings" || exit 26
-  [ "$(rnex_get_code_workspace_settings_json "$_u1_ws")" = "{}" ] || exit 27
-
-  # 4. Two-level precedence: local field overrides preserve base settings; local settings replace entirely
-  cat <<'EOF_U1_BASE' > "$_u1_ws/rnex.yaml"
-codeWorkspace:
-  enabled: true
-  name: team-ws
-  settings: { "editor.tabSize": 4 }
-EOF_U1_BASE
-  cat <<'EOF_U1_LOC_NAME' > "$_u1_ws/.local.rnex.yaml"
-codeWorkspace:
-  name: personal-ws
-EOF_U1_LOC_NAME
-  rnex_get_code_workspace_enabled "$_u1_ws" || exit 30
-  [ "$(rnex_get_code_workspace_name "$_u1_ws")" = "personal-ws" ] || exit 31
-  rnex_get_code_workspace_settings_json "$_u1_ws" | grep -qF '"editor.tabSize": 4' || exit 32
-
-  printf 'codeWorkspace:\n  settings:\n    files.autoSave: afterDelay\n' > "$_u1_ws/.local.rnex.yaml"
-  _loc_st="$(rnex_get_code_workspace_settings_json "$_u1_ws")" || exit 33
-  printf '%s\n' "$_loc_st" | grep -qF '"files.autoSave": "afterDelay"' || exit 34
-  if printf '%s\n' "$_loc_st" | grep -q 'editor\.tabSize\|search\.exclude'; then exit 35; fi
-
-  # 5. Pure legacy detection (rnex.yaml & .local.rnex.yaml) with zero stderr/stdout side effects
-  rm -f "$_u1_ws/.local.rnex.yaml"
-  printf 'codeWorkspace: true\n' > "$_u1_ws/rnex.yaml"
-  _leg_out="$(rnex_is_legacy_code_workspace "$_u1_ws" 2>&1)" || exit 40
-  [ -z "$_leg_out" ] || exit 41
-  _en_out="$(rnex_get_code_workspace_enabled "$_u1_ws" 2>&1)" || exit 42
-  [ -z "$_en_out" ] || exit 43
-
-  printf 'codeWorkspace:\n  enabled: true\n' > "$_u1_ws/rnex.yaml"
-  printf 'codeWorkspace: false\n' > "$_u1_ws/.local.rnex.yaml"
-  rnex_is_legacy_code_workspace "$_u1_ws" || exit 44
-  if rnex_get_code_workspace_enabled "$_u1_ws"; then exit 45; fi
-
-  rm -f "$_u1_ws/.local.rnex.yaml"
-  if rnex_is_legacy_code_workspace "$_u1_ws"; then exit 46; fi
-
-  # 6. Malformed YAML and invalid name fail fast
+  # 3. Malformed YAML blocks fail fast
   for _bad_yaml in \
     "$(printf 'a: *alias')" \
     "$(printf 'a: &anc val')" \
     "$(printf 'obj:\n\ta: 1')" \
     "$(printf 'obj:\n    a: 1\n  b: 2')" \
     "$(printf 'arr: [1, 2')"; do
-    if printf '%s\n' "$_bad_yaml" | rnex_yaml_block_to_json >/dev/null 2>&1; then exit 50; fi
+    if printf '%s\n' "$_bad_yaml" | rnex_yaml_block_to_json >/dev/null 2>&1; then exit 30; fi
   done
-  printf 'codeWorkspace:\n  enabled: true\n  name: "../evil"\n' > "$_u1_ws/rnex.yaml"
-  if rnex_get_code_workspace_name "$_u1_ws" >/dev/null 2>&1; then exit 51; fi
-) || { fail "codeWorkspace Unit 1 tests failed (rc=$?)"; exit 1; }
-pass
 
-# --------------------------------------------------------------------------
-run_test "codeWorkspace Unit 2: end-to-end sync generation, custom name, replacement, and legacy warning"
-(
-  _u2_ws="$TEST_TMP/cw-unit2-ws"
-  mkdir -p "$_u2_ws"
-  cp "$CLI" "$_u2_ws/rnex"
-  chmod +x "$_u2_ws/rnex"
-  cp "$DIR/package.json" "$_u2_ws/package.json"
-  link_dir_contents "$DIR/lib" "$_u2_ws/lib"
-  link_dir_contents "$DIR/plugins" "$_u2_ws/plugins"
-  link_dir_contents "$DIR/skills" "$_u2_ws/skills"
-
-  _check_json() {
-    [ -f "$1" ] || return 1
-    if grep -qE ',[[:space:]]*[}\]]' "$1"; then return 1; fi
-    if command -v node >/dev/null 2>&1; then
-      node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));' "$1" || return 1
-    fi
-  }
-
-  (cd "$_u2_ws" && ./rnex init -y >/dev/null 2>&1)
-  (cd "$_u2_ws" && ./rnex repo add "$TEST_REPO" --name svc-api >/dev/null 2>&1)
-
-  # 1. enabled: false -> skips cleanly
-  cat <<EOF_U2_DIS > "$_u2_ws/rnex.yaml"
-version: 1.0.0
-reposDir: "repos"
-codeWorkspace:
-  enabled: false
-repos:
-  svc-api:
-    url: $TEST_REPO
-EOF_U2_DIS
-  (cd "$_u2_ws" && ./rnex sync >/dev/null) || exit 10
-  [ ! -f "$_u2_ws/cw-unit2-ws.code-workspace" ] || exit 11
-
-  # 2. enabled: true (omitting name & settings) -> <repoName>.code-workspace + default search.exclude
-  cat <<EOF_U2_DEF > "$_u2_ws/rnex.yaml"
-version: 1.0.0
-reposDir: "repos"
-codeWorkspace:
-  enabled: true
-repos:
-  svc-api:
-    url: $TEST_REPO
-EOF_U2_DEF
-  _sync_obj_out="$(cd "$_u2_ws" && ./rnex sync 2>&1)" || exit 20
-  if printf '%s\n' "$_sync_obj_out" | grep -qi "deprecated"; then exit 21; fi
-  _check_json "$_u2_ws/cw-unit2-ws.code-workspace" || exit 22
-  grep -qF '"repos/svc-api"' "$_u2_ws/cw-unit2-ws.code-workspace" || exit 23
-  grep -qF '"**/node_modules": true' "$_u2_ws/cw-unit2-ws.code-workspace" || exit 24
-  grep -qF '"**/.git": true' "$_u2_ws/cw-unit2-ws.code-workspace" || exit 25
-  grep -qF '"**/.rnex": true' "$_u2_ws/cw-unit2-ws.code-workspace" || exit 26
-  rm -f "$_u2_ws/cw-unit2-ws.code-workspace"
-
-  # 3. custom name (with and without .code-workspace suffix)
-  cat <<EOF_U2_NM > "$_u2_ws/rnex.yaml"
-version: 1.0.0
-reposDir: "repos"
-codeWorkspace:
-  enabled: true
-  name: custom-app
-repos:
-  svc-api:
-    url: $TEST_REPO
-EOF_U2_NM
-  (cd "$_u2_ws" && ./rnex sync >/dev/null) || exit 30
-  _check_json "$_u2_ws/custom-app.code-workspace" || exit 31
-  [ ! -f "$_u2_ws/cw-unit2-ws.code-workspace" ] || exit 32
-
-  sed -e 's/name: custom-app/name: custom-app.code-workspace/' "$_u2_ws/rnex.yaml" > "$_u2_ws/rnex.yaml.tmp"
-  mv "$_u2_ws/rnex.yaml.tmp" "$_u2_ws/rnex.yaml"
-  (cd "$_u2_ws" && ./rnex sync >/dev/null) || exit 33
-  _check_json "$_u2_ws/custom-app.code-workspace" || exit 34
-  [ ! -f "$_u2_ws/custom-app.code-workspace.code-workspace" ] || exit 35
-
-  # 4. settings in rnex.yaml replaces defaults entirely; .local.rnex.yaml replaces rnex.yaml entirely
-  cat <<EOF_U2_ST > "$_u2_ws/rnex.yaml"
-version: 1.0.0
-reposDir: "repos"
-codeWorkspace:
-  enabled: true
-  name: custom-app
-  settings:
-    editor.tabSize: 4
-repos:
-  svc-api:
-    url: $TEST_REPO
-EOF_U2_ST
-  (cd "$_u2_ws" && ./rnex sync >/dev/null) || exit 40
-  _check_json "$_u2_ws/custom-app.code-workspace" || exit 41
-  grep -qF '"editor.tabSize": 4' "$_u2_ws/custom-app.code-workspace" || exit 42
-  if grep -q 'search\.exclude' "$_u2_ws/custom-app.code-workspace"; then exit 43; fi
-
-  cat <<'EOF_U2_ST_LOC' > "$_u2_ws/.local.rnex.yaml"
-codeWorkspace:
-  settings:
-    files.autoSave: afterDelay
-EOF_U2_ST_LOC
-  (cd "$_u2_ws" && ./rnex sync >/dev/null) || exit 44
-  _check_json "$_u2_ws/custom-app.code-workspace" || exit 45
-  grep -qF '"files.autoSave": "afterDelay"' "$_u2_ws/custom-app.code-workspace" || exit 46
-  if grep -q 'editor\.tabSize\|search\.exclude' "$_u2_ws/custom-app.code-workspace"; then exit 47; fi
-
-  printf 'codeWorkspace:\n  settings: {}\n' > "$_u2_ws/.local.rnex.yaml"
-  (cd "$_u2_ws" && ./rnex sync >/dev/null) || exit 48
-  _check_json "$_u2_ws/custom-app.code-workspace" || exit 49
-  grep -qF '"settings": {}' "$_u2_ws/custom-app.code-workspace" || exit 50
-  rm -f "$_u2_ws/.local.rnex.yaml" "$_u2_ws/custom-app.code-workspace"
-
-  # 5. Legacy `codeWorkspace: true` generates default workspace + prints deprecation warning on sync (not status)
-  cat <<EOF_U2_LEG > "$_u2_ws/rnex.yaml"
-version: 1.0.0
-reposDir: "repos"
-codeWorkspace: true
-repos:
-  svc-api:
-    url: $TEST_REPO
-EOF_U2_LEG
-  _status_leg="$(cd "$_u2_ws" && ./rnex status 2>&1)"
-  if printf '%s\n' "$_status_leg" | grep -qi "deprecated"; then exit 60; fi
-  _sync_leg="$(cd "$_u2_ws" && ./rnex sync 2>&1)" || exit 61
-  printf '%s\n' "$_sync_leg" | grep -qi "deprecated" || exit 62
-  _check_json "$_u2_ws/cw-unit2-ws.code-workspace" || exit 63
-  grep -qF '"**/.rnex": true' "$_u2_ws/cw-unit2-ws.code-workspace" || exit 64
-
-  # 6. Malformed settings fails sync cleanly without corrupting existing file or leaking temp files
-  _saved_sum="$(cksum < "$_u2_ws/cw-unit2-ws.code-workspace")"
-  cat <<EOF_U2_BAD > "$_u2_ws/rnex.yaml"
-version: 1.0.0
-reposDir: "repos"
-codeWorkspace:
-  enabled: true
-  settings:
-    bad: *alias
-repos:
-  svc-api:
-    url: $TEST_REPO
-EOF_U2_BAD
-  set +e
-  (cd "$_u2_ws" && ./rnex sync >/dev/null 2>&1)
-  _bad_rc=$?
-  set -e
-  [ "$_bad_rc" -ne 0 ] || exit 70
-  [ "$(cksum < "$_u2_ws/cw-unit2-ws.code-workspace")" = "$_saved_sum" ] || exit 71
-  if ls "$_u2_ws/.rnex"/.tmp.code-workspace.* >/dev/null 2>&1; then exit 72; fi
-) || { fail "codeWorkspace Unit 2 tests failed (rc=$?)"; exit 1; }
+  # 4. templates/rnex.example.yaml uses plugins.vscode.codeWorkspace with zero top-level codeWorkspace
+  if grep -q '^codeWorkspace:' "$DIR/templates/rnex.example.yaml"; then exit 40; fi
+  rnex_yaml_has_path "$DIR/templates/rnex.example.yaml" "plugins" "vscode" "codeWorkspace" || exit 41
+  [ "$(rnex_yaml_get_path_scalar "$DIR/templates/rnex.example.yaml" "plugins" "vscode" "codeWorkspace" "name")" = "rnex" ] || exit 42
+  [ "$(rnex_yaml_get_path_scalar "$DIR/templates/rnex.example.yaml" "plugins" "vscode" "codeWorkspace" "includeReadonlyRepos")" = "true" ] || exit 43
+  NEXUS_CONFIG="$DIR/templates/rnex.example.yaml" NEXUS_LOCAL_CONFIG="$_yaml_ws/nonexistent.local.yaml" \
+    yaml_check_deprecated_manifest_keys || exit 44
+  if grep -q 'code-workspace' "$DIR/lib/ai.sh"; then exit 45; fi
+) || { fail "Core YAML primitives & decoupling tests failed (rc=$?)"; exit 1; }
 pass
 
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then

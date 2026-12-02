@@ -1084,7 +1084,7 @@ _leg_rc=$?
 set -e
 [ "$_leg_rc" -ne 0 ] || { fail "Expected non-zero exit for deprecated snake_case config keys"; exit 1; }
 grep -q "reposDir:" "$TEST_HOOK_AUDIT_WS/err_leg.log" || { fail "Error missing reposDir: migration hint"; exit 1; }
-grep -q "codeWorkspace:" "$TEST_HOOK_AUDIT_WS/err_leg.log" || { fail "Error missing codeWorkspace: migration hint"; exit 1; }
+grep -q "plugins.vscode.codeWorkspace" "$TEST_HOOK_AUDIT_WS/err_leg.log" || { fail "Error missing plugins.vscode.codeWorkspace migration hint"; exit 1; }
 grep -q "rnexHooks:" "$TEST_HOOK_AUDIT_WS/err_leg.log" || { fail "Error missing rnexHooks: migration hint"; exit 1; }
 grep -q "wikiDir:" "$TEST_HOOK_AUDIT_WS/err_leg.log" || { fail "Error missing wikiDir: migration hint"; exit 1; }
 [ ! -f "$TEST_HOOK_AUDIT_WS/should_not_run" ] || { fail "Deprecated rnex_hooks unexpectedly executed"; exit 1; }

@@ -15,7 +15,6 @@ head:
 version: "1"
 name: "acme-microservices"
 reposDir: "./repos"
-codeWorkspace: "microservices.code-workspace"
 
 git:
   ignore:
@@ -64,13 +63,19 @@ plugins:
     skills: true
   cursor:
     skills: true
+  vscode:
+    enabled: true
+    codeWorkspace:
+      enabled: true
+      name: "microservices"
+      includeReadonlyRepos: true
 ```
 
 ## Setup Sequence
 
 ```bash
-# 1. Initialize workspace with multi-root workspace file
-rnex init -y --code-workspace microservices.code-workspace
+# 1. Initialize workspace with the VS Code multi-root workspace plugin
+rnex init -y --vscode
 
 # 2. Add member repositories
 rnex repo add git@github.com:acme/auth-service.git --name auth-service

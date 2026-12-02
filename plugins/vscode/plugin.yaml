@@ -1,0 +1,21 @@
+name: vscode
+version: 0.10.9
+description: VS Code multi-root workspace integration (generates and reconciles <name>.code-workspace for enabled member repositories)
+author: unoxen
+homepage: https://github.com/unoxen/repo-nexus
+
+config_defaults:
+  enabled: true
+  codeWorkspace:
+    enabled: true
+    name: "rnex"
+    includeReadonlyRepos: true
+    settings:
+      search.exclude:
+        "**/node_modules": true
+        "**/.git": true
+        "**/.rnex": true
+
+config_descriptions:
+  enabled: "true|false        (enable or disable the vscode plugin lifecycle hooks)"
+  codeWorkspace: "object            (VS Code .code-workspace settings: enabled, name, includeReadonlyRepos, settings)"

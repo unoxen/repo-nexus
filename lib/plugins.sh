@@ -566,11 +566,15 @@ sync_plugin_bundle() {
     fi
   done
   _spb_ai_fn="${RNEX_PLUGIN_AI_FILENAME:-ai-instructions.md}"
-  for _meta in plugin.yaml instructions.md README.md "$_spb_ai_fn"; do
+  for _meta in plugin.yaml plugin.sh instructions.md README.md "$_spb_ai_fn"; do
     if [ -f "$_spb_src/$_meta" ]; then
       case "$_meta" in
         instructions.md|"$_spb_ai_fn")
           plugin_instantiate_template "$_spb_pname" "$_spb_src" "$_spb_src/$_meta" "$_spb_dest/$_meta"
+          ;;
+        plugin.sh)
+          cp "$_spb_src/$_meta" "$_spb_dest/$_meta"
+          chmod +x "$_spb_dest/$_meta" 2>/dev/null || true
           ;;
         *)
           cp "$_spb_src/$_meta" "$_spb_dest/$_meta"
@@ -701,6 +705,30 @@ validate_configured_plugins() {
     if [ -z "$_vcp_dir" ]; then
       log_err "Unknown plugin '$_vcp_name' declared in configuration: plugin does not exist in built-in plugins or via a valid 'path:'. Remove or update 'plugins.$_vcp_name'."
       _vcp_rc=1
+      continue
+    fi
+
+    # Invoke optional plugin-defined Fail-Fast config validator contract (hooks/validate_config.sh)
+    if command -v yaml_plugin_enabled >/dev/null 2>&1 && yaml_plugin_enabled "$_vcp_name" 2>/dev/null; then
+      _vcp_ws="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
+      _vcp_validator=""
+      if [ -f "$_vcp_ws/.rnex/plugins/$_vcp_name/hooks/validate_config.sh" ]; then
+        _vcp_validator="$_vcp_ws/.rnex/plugins/$_vcp_name/hooks/validate_config.sh"
+      elif [ -f "$_vcp_dir/hooks/validate_config.sh" ]; then
+        _vcp_validator="$_vcp_dir/hooks/validate_config.sh"
+      fi
+      if [ -n "$_vcp_validator" ]; then
+        if ! env \
+          RNEX_ROOT="$_vcp_ws" \
+          NEXUS_DIR="$_vcp_ws" \
+          RNEX_PLUGIN_DIR="$_vcp_ws/.rnex/plugins/$_vcp_name" \
+          RNEX_LIB_DIR="${RNEX_LIB_DIR:-}" \
+          WORKSPACE_YAML="${WORKSPACE_YAML:-}" \
+          WORKSPACE_LOCAL_YAML="${WORKSPACE_LOCAL_YAML:-}" \
+          sh "$_vcp_validator"; then
+          _vcp_rc=1
+        fi
+      fi
     fi
   done <<EOF_VCP
 $_vcp_list

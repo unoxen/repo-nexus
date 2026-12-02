@@ -31,7 +31,7 @@ _rnex_completions() {
       return 0
       ;;
     init)
-      COMPREPLY=( $(compgen -W "-y --yes --repos-dir --code-workspace --hooks --no-hooks -H --ignore-hooks --copilot --claude --gemini --codex --cursor --windsurf --llm-wiki" -- "$cur") )
+      COMPREPLY=( $(compgen -W "-y --yes --repos-dir --hooks --no-hooks -H --ignore-hooks --copilot --claude --gemini --codex --cursor --windsurf --vscode --llm-wiki" -- "$cur") )
       return 0
       ;;
     sync)
@@ -129,7 +129,7 @@ _rnex() {
           ;;
         init)
           local -a init_opts
-          init_opts=('(-y --yes)'{-y,--yes}'[Automatically answer yes to prompts]' '--repos-dir[Directory for member repository clones]:dir:_files -/' '--code-workspace[Configure multi-root workspace file]' '--hooks[Configure automated git hooks]' '--no-hooks[Disable automated git hooks]' '--copilot[Enable Copilot plugin]' '--claude[Enable Claude plugin]' '--gemini[Enable Gemini plugin]' '--codex[Enable Codex plugin]' '--cursor[Enable Cursor plugin]' '--windsurf[Enable Windsurf plugin]' '--llm-wiki[Enable LLM Wiki plugin]')
+          init_opts=('(-y --yes)'{-y,--yes}'[Automatically answer yes to prompts]' '--repos-dir[Directory for member repository clones]:dir:_files -/' '--hooks[Configure automated git hooks]' '--no-hooks[Disable automated git hooks]' '--copilot[Enable Copilot plugin]' '--claude[Enable Claude plugin]' '--gemini[Enable Gemini plugin]' '--codex[Enable Codex plugin]' '--cursor[Enable Cursor plugin]' '--windsurf[Enable Windsurf plugin]' '--vscode[Enable VS Code plugin]' '--llm-wiki[Enable LLM Wiki plugin]')
           _describe -t init_opts 'init option' init_opts
           ;;
         sync)
@@ -173,7 +173,7 @@ EOF
 complete -c rnex -l ignore-hooks -s H -d "Skip lifecycle and Git hooks execution"
 complete -c rnex -n "__fish_use_subcommand" -a init -d "Initialize a new workspace"
 complete -c rnex -n "__fish_seen_subcommand_from init" -l repos-dir -d "Directory for member repository clones"
-complete -c rnex -n "__fish_seen_subcommand_from init" -l code-workspace -d "Configure multi-root workspace file"
+complete -c rnex -n "__fish_seen_subcommand_from init" -l vscode -d "Enable VS Code plugin"
 complete -c rnex -n "__fish_seen_subcommand_from init" -l hooks -d "Configure automated git hooks"
 complete -c rnex -n "__fish_seen_subcommand_from init" -l no-hooks -d "Disable automated git hooks"
 complete -c rnex -n "__fish_use_subcommand" -a install -d "Install rnex globally"

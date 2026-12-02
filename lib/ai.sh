@@ -1,7 +1,7 @@
 #!/bin/sh
 # shellcheck shell=sh
 # ============================================================================
-# lib/ai.sh — Workspace AI context, .gitignore/.ignore, and skill orchestration
+# lib/ai.sh — AI routing instructions, core .gitignore/.ignore, and skill orchestration
 # ============================================================================
 
 # ---- Gitignore & Search Tool Ignore Reconciliation -------------------------
@@ -19,8 +19,10 @@ if ! command -v get_rnex_instructions >/dev/null 2>&1; then
   }
 fi
 
-# Emit the delimited Repo Nexus .gitignore section synced with git.ignore configuration.
+# Emit the delimited Repo Nexus .gitignore section synced with git.ignore configuration
+# and any active plugin-registered managed entries (.rnex/plugins/<name>/.gitignore_entries).
 _build_rnex_gitignore_section() {
+  _bgi_dir="${1:-${NEXUS_DIR:-${RNEX_ROOT:-.}}}"
   _active_repos_dir="$(yaml_get_repos_dir 2>/dev/null || printf 'repos')"
   [ -n "$_active_repos_dir" ] || _active_repos_dir="repos"
   cat <<GI_SECTION_EOF
@@ -77,6 +79,56 @@ $_ci
     done
   fi
 
+  # Emit active plugin-registered .gitignore entries (.rnex/plugins/<name>/.gitignore_entries)
+  if [ -d "$_bgi_dir/.rnex/plugins" ]; then
+    _plugin_ignores=""
+    for _pg_dir in "$_bgi_dir/.rnex/plugins"/*; do
+      [ -d "$_pg_dir" ] || continue
+      _pg_file="$_pg_dir/.gitignore_entries"
+      [ -f "$_pg_file" ] || continue
+      _pg_name="$(basename "$_pg_dir")"
+      if command -v yaml_plugin_enabled >/dev/null 2>&1; then
+        yaml_plugin_enabled "$_pg_name" 2>/dev/null || continue
+      fi
+      _pg_content="$(cat "$_pg_file" 2>/dev/null || true)"
+      if [ -n "$_pg_content" ]; then
+        _plugin_ignores="${_plugin_ignores:+$_plugin_ignores
+}$_pg_content"
+      fi
+    done
+
+    if [ -n "$_plugin_ignores" ]; then
+      _added_plugin_header=0
+      _seen_plugin="$_custom_ignores"
+      printf '%s\n' "$_plugin_ignores" | while IFS= read -r _pi || [ -n "$_pi" ]; do
+        [ -n "$_pi" ] || continue
+        case "$_pi" in
+          "repos/"|"repos/*"|"!repos/.gitkeep"|"${_active_repos_dir}/"|"${_active_repos_dir}/*"|"!${_active_repos_dir}/.gitkeep"|\
+          "**/.rnex*"|"**/rnex*"|".rnex*"|"rnex*"|\
+          "**/.rnex*/"|"**/rnex*/"|".rnex*/"|"rnex*/"|\
+          "!rnex.yaml"|"!**/rnex.yaml"|\
+          "$RNEX_LOCAL_CONFIG_FILE")
+            continue
+            ;;
+        esac
+        case "
+$_seen_plugin
+" in
+          *"
+$_pi
+"*) continue ;;
+        esac
+        _seen_plugin="${_seen_plugin:+$_seen_plugin
+}$_pi"
+        if [ "$_added_plugin_header" -eq 0 ]; then
+          printf '\n# Managed plugin entries\n'
+          _added_plugin_header=1
+        fi
+        printf '%s\n' "$_pi"
+      done
+    fi
+  fi
+
   printf '%s\n' "$GITIGNORE_MARKER_END"
 }
 
@@ -89,7 +141,7 @@ reconcile_gitignore() {
   _dir="${1:-$NEXUS_DIR}"
   _gi="$_dir/.gitignore"
   _sec_tmp="$(mktemp)"
-  _build_rnex_gitignore_section > "$_sec_tmp"
+  _build_rnex_gitignore_section "$_dir" > "$_sec_tmp"
   _active_repos_dir="$(yaml_get_repos_dir 2>/dev/null || printf 'repos')"
   [ -n "$_active_repos_dir" ] || _active_repos_dir="repos"
 
@@ -112,7 +164,12 @@ reconcile_gitignore() {
           next
         }
         !in_b { print }
-      ' "$_gi" > "$_tmp" && mv "$_tmp" "$_gi"
+      ' "$_gi" > "$_tmp"
+      if cmp -s "$_tmp" "$_gi"; then
+        rm -f "$_tmp"
+      else
+        mv "$_tmp" "$_gi"
+      fi
       rm -f "$_sec_tmp"
     else
       # 2. Append managed section to existing user .gitignore
@@ -151,9 +208,9 @@ reconcile_gitignore() {
     fi
   fi
 
-  # Universal search tool ignore file (ripgrep, Claude Code, VS Code, Zed)
+  # Universal search tool ignore file (ripgrep, AI tools, and editors)
   ensure_provider_ignore "$_dir/.ignore" \
-    "Member repos (un-ignored for ripgrep, Claude Code, VS Code, and search tools)" \
+    "Member repos (un-ignored for ripgrep, AI tools, and editors)" \
     "Created .ignore (un-ignoring member repos for search tools)" \
     "!${_active_repos_dir}/*"
 }
@@ -471,100 +528,6 @@ build_ai_instructions() {
     mv "$_out_tmp" "$_ai_file"
   fi
   rnex_ai_write_repos_instructions "$_dir"
-}
-
-# ---- Multi-Root IDE Workspace (.code-workspace) ----------------------------
-
-# Generate and maintain a multi-root VS Code / Cursor workspace file (.code-workspace).
-# Emits a deprecation warning when legacy scalar `codeWorkspace` is configured,
-# resolves `enabled`, `name`, and atomic-replacement `settings` via lib/yaml.sh
-# contracts, and writes valid RFC 8259 JSON atomically via a workspace temp file.
-# @param $1 - Optional workspace root directory (defaults to $NEXUS_DIR).
-# @returns 0 on skip or atomic update; 1 on validation, YAML, or write error.
-sync_code_workspace() {
-  _ws_dir="${1:-$NEXUS_DIR}"
-  [ -n "$_ws_dir" ] && [ -d "$_ws_dir" ] || return 0
-
-  # 1. Surface legacy scalar deprecation notice once at the sync boundary
-  if rnex_is_legacy_code_workspace "$_ws_dir"; then
-    log_warn "Deprecated: scalar 'codeWorkspace' is deprecated; use 'codeWorkspace: { enabled: true|false }' instead."
-  fi
-
-  # 2. Skip cleanly when codeWorkspace is disabled
-  if ! rnex_get_code_workspace_enabled "$_ws_dir"; then
-    return 0
-  fi
-
-  # 3. Resolve and validate target .code-workspace filename
-  _raw_name="$(rnex_get_code_workspace_name "$_ws_dir")" || return 1
-  _root_name="$(basename "$_ws_dir")"
-  if [ -n "$_raw_name" ]; then
-    _cw_file="$(rnex_normalize_workspace_filename "$_raw_name")" || return 1
-  else
-    _cw_file="${_root_name}${RNEX_CODE_WORKSPACE_EXT:-.code-workspace}"
-  fi
-
-  # 4. Resolve settings JSON (atomic replacement; fail-fast before any disk write)
-  _settings_json="$(rnex_get_code_workspace_settings_json "$_ws_dir")" || return 1
-
-  CODE_WORKSPACE_FILE="$_cw_file"
-  _ws_path="$_ws_dir/$_cw_file"
-  _repos_rel="${REPOS_DIR#"$_ws_dir"/}"
-  _repos_rel="${_repos_rel#./}"
-  [ -n "$_repos_rel" ] || _repos_rel="repos"
-
-  # 5. Render strict RFC 8259 JSON to an in-workspace temp file and atomically mv
-  mkdir -p "$_ws_dir/.rnex" || return 1
-  _cw_tmp="$_ws_dir/.rnex/.tmp.code-workspace.$$"
-  rm -f "$_cw_tmp"
-  _existed=0
-  [ -f "$_ws_path" ] && _existed=1
-
-  _root_esc="$(printf '%s' "$_root_name" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
-  if ! {
-    printf '{\n  "folders": [\n'
-    printf '    {\n      "name": "%s (Workspace Root)",\n      "path": "."\n    }' "$_root_esc"
-
-    yaml_list_repos | while IFS= read -r _rname || [ -n "$_rname" ]; do
-      [ -n "$_rname" ] || continue
-      if yaml_repo_enabled "$_rname"; then
-        _rdir="$(resolve_repo_path "$_rname")"
-        if [ -d "$_rdir" ]; then
-          _custom_p="$(yaml_get "$_rname" "path" 2>/dev/null || true)"
-          if [ -n "$_custom_p" ]; then
-            _folder_p="$(clean_rel_subpath "$_custom_p")"
-          else
-            _folder_p="$_repos_rel/$_rname"
-          fi
-          _rn_esc="$(printf '%s' "$_rname" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
-          _fp_esc="$(printf '%s' "$_folder_p" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
-          printf ',\n    {\n      "name": "%s",\n      "path": "%s"\n    }' "$_rn_esc" "$_fp_esc"
-        fi
-      fi
-    done
-
-    printf '\n  ],\n'
-    printf '%s\n' "$_settings_json" | awk '
-      NR == 1 { print "  \"settings\": " $0; next }
-      { print "  " $0 }
-    '
-    printf '}\n'
-  } > "$_cw_tmp"; then
-    rm -f "$_cw_tmp"
-    return 1
-  fi
-
-  if [ "$_existed" -eq 1 ]; then
-    if cmp -s "$_cw_tmp" "$_ws_path"; then
-      rm -f "$_cw_tmp"
-    else
-      mv "$_cw_tmp" "$_ws_path" || { rm -f "$_cw_tmp"; return 1; }
-    fi
-    log_ok "Updated $_cw_file"
-  else
-    mv "$_cw_tmp" "$_ws_path" || { rm -f "$_cw_tmp"; return 1; }
-    log_ok "Created $_cw_file (VS Code / Cursor multi-root workspace)"
-  fi
 }
 
 # ---- Provider Skill Directory & Base Asset Synchronization -----------------

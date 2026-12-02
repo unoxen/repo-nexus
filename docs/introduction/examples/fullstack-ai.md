@@ -15,7 +15,6 @@ head:
 version: "1"
 name: "fullstack-ai"
 reposDir: "./repos"
-codeWorkspace: "fullstack.code-workspace"
 
 git:
   ignore:
@@ -51,13 +50,19 @@ plugins:
     skills: true
   codex:
     skills: true
+  vscode:
+    enabled: true
+    codeWorkspace:
+      enabled: true
+      name: "fullstack"
+      includeReadonlyRepos: true
 ```
 
 ## Setup Sequence
 
 ```bash
-# 1. Initialize workspace with Claude, Cursor, and Codex support
-rnex init -y --claude --cursor --codex --code-workspace fullstack.code-workspace
+# 1. Initialize workspace with Claude, Cursor, Codex, and VS Code support
+rnex init -y --claude --cursor --codex --vscode
 
 # 2. Add frontend and backend services
 rnex repo add git@github.com:acme/web-app.git --name frontend

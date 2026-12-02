@@ -6,13 +6,12 @@
 
 # Initialize a new Repo Nexus workspace in the specified directory (or current directory):
 # Sets up rnex.yaml, .rnex/ harness, gitignore rules, routing instructions in AGENTS.md,
-# enabled plugins (via --<plugin> or --plugin <plugin>), and optional multi-root workspace.
+# and enabled plugins (via --<plugin> or --plugin <plugin>).
 # Usage:
 #   rnex init [-y|--yes] [--hooks|--no-hooks] [--<plugin>] [<directory>]
 cmd_init() {
   _non_interactive=0
   _init_dir=""
-  _cli_code_workspace=""
   _cli_hooks=""
   _cli_no_hooks=0
   _cli_plugins=""
@@ -36,22 +35,6 @@ cmd_init() {
         [ $# -ge 2 ] && [ -n "${2:-}" ] || die "Option $1 requires a plugin name"
         shift
         _cli_plugins="${_cli_plugins:+$_cli_plugins }$1"
-        ;;
-      --code-workspace|--vscode)
-        _cli_code_workspace="true"
-        if [ $# -ge 2 ]; then
-          case "$2" in
-            -*) ;;
-            *)
-              case "$2" in
-                true|false|*.code-workspace)
-                  shift
-                  _cli_code_workspace="$1"
-                  ;;
-              esac
-              ;;
-          esac
-        fi
         ;;
       --no-*)
         _pflag="${1#--no-}"
@@ -168,9 +151,6 @@ version: $RNEX_VERSION
 # Directory for member repository clones
 reposDir: "$_init_repos_dir"
 
-# VS Code / Cursor multi-root workspace file (default: false; e.g. true or workspace.code-workspace)
-codeWorkspace: ${_cli_code_workspace:-false}
-
 # Git Integration (Ignore rules & Git hooks)
 git:
   ignore:
@@ -225,19 +205,7 @@ YAML_EOF
   # ---- 5. Ensure repos/ and local configs are gitignored ---------
   reconcile_gitignore "$_init_dir"
 
-  # ---- 6. Generate VS Code / Cursor workspace if configured ----------------
-  _orig_repos="$REPOS_DIR"
-  _orig_cw="$CODE_WORKSPACE_FILE"
-  _load_code_workspace "$_cli_code_workspace"
-  _cw_name="$CODE_WORKSPACE_FILE"
-  if [ -n "$_cw_name" ]; then
-    REPOS_DIR="$_repos_dir"
-    sync_code_workspace
-  fi
-  REPOS_DIR="$_orig_repos"
-  CODE_WORKSPACE_FILE="$_orig_cw"
-
-  # ---- 7. Setup automated Git hooks if inside a Git repository ------------
+  # ---- 6. Setup automated Git hooks if inside a Git repository ------------
   if [ "$_is_git_ws" -eq 1 ]; then
     install_git_hooks "$_init_dir"
   fi
@@ -249,7 +217,6 @@ YAML_EOF
     printf '\n'
     log_ok "Initialized Repo Nexus workspace at ${_BOLD}$_init_dir${_NC}"
     _created_items="$RNEX_CONFIG_FILE, .rnex/, and ${_active_rd}/"
-    [ -n "$_cw_name" ] && _created_items="$_created_items (and $_cw_name)"
     log_dim "Created $_created_items"
     printf '\n'
     log_info "Next steps:"

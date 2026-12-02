@@ -27,7 +27,7 @@ A lightweight, zero-dependency and AI-First **Nexus Repository (Virtual Meta Rep
 > - 🚀 **[Getting Started](https://unoxen.github.io/repo-nexus/introduction/quick-start)** — Step-by-step onboarding walkthrough and workspace setup
 > - 📐 **[Architecture](https://unoxen.github.io/repo-nexus/documentation/architecture)** & **[Why Repo Nexus?](https://unoxen.github.io/repo-nexus/introduction/why-rnex)** — Virtual Meta-Repo model, directory layout, and design rationale
 > - 💻 **[CLI Reference](https://unoxen.github.io/repo-nexus/reference/cli)** — Complete command syntax, global flags, batch execution (`rnex exec`), and Git hooks
-> - 🧩 **[Plugins Guide](https://unoxen.github.io/repo-nexus/documentation/plugin-ecosystem)** — AI provider integrations (Claude, Codex, Copilot, Cursor, Gemini, Windsurf) and LLM Wiki
+> - 🧩 **[Plugins Guide](https://unoxen.github.io/repo-nexus/documentation/plugin-ecosystem)** — AI provider integrations (Claude, Codex, Copilot, Cursor, Gemini, Windsurf), VS Code multi-root workspaces, and LLM Wiki
 > - ⚙️ **[Configuration Schema](https://unoxen.github.io/repo-nexus/documentation/configuration)** — Two-level manifest specification (`rnex.yaml` and `.local.rnex.yaml`)
 > - ❓ **[Frequently Asked Questions (FAQ)](https://unoxen.github.io/repo-nexus/faq/general)** — Common questions, Git submodule differences, and context strategies
 
@@ -147,7 +147,7 @@ repo-nexus/
 │   ├── repos.sh                    # Member repo path resolution & operations
 │   ├── plugins.sh                  # Plugin discovery, template & command engine
 │   ├── sdk.sh                      # Plugin Hook SDK & User Skill generator
-│   ├── ai.sh                       # AI routing instructions, .gitignore & .code-workspace
+│   ├── ai.sh                       # AI routing instructions, core .gitignore/.ignore & skills
 │   ├── hooks.sh                    # Declarative Git hooks & lifecycle event dispatcher
 │   ├── commands.sh                 # CLI subcommand module loader
 │   ├── commands/                   # Subcommand implementations (init, sync, repo, etc.)
