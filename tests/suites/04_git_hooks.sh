@@ -1039,9 +1039,9 @@ mkdir -p "$TEST_HOOK_AUDIT_WS"
 cp "$CLI" "$TEST_HOOK_AUDIT_WS/rnex"
 chmod +x "$TEST_HOOK_AUDIT_WS/rnex"
 cp "$DIR/package.json" "$TEST_HOOK_AUDIT_WS/package.json"
-cp -r "$DIR/lib" "$TEST_HOOK_AUDIT_WS/lib"
-cp -r "$DIR/templates" "$TEST_HOOK_AUDIT_WS/templates"
-cp -r "$DIR/skills" "$TEST_HOOK_AUDIT_WS/skills"
+cp -R "$DIR/lib" "$TEST_HOOK_AUDIT_WS/lib"
+cp -R "$DIR/templates" "$TEST_HOOK_AUDIT_WS/templates"
+cp -R "$DIR/skills" "$TEST_HOOK_AUDIT_WS/skills"
 mkdir -p "$TEST_HOOK_AUDIT_WS/plugins"
 
 (cd "$TEST_HOOK_AUDIT_WS" && ./rnex init -y "$TEST_HOOK_AUDIT_WS" >/dev/null)

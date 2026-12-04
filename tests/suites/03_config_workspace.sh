@@ -56,8 +56,8 @@ TEST_GI_WS="$TEST_TMP/git-ignore-ws"
 mkdir -p "$TEST_GI_WS"
 cp "$CLI" "$TEST_GI_WS/rnex"
 chmod +x "$TEST_GI_WS/rnex"
-cp -r "$DIR/plugins" "$TEST_GI_WS/plugins"
-cp -r "$DIR/skills" "$TEST_GI_WS/skills"
+cp -R "$DIR/plugins" "$TEST_GI_WS/plugins"
+cp -R "$DIR/skills" "$TEST_GI_WS/skills"
 cp "$DIR/package.json" "$TEST_GI_WS/package.json"
 git -C "$TEST_GI_WS" init -q
 
@@ -267,8 +267,8 @@ TEST_REPO_OPS_WS="$TEST_TMP/repo-ops-workspace"
 mkdir -p "$TEST_REPO_OPS_WS"
 cp "$CLI" "$TEST_REPO_OPS_WS/rnex"
 chmod +x "$TEST_REPO_OPS_WS/rnex"
-cp -r "$DIR/plugins" "$TEST_REPO_OPS_WS/plugins"
-cp -r "$DIR/skills" "$TEST_REPO_OPS_WS/skills"
+cp -R "$DIR/plugins" "$TEST_REPO_OPS_WS/plugins"
+cp -R "$DIR/skills" "$TEST_REPO_OPS_WS/skills"
 cp "$DIR/package.json" "$TEST_REPO_OPS_WS/package.json"
 "$TEST_REPO_OPS_WS/rnex" init -y "$TEST_REPO_OPS_WS" >/dev/null
 
@@ -376,7 +376,7 @@ TEST_INFER_WS="$TEST_TMP/infer-name-workspace"
 mkdir -p "$TEST_INFER_WS"
 cp "$CLI" "$TEST_INFER_WS/rnex"
 chmod +x "$TEST_INFER_WS/rnex"
-cp -r "$DIR/lib" "$TEST_INFER_WS/lib"
+cp -R "$DIR/lib" "$TEST_INFER_WS/lib"
 cp "$DIR/package.json" "$TEST_INFER_WS/package.json"
 (cd "$TEST_INFER_WS" && ./rnex init -y >/dev/null)
 
@@ -408,7 +408,7 @@ TEST_RO_WS="$TEST_TMP/ro-lazy-ws"
 mkdir -p "$TEST_RO_WS"
 cp "$CLI" "$TEST_RO_WS/rnex"
 chmod +x "$TEST_RO_WS/rnex"
-cp -r "$DIR/lib" "$TEST_RO_WS/lib"
+cp -R "$DIR/lib" "$TEST_RO_WS/lib"
 cp "$DIR/package.json" "$TEST_RO_WS/package.json"
 git -C "$TEST_RO_WS" init -q
 
@@ -478,8 +478,8 @@ TEST_RDIR_WS="$TEST_TMP/custom-repos-dir-ws"
 mkdir -p "$TEST_RDIR_WS"
 cp "$CLI" "$TEST_RDIR_WS/rnex"
 chmod +x "$TEST_RDIR_WS/rnex"
-cp -r "$DIR/plugins" "$TEST_RDIR_WS/plugins"
-cp -r "$DIR/skills" "$TEST_RDIR_WS/skills"
+cp -R "$DIR/plugins" "$TEST_RDIR_WS/plugins"
+cp -R "$DIR/skills" "$TEST_RDIR_WS/skills"
 cp "$DIR/package.json" "$TEST_RDIR_WS/package.json"
 git -C "$TEST_RDIR_WS" init -q
 
@@ -538,8 +538,8 @@ TEST_RDIR_OVR="$TEST_TMP/repos-dir-ovr-ws"
 mkdir -p "$TEST_RDIR_OVR"
 cp "$CLI" "$TEST_RDIR_OVR/rnex"
 chmod +x "$TEST_RDIR_OVR/rnex"
-cp -r "$DIR/plugins" "$TEST_RDIR_OVR/plugins"
-cp -r "$DIR/skills" "$TEST_RDIR_OVR/skills"
+cp -R "$DIR/plugins" "$TEST_RDIR_OVR/plugins"
+cp -R "$DIR/skills" "$TEST_RDIR_OVR/skills"
 cp "$DIR/package.json" "$TEST_RDIR_OVR/package.json"
 git -C "$TEST_RDIR_OVR" init -q
 
@@ -588,8 +588,8 @@ TEST_MERGE_WS="$TEST_TMP/merge-ai-workspace"
 mkdir -p "$TEST_MERGE_WS"
 cp "$CLI" "$TEST_MERGE_WS/rnex"
 chmod +x "$TEST_MERGE_WS/rnex"
-cp -r "$DIR/plugins" "$TEST_MERGE_WS/plugins"
-cp -r "$DIR/skills" "$TEST_MERGE_WS/skills"
+cp -R "$DIR/plugins" "$TEST_MERGE_WS/plugins"
+cp -R "$DIR/skills" "$TEST_MERGE_WS/skills"
 "$TEST_MERGE_WS/rnex" init -y "$TEST_MERGE_WS" >/dev/null 2>&1
 cat <<'MERGE_EOF' > "$TEST_MERGE_WS/rnex.yaml"
 name: merge-ws
@@ -672,8 +672,8 @@ mkdir -p "$TEST_REPOS_INSTR_WS"
 cp "$CLI" "$TEST_REPOS_INSTR_WS/rnex"
 chmod +x "$TEST_REPOS_INSTR_WS/rnex"
 cp "$DIR/package.json" "$TEST_REPOS_INSTR_WS/package.json"
-cp -r "$DIR/lib" "$TEST_REPOS_INSTR_WS/lib"
-cp -r "$DIR/templates" "$TEST_REPOS_INSTR_WS/templates"
+cp -R "$DIR/lib" "$TEST_REPOS_INSTR_WS/lib"
+cp -R "$DIR/templates" "$TEST_REPOS_INSTR_WS/templates"
 (cd "$TEST_REPOS_INSTR_WS" && ./rnex init -y >/dev/null)
 
 # Configure repositories in rnex.yaml: app-backend (read-write), app-frontend (readonly), app-tools (enabled)
@@ -750,9 +750,9 @@ mkdir -p "$TEST_VER_WS"
 cp "$CLI" "$TEST_VER_WS/rnex"
 chmod +x "$TEST_VER_WS/rnex"
 cp "$DIR/package.json" "$TEST_VER_WS/package.json"
-cp -r "$DIR/lib" "$TEST_VER_WS/lib"
-cp -r "$DIR/templates" "$TEST_VER_WS/templates"
-cp -r "$DIR/skills" "$TEST_VER_WS/skills"
+cp -R "$DIR/lib" "$TEST_VER_WS/lib"
+cp -R "$DIR/templates" "$TEST_VER_WS/templates"
+cp -R "$DIR/skills" "$TEST_VER_WS/skills"
 mkdir -p "$TEST_VER_WS/plugins"
 
 (cd "$TEST_VER_WS" && ./rnex init -y "$TEST_VER_WS" >/dev/null)

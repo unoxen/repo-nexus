@@ -216,8 +216,8 @@ mkdir -p "$TEST_CFG_EXT_WS"
 cp "$CLI" "$TEST_CFG_EXT_WS/rnex"
 chmod +x "$TEST_CFG_EXT_WS/rnex"
 cp "$DIR/package.json" "$TEST_CFG_EXT_WS/package.json"
-cp -r "$DIR/lib" "$TEST_CFG_EXT_WS/lib"
-cp -r "$DIR/templates" "$TEST_CFG_EXT_WS/templates"
+cp -R "$DIR/lib" "$TEST_CFG_EXT_WS/lib"
+cp -R "$DIR/templates" "$TEST_CFG_EXT_WS/templates"
 (cd "$TEST_CFG_EXT_WS" && ./rnex init -y >/dev/null)
 [ -f "$TEST_CFG_EXT_WS/.rnex/sync_stamp" ] || { fail "sync stamp missing after init"; exit 1; }
 
