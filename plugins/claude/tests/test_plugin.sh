@@ -78,7 +78,6 @@ printf '{\n  "theme": "dark"\n}\n' > "$TEST_CLAUDE_WS/.claude/settings.json"
 
 # 3. Explicitly configure hooks in rnex.yaml
 cat <<'EOF_CFG' > "$TEST_CLAUDE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   claude:
     skills: true
@@ -100,7 +99,6 @@ grep -q '"Stop"' "$TEST_CLAUDE_WS/.claude/settings.json" || { fail "Stop hook mi
 
 # 4. Disable hooks (hooks: false) in rnex.yaml
 cat <<'EOF_CFG2' > "$TEST_CLAUDE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   claude:
     skills: true
@@ -116,7 +114,6 @@ grep -q '"theme": "dark"' "$TEST_CLAUDE_WS/.claude/settings.json" || { fail "the
 # 5. Clean removal when settings.json has only hooks
 rm -f "$TEST_CLAUDE_WS/.claude/settings.json"
 cat <<'EOF_CFG3' > "$TEST_CLAUDE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   claude:
     skills: true
@@ -130,7 +127,6 @@ EOF_CFG3
 
 # Now remove hooks declaration completely
 cat <<'EOF_CFG4' > "$TEST_CLAUDE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   claude:
     skills: true
@@ -145,7 +141,6 @@ run_test "Claude plugin: skills: false option cleans User Skills and preserves c
 echo "# Custom user skill" > "$TEST_CLAUDE_WS/.claude/skills/custom-user-skill.md"
 
 cat <<'EOF_CFG3' > "$TEST_CLAUDE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   claude:
     skills: false
@@ -161,7 +156,6 @@ pass
 run_test "Claude plugin: custom content preservation and clean disable with fallback AGENTS.md"
 # Re-enable claude skills
 cat <<'EOF_CFG4' > "$TEST_CLAUDE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   claude:
     skills: true

@@ -532,7 +532,6 @@ echo "# Instructions B" > "$TEST_REV_WS/plugins/plugin-b/ai-instructions.md"
 
 # 1. Configure plugin-a first, then plugin-b in rnex.yaml
 cat <<'EOF_CFG_AB' > "$TEST_REV_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   plugin-a: {}
   plugin-b: {}
@@ -551,7 +550,6 @@ grep -qF "2. **Mandatory**: Read and follow \`.rnex/plugins/plugin-b/ai-instruct
 
 # 2. Reverse plugin order in rnex.yaml (plugin-b first, then plugin-a)
 cat <<'EOF_CFG_BA' > "$TEST_REV_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   plugin-b: {}
   plugin-a: {}
@@ -615,7 +613,6 @@ python3 -c "import sys, json; assert json.loads('\"' + sys.argv[1] + '\"') == sy
 
 # 2. Configure hooks across all 6 providers in rnex.yaml
 cat <<'EOF_ALL_HOOKS_YAML' > "$TEST_SDK_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   copilot:
     enabled: true
@@ -743,7 +740,6 @@ assert 'SessionStart' in d['hooks']
 
 # 5. Zero-Hook Invariant: Remove hooks and verify clean removal
 cat <<'EOF_ZERO_HOOKS_YAML' > "$TEST_SDK_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   copilot:
     enabled: true
@@ -802,7 +798,6 @@ mkdir -p "$TEST_UNK_PLUG_WS/plugins"
 
 # Declare removed legacy plugin name (enabled implicitly)
 cat <<'EOF_UNK_CFG' > "$TEST_UNK_PLUG_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   karpathy-llm:
     wikiDir: ".rnex/wiki"
@@ -825,7 +820,6 @@ echo "$_unk_status" | grep -q "MISSING" || { fail "Status missing MISSING marker
 
 # Even if marked enabled: false, an obsolete nonexistent plugin entry must fail sync validation
 cat <<'EOF_UNK_DIS' > "$TEST_UNK_PLUG_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   karpathy-llm:
     enabled: false
@@ -843,7 +837,6 @@ grep -q "Unknown plugin 'karpathy-llm'" "$TEST_UNK_PLUG_WS/err_dis.log" || {
 
 # Clean config recovers cleanly
 cat <<'EOF_UNK_CLEAN' > "$TEST_UNK_PLUG_WS/rnex.yaml"
-version: 1.0.0
 plugins:
 repos:
 EOF_UNK_CLEAN

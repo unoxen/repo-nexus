@@ -12,7 +12,6 @@ head:
 ## Team Manifest (`rnex.yaml`)
 
 ```yaml
-version: "1"
 name: "distributed-platform"
 reposDir: "./repos"
 

@@ -28,7 +28,6 @@ Settings in the local manifest file `.local.rnex.yaml` take precedence over the 
 
 ```yaml
 # Workspace Metadata
-version: "1"
 name: "acme-platform"
 description: "Multi-repo platform workspace and shared AI context"
 reposDir: "repos"
@@ -144,7 +143,6 @@ plugins:
   vscode:
     enabled: true
     codeWorkspace:
-      enabled: true
       name: "rnex"
       includeReadonlyRepos: true
       settings:
@@ -177,7 +175,6 @@ plugins:
 
 | Field | Type | Default | Description |
 |:---|:---|:---|:---|
-| `version` | string | `"1"` | Schema version compatibility check. |
 | `name` | string | basename | Workspace identifier. |
 | `reposDir` | string | `"repos"` | Directory where member repositories are cloned (automatically managed in `.gitignore` and `.ignore`). |
 

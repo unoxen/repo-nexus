@@ -54,7 +54,7 @@ rnex sync [options]
 | `--quiet` | `-q` | boolean | `false` | Quiet mode; suppresses non-error informational messages (ideal for hooks). |
 
 ### Reconciliation Pipeline
-1. Upgrades configuration schema non-destructively if an older version is detected.
+1. Validates workspace configuration schema against removed or deprecated keys and declared plugins.
 2. Re-verifies `.gitignore` rules from `git.ignore` (ignoring recursive patterns `**/.rnex*`, `**/rnex*`, `<reposDir>/`, while preserving `!rnex.yaml`), and ensures `.ignore` contains `!<reposDir>/*`.
 3. Compiles `.rnex/ai-instructions.md` (two-section router with Execution Gate and ordered plugin instructions) and `.rnex/repos-instructions.md` (active member repositories matrix with Path and Mode). Writes single strict directive to top-level provider files (`AGENTS.md`, `CLAUDE.md`, `CODEX.md`, etc.).
 4. Syncs core agentic skills from `skills/` to `.rnex/skills/` and generates zero-logic User Skills (`rnex-*`) in active AI provider directories.

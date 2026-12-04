@@ -70,7 +70,6 @@ run_test "Codex plugin: zero default hooks on init, strict opt-in projection, an
 
 # 2. Explicitly configure hooks in rnex.yaml
 cat <<'EOF_CFG' > "$TEST_CODEX_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   codex:
     skills: true
@@ -88,7 +87,6 @@ grep -q '"command": "rnex sync --quiet"' "$TEST_CODEX_WS/.codex/hooks.json" || {
 
 # 3. Disable hooks (hooks: false) in rnex.yaml
 cat <<'EOF_CFG2' > "$TEST_CODEX_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   codex:
     skills: true
@@ -101,7 +99,6 @@ EOF_CFG2
 
 # 4. Re-enable with hooks map
 cat <<'EOF_CFG3' > "$TEST_CODEX_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   codex:
     skills: true
@@ -115,7 +112,6 @@ EOF_CFG3
 
 # 5. Clean removal when hooks omitted from rnex.yaml
 cat <<'EOF_CFG4' > "$TEST_CODEX_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   codex:
     skills: true

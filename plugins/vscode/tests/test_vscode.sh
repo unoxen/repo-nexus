@@ -32,6 +32,17 @@ _vscode_assert_valid_json() {
   return 0
 }
 
+# Helper: check nested YAML key path in an isolated subshell using lib/yaml.sh
+_vscode_yaml_has_path() {
+  (
+    # shellcheck source=lib/core.sh
+    . "$DIR/lib/core.sh"
+    # shellcheck source=lib/yaml.sh
+    . "$DIR/lib/yaml.sh"
+    rnex_yaml_has_path "$@"
+  )
+}
+
 # ------------------------------------------------------------------------------
 run_test "VS Code utils: pure dependency-free JSON escaping, name allowlist, and boolean validation"
 (
@@ -95,9 +106,8 @@ _m_ver="$(awk '/^version:[ ]*/ { sub(/^version:[ ]*/, ""); sub(/[ ]*#.*/, ""); p
 # Initialize workspace with --plugin vscode
 (cd "$TEST_VS_WS" && ./rnex init -y --plugin vscode "$TEST_VS_WS" >/dev/null)
 
-# Minimal plugins.vscode config (relying strictly on defaults) + writable and read-only repos
+# Minimal plugins.vscode config (relying strictly on defaults) + writable, read-only, and uncloned repos
 cat <<EOF_DEF > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
@@ -111,8 +121,13 @@ repos:
     url: "$TEST_REPO"
     enabled: true
     readonly: true
+  svc-uncloned:
+    url: "$TEST_REPO"
+    enabled: true
+    readonly: false
 EOF_DEF
 
+mkdir -p "$TEST_VS_WS/repos/svc-writable" "$TEST_VS_WS/repos/svc-readonly"
 (cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null)
 
 _def_cw="$TEST_VS_WS/rnex.code-workspace"
@@ -122,10 +137,27 @@ grep -qF '"name": "svc-writable"' "$_def_cw" || { fail "Enabled writable repo mi
 grep -qF '"path": "repos/svc-writable"' "$_def_cw" || { fail "Writable repo path mismatch"; exit 1; }
 grep -qF '"name": "svc-readonly"' "$_def_cw" || { fail "Enabled read-only repo missing when includeReadonlyRepos defaults to true"; exit 1; }
 grep -qF '"path": "repos/svc-readonly"' "$_def_cw" || { fail "Read-only repo path mismatch"; exit 1; }
+! grep -qF '"name": "svc-uncloned"' "$_def_cw" || { fail "Uncloned repo svc-uncloned unexpectedly included in folders"; exit 1; }
 grep -qF '"**/node_modules": true' "$_def_cw" || { fail "Default search.exclude **/node_modules missing"; exit 1; }
 grep -qF '"**/.git": true' "$_def_cw" || { fail "Default search.exclude **/.git missing"; exit 1; }
 grep -qF '"**/.rnex": true' "$_def_cw" || { fail "Default search.exclude **/.rnex missing"; exit 1; }
 grep -qFx "rnex.code-workspace" "$TEST_VS_WS/.gitignore" || { fail "rnex.code-workspace not registered in .gitignore"; exit 1; }
+
+# Creating svc-uncloned directory on disk + rnex sync includes it automatically
+mkdir -p "$TEST_VS_WS/repos/svc-uncloned"
+(cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_def_cw" || { fail "rnex.code-workspace invalid JSON after cloning svc-uncloned"; exit 1; }
+grep -qF '"name": "svc-uncloned"' "$_def_cw" || { fail "Cloned repo svc-uncloned missing from folders"; exit 1; }
+
+# Verify templates/rnex.example.yaml and plugins/vscode/plugin.yaml omit codeWorkspace.enabled
+if _vscode_yaml_has_path "$DIR/templates/rnex.example.yaml" "plugins" "vscode" "codeWorkspace" "enabled"; then
+  fail "templates/rnex.example.yaml still contains plugins.vscode.codeWorkspace.enabled"
+  exit 1
+fi
+if _vscode_yaml_has_path "$DIR/plugins/vscode/plugin.yaml" "config_defaults" "codeWorkspace" "enabled"; then
+  fail "plugins/vscode/plugin.yaml still contains config_defaults.codeWorkspace.enabled"
+  exit 1
+fi
 
 # Verify status reports .gitignore in sync and zero .rnex/ files inside repos/
 _st_out="$(cd "$TEST_VS_WS" && ./rnex status 2>&1)"
@@ -136,7 +168,6 @@ pass
 # ------------------------------------------------------------------------------
 run_test "VS Code plugin: disabled repo exclusion across rnex.yaml and .local.rnex.yaml"
 cat <<EOF_DIS > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
@@ -159,6 +190,11 @@ repos:
     enabled: false
 EOF_DIS_LOC
 
+mkdir -p \
+  "$TEST_VS_WS/repos/svc-active" \
+  "$TEST_VS_WS/repos/svc-disabled-team" \
+  "$TEST_VS_WS/repos/svc-disabled-local"
+
 (cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null)
 _vscode_assert_valid_json "$_def_cw" || { fail "rnex.code-workspace invalid JSON"; exit 1; }
 grep -qF '"name": "svc-active"' "$_def_cw" || { fail "svc-active missing from folders"; exit 1; }
@@ -179,13 +215,11 @@ pass
 # ------------------------------------------------------------------------------
 run_test "VS Code plugin: includeReadonlyRepos true vs false and .local.rnex.yaml partial override"
 cat <<EOF_RO > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "packages"
 plugins:
   vscode:
     enabled: true
     codeWorkspace:
-      enabled: true
       name: "team-ws"
       includeReadonlyRepos: true
       settings:
@@ -205,6 +239,10 @@ repos:
     url: "$TEST_REPO"
     enabled: true
     mode: readonly
+  app-uncloned-ro:
+    url: "$TEST_REPO"
+    enabled: true
+    readonly: true
   app-disabled-rw:
     url: "$TEST_REPO"
     enabled: false
@@ -215,7 +253,14 @@ repos:
     readonly: true
 EOF_RO
 
-# 1. includeReadonlyRepos: true -> includes enabled rw + both enabled ro; excludes disabled
+mkdir -p \
+  "$TEST_VS_WS/packages/app-rw" \
+  "$TEST_VS_WS/packages/app-ro-flag" \
+  "$TEST_VS_WS/packages/app-ro-mode" \
+  "$TEST_VS_WS/packages/app-disabled-rw" \
+  "$TEST_VS_WS/packages/app-disabled-ro"
+
+# 1. includeReadonlyRepos: true -> includes enabled physically present rw + ro; excludes disabled and uncloned
 (cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null)
 _team_cw="$TEST_VS_WS/team-ws.code-workspace"
 _vscode_assert_valid_json "$_team_cw" || { fail "team-ws.code-workspace missing or invalid JSON"; exit 1; }
@@ -223,6 +268,7 @@ _vscode_assert_valid_json "$_team_cw" || { fail "team-ws.code-workspace missing 
 grep -qF '"path": "packages/app-rw"' "$_team_cw" || { fail "app-rw missing under custom reposDir"; exit 1; }
 grep -qF '"name": "app-ro-flag"' "$_team_cw" || { fail "app-ro-flag missing when includeReadonlyRepos is true"; exit 1; }
 grep -qF '"name": "app-ro-mode"' "$_team_cw" || { fail "app-ro-mode missing when includeReadonlyRepos is true"; exit 1; }
+! grep -qF "app-uncloned-ro" "$_team_cw" || { fail "Uncloned app-uncloned-ro unexpectedly present"; exit 1; }
 ! grep -qF "app-disabled-rw" "$_team_cw" || { fail "app-disabled-rw unexpectedly present"; exit 1; }
 ! grep -qF "app-disabled-ro" "$_team_cw" || { fail "app-disabled-ro unexpectedly present"; exit 1; }
 grep -qF '"editor.tabSize": 4' "$_team_cw" || { fail "Base settings editor.tabSize missing"; exit 1; }
@@ -262,15 +308,13 @@ rm -f "$TEST_VS_WS/.local.rnex.yaml"
 pass
 
 # ------------------------------------------------------------------------------
-run_test "VS Code plugin: custom name, atomic settings replacement, and codeWorkspace.enabled: false toggle"
+run_test "VS Code plugin: custom name, atomic settings replacement, and plugins.vscode.enabled: false toggle"
 # 1. Custom name with .code-workspace suffix + explicit empty settings: {}
 cat <<EOF_CUST > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
     codeWorkspace:
-      enabled: true
       name: "custom-app.code-workspace"
       settings:
         files.autoSave: "afterDelay"
@@ -286,34 +330,33 @@ plugins:
       settings: {}
 EOF_CUST_LOC
 
+mkdir -p "$TEST_VS_WS/repos/svc-one"
 (cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null)
 _cust_cw="$TEST_VS_WS/custom-app.code-workspace"
 _vscode_assert_valid_json "$_cust_cw" || { fail "custom-app.code-workspace missing or invalid JSON"; exit 1; }
 [ ! -f "$TEST_VS_WS/custom-app.code-workspace.code-workspace" ] || { fail "Duplicate .code-workspace suffix created"; exit 1; }
 [ ! -f "$TEST_VS_WS/team-ws.code-workspace" ] || { fail "Stale team-ws.code-workspace not cleaned up"; exit 1; }
+grep -qF '"name": "svc-one"' "$_cust_cw" || { fail "Cloned repo svc-one missing from custom-app.code-workspace"; exit 1; }
 grep -qF '"settings": {}' "$_cust_cw" || { fail "Local settings: {} did not replace base settings atomically"; exit 1; }
 ! grep -qF "files.autoSave" "$_cust_cw" || { fail "Base settings leaked through local atomic replacement"; exit 1; }
 
-# 2. codeWorkspace.enabled: false WITHOUT explicit plugins.vscode.enabled: true
-#    Verifies vscode plugin remains enabled (no grandchild key shadowing) while workspace file is removed
-cat <<'EOF_CW_OFF' > "$TEST_VS_WS/.local.rnex.yaml"
+# 2. plugins.vscode.enabled: false in .local.rnex.yaml -> cleans workspace file, .gitignore, and plugin scope
+cat <<'EOF_VS_OFF' > "$TEST_VS_WS/.local.rnex.yaml"
 plugins:
   vscode:
-    codeWorkspace:
-      enabled: false
-EOF_CW_OFF
+    enabled: false
+EOF_VS_OFF
 
 (cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null)
-[ -d "$TEST_VS_WS/.rnex/plugins/vscode" ] || { fail "vscode plugin scope was wrongly pruned when only codeWorkspace.enabled: false"; exit 1; }
-[ ! -f "$_cust_cw" ] || { fail "Managed custom-app.code-workspace was not removed when codeWorkspace.enabled: false"; exit 1; }
-! grep -qFx "custom-app.code-workspace" "$TEST_VS_WS/.gitignore" || { fail "custom-app.code-workspace not removed from .gitignore when codeWorkspace.enabled: false"; exit 1; }
+[ ! -d "$TEST_VS_WS/.rnex/plugins/vscode" ] || { fail "vscode plugin scope was not pruned when plugins.vscode.enabled: false"; exit 1; }
+[ ! -f "$_cust_cw" ] || { fail "Managed custom-app.code-workspace was not removed when plugins.vscode.enabled: false"; exit 1; }
+! grep -qFx "custom-app.code-workspace" "$TEST_VS_WS/.gitignore" || { fail "custom-app.code-workspace not removed from .gitignore when plugins.vscode.enabled: false"; exit 1; }
 rm -f "$TEST_VS_WS/.local.rnex.yaml"
 pass
 
 # ------------------------------------------------------------------------------
 run_test "VS Code plugin: lifecycle hooks (repo add/set/remove, standalone env -i, plugin disable)"
 cat <<EOF_LC > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
@@ -371,7 +414,6 @@ pass
 run_test "VS Code plugin: security & Fail-Fast validation (quoted/spaced repo names, traversal names, invalid booleans, malformed YAML, symlink guard)"
 # 1. Repo name with quotes, spaces, and backslashes safely JSON-escaped
 cat <<EOF_SEC_OK > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
@@ -382,6 +424,7 @@ repos:
     enabled: true
 EOF_SEC_OK
 
+mkdir -p "$TEST_VS_WS/repos/repo \"quoted\" space"
 (cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null)
 _vscode_assert_valid_json "$_def_cw" || { fail "Workspace JSON invalid with quoted/spaced repo name"; exit 1; }
 grep -qF '"name": "repo \"quoted\" space"' "$_def_cw" || { fail "Quoted/spaced repo name not safely escaped: $(cat "$_def_cw")"; exit 1; }
@@ -390,7 +433,6 @@ _saved_cksum="$(cksum < "$_def_cw")"
 # 2. Invalid codeWorkspace.name values must fail fast with non-zero exit without corrupting existing file
 for _bad_yaml_name in '"../escape"' '"sub/dir"' '"sub\\dir"' '".hidden"' '""'; do
   cat <<EOF_BAD_NAME > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
@@ -406,13 +448,24 @@ EOF_BAD_NAME
   [ "$_bn_rc" -ne 0 ] || { fail "Expected non-zero exit for invalid codeWorkspace.name=$_bad_yaml_name"; exit 1; }
 done
 
-# 3. Invalid boolean values for enabled and includeReadonlyRepos must fail fast
+# 3. Invalid boolean values for plugins.vscode.enabled and includeReadonlyRepos must fail fast
+cat <<EOF_BAD_PLG_BOOL > "$TEST_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: maybe
+repos:
+EOF_BAD_PLG_BOOL
+set +e
+(cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null 2>&1)
+_bpb_rc=$?
+set -e
+[ "$_bpb_rc" -ne 0 ] || { fail "Expected non-zero exit for invalid plugins.vscode.enabled=maybe"; exit 1; }
+
 for _bad_bool_cfg in \
-  "enabled: maybe" \
   "includeReadonlyRepos: notabool" \
   "includeReadonlyRepos: 2"; do
   cat <<EOF_BAD_BOOL > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
@@ -428,9 +481,66 @@ EOF_BAD_BOOL
   [ "$_bb_rc" -ne 0 ] || { fail "Expected non-zero exit for invalid boolean config '$_bad_bool_cfg'"; exit 1; }
 done
 
+# 3b. Removed plugins.vscode.codeWorkspace.enabled must fail fast with migration guidance
+for _legacy_cwe_val in "true" "false"; do
+  cat <<EOF_REM_CWE > "$TEST_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    codeWorkspace:
+      enabled: $_legacy_cwe_val
+repos:
+EOF_REM_CWE
+  set +e
+  _cwe_err="$(cd "$TEST_VS_WS" && ./rnex sync -y 2>&1 >/dev/null)"
+  _cwe_rc=$?
+  set -e
+  [ "$_cwe_rc" -ne 0 ] || { fail "Expected non-zero exit for removed codeWorkspace.enabled=$_legacy_cwe_val"; exit 1; }
+  echo "$_cwe_err" | grep -qF "codeWorkspace.enabled" || { fail "Missing codeWorkspace.enabled migration hint: $_cwe_err"; exit 1; }
+  echo "$_cwe_err" | grep -qF "plugins.vscode" || { fail "Missing plugins.vscode migration hint: $_cwe_err"; exit 1; }
+done
+
+# Inline codeWorkspace: { enabled: true } in rnex.yaml also fails fast
+cat <<EOF_REM_CWE_INL > "$TEST_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    codeWorkspace: { enabled: true }
+repos:
+EOF_REM_CWE_INL
+set +e
+_cwe_inl_err="$(cd "$TEST_VS_WS" && ./rnex sync -y 2>&1 >/dev/null)"
+_cwe_inl_rc=$?
+set -e
+[ "$_cwe_inl_rc" -ne 0 ] || { fail "Expected non-zero exit for inline codeWorkspace: { enabled: true }"; exit 1; }
+echo "$_cwe_inl_err" | grep -qF "codeWorkspace.enabled" || { fail "Missing codeWorkspace.enabled hint for inline map: $_cwe_inl_err"; exit 1; }
+
+# codeWorkspace.enabled: false in .local.rnex.yaml (with clean rnex.yaml) also fails fast
+cat <<EOF_CLEAN_CW > "$TEST_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+repos:
+EOF_CLEAN_CW
+cat <<'EOF_REM_CWE_LOC' > "$TEST_VS_WS/.local.rnex.yaml"
+plugins:
+  vscode:
+    codeWorkspace:
+      enabled: false
+EOF_REM_CWE_LOC
+set +e
+_cwe_loc_err="$(cd "$TEST_VS_WS" && ./rnex sync -y 2>&1 >/dev/null)"
+_cwe_loc_rc=$?
+set -e
+rm -f "$TEST_VS_WS/.local.rnex.yaml"
+[ "$_cwe_loc_rc" -ne 0 ] || { fail "Expected non-zero exit for local codeWorkspace.enabled: false"; exit 1; }
+echo "$_cwe_loc_err" | grep -qF "codeWorkspace.enabled" || { fail "Missing codeWorkspace.enabled hint for .local.rnex.yaml: $_cwe_loc_err"; exit 1; }
+
 # 4. Malformed settings YAML and non-mapping codeWorkspace must fail fast
 cat <<EOF_BAD_SET > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
@@ -458,7 +568,6 @@ rm -f "$_def_cw"
 touch "$TEST_OUTSIDE/symlink-target.txt"
 ln -s "$TEST_OUTSIDE/symlink-target.txt" "$_def_cw"
 cat <<EOF_SYM > "$TEST_VS_WS/rnex.yaml"
-version: $_cli_ver
 reposDir: "repos"
 plugins:
   vscode:
@@ -472,6 +581,24 @@ set -e
 [ "$_sym_rc" -ne 0 ] || { fail "Expected non-zero exit when target .code-workspace is a symlink"; exit 1; }
 [ ! -s "$TEST_OUTSIDE/symlink-target.txt" ] || { fail "Symlink target outside workspace was modified"; exit 1; }
 rm -f "$_def_cw"
+
+# 6. Regression guard: settings containing an 'enabled' key inside codeWorkspace.settings must NOT trigger codeWorkspace.enabled rejection
+cat <<EOF_SET_EN > "$TEST_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    codeWorkspace:
+      settings:
+        "ext.enabled": true
+        feature:
+          enabled: false
+repos:
+EOF_SET_EN
+(cd "$TEST_VS_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_def_cw" || { fail "Valid settings with nested 'enabled' key was wrongly rejected or produced invalid JSON"; exit 1; }
+grep -qF '"ext.enabled": true' "$_def_cw" || { fail "settings ext.enabled missing from generated workspace"; exit 1; }
+rm -f "$_def_cw"
 pass
 
 # ------------------------------------------------------------------------------
@@ -481,8 +608,11 @@ mkdir -p "$TEST_E2E_WS"
 setup_plugin_test_workspace vscode "$TEST_E2E_WS"
 git -C "$TEST_E2E_WS" init -q
 
-# 1. rnex init without vscode -> zero .code-workspace files, zero .code-workspace entries in .gitignore
+# 1. rnex init without vscode -> zero .code-workspace files, zero .code-workspace entries in .gitignore, zero top-level version
 (cd "$TEST_E2E_WS" && ./rnex init -y "$TEST_E2E_WS" >/dev/null)
+if grep -q '^version:' "$TEST_E2E_WS/rnex.yaml"; then
+  fail "init unexpectedly wrote top-level version: in rnex.yaml"; exit 1
+fi
 if ls "$TEST_E2E_WS"/*.code-workspace >/dev/null 2>&1; then
   fail "init without vscode unexpectedly created .code-workspace file"; exit 1
 fi
@@ -490,8 +620,15 @@ fi
   fail "Core .gitignore unexpectedly hardcoded a .code-workspace pattern"; exit 1
 }
 
-# 2. rnex plugin enable vscode -> enables plugins.vscode.codeWorkspace, creates rnex.code-workspace, tracks stamp & .gitignore
+# 2. rnex plugin enable vscode -> enables plugins.vscode.codeWorkspace (without codeWorkspace.enabled), creates rnex.code-workspace, tracks stamp & .gitignore
 (cd "$TEST_E2E_WS" && ./rnex plugin enable vscode >/dev/null)
+if grep -q '^version:' "$TEST_E2E_WS/rnex.yaml"; then
+  fail "rnex plugin enable vscode unexpectedly introduced top-level version: in rnex.yaml"; exit 1
+fi
+if _vscode_yaml_has_path "$TEST_E2E_WS/rnex.yaml" "plugins" "vscode" "codeWorkspace" "enabled"; then
+  fail "rnex plugin enable vscode unexpectedly wrote plugins.vscode.codeWorkspace.enabled"
+  exit 1
+fi
 _e2e_cw="$TEST_E2E_WS/rnex.code-workspace"
 _e2e_stamp="$TEST_E2E_WS/.rnex/plugins/vscode/.managed_workspace"
 _vscode_assert_valid_json "$_e2e_cw" || { fail "rnex.code-workspace missing after plugin enable vscode"; exit 1; }
@@ -501,13 +638,21 @@ _vscode_assert_valid_json "$_e2e_cw" || { fail "rnex.code-workspace missing afte
 grep -qFx "rnex.code-workspace" "$TEST_E2E_WS/.gitignore" || { fail "rnex.code-workspace not tracked in .gitignore"; exit 1; }
 ! grep -qFx "*.code-workspace" "$TEST_E2E_WS/.gitignore" || { fail "Wildcard *.code-workspace unexpectedly present in .gitignore"; exit 1; }
 
-# 3. Add writable and read-only repos -> rnex sync -> asserts both included and .gitignore tracks rnex.code-workspace
+# 3. Add writable and read-only repos + uncloned repo -> sync excludes uncloned until rnex clone runs
 (cd "$TEST_E2E_WS" && ./rnex repo add "$TEST_REPO" --name e2e-rw >/dev/null)
 (cd "$TEST_E2E_WS" && ./rnex repo add "$TEST_REPO" --name e2e-ro --readonly >/dev/null)
+cat <<EOF_E2E_PEND >> "$TEST_E2E_WS/rnex.yaml"
+  e2e-pending:
+    url: $TEST_REPO
+    enabled: true
+EOF_E2E_PEND
 (cd "$TEST_E2E_WS" && ./rnex sync -y >/dev/null)
 _vscode_assert_valid_json "$_e2e_cw" || { fail "rnex.code-workspace invalid after repo add + sync"; exit 1; }
 grep -qF '"name": "e2e-rw"' "$_e2e_cw" || { fail "Writable repo e2e-rw missing from rnex.code-workspace"; exit 1; }
 grep -qF '"name": "e2e-ro"' "$_e2e_cw" || { fail "Read-only repo e2e-ro missing from rnex.code-workspace"; exit 1; }
+! grep -qF '"name": "e2e-pending"' "$_e2e_cw" || { fail "Uncloned repo e2e-pending unexpectedly included before rnex clone"; exit 1; }
+(cd "$TEST_E2E_WS" && ./rnex clone >/dev/null)
+grep -qF '"name": "e2e-pending"' "$_e2e_cw" || { fail "Repo e2e-pending missing from rnex.code-workspace after rnex clone"; exit 1; }
 git -C "$TEST_E2E_WS" check-ignore -q rnex.code-workspace || { fail "git check-ignore failed for rnex.code-workspace"; exit 1; }
 ! git -C "$TEST_E2E_WS" check-ignore -q unrelated.code-workspace || { fail "git check-ignore matched unrelated.code-workspace"; exit 1; }
 
@@ -559,22 +704,122 @@ grep -qFx "acme-custom.code-workspace" "$TEST_E2E_WS/.gitignore" || { fail "acme
 git -C "$TEST_E2E_WS" check-ignore -q acme-custom.code-workspace || { fail "git check-ignore failed for acme-custom.code-workspace"; exit 1; }
 ! git -C "$TEST_E2E_WS" check-ignore -q other.code-workspace || { fail "git check-ignore unexpectedly matched other.code-workspace"; exit 1; }
 
-# 7. Set codeWorkspace.enabled: false -> cleans managed file, stamp, and .gitignore entry
+# 7. Set plugins.vscode.enabled: false -> cleans managed file, stamp, plugin scope, and .gitignore entry
 cat <<'EOF_E2E_OFF' > "$TEST_E2E_WS/.local.rnex.yaml"
 plugins:
   vscode:
-    codeWorkspace:
-      enabled: false
+    enabled: false
 EOF_E2E_OFF
 (cd "$TEST_E2E_WS" && ./rnex sync -y >/dev/null)
-[ ! -f "$_e2e_custom_cw" ] || { fail "acme-custom.code-workspace not removed on codeWorkspace.enabled: false"; exit 1; }
-[ ! -f "$_e2e_stamp" ] || { fail "State stamp not removed on codeWorkspace.enabled: false"; exit 1; }
+[ ! -f "$_e2e_custom_cw" ] || { fail "acme-custom.code-workspace not removed on plugins.vscode.enabled: false"; exit 1; }
+[ ! -f "$_e2e_stamp" ] || { fail "State stamp not removed on plugins.vscode.enabled: false"; exit 1; }
+[ ! -d "$TEST_E2E_WS/.rnex/plugins/vscode" ] || { fail ".rnex/plugins/vscode not pruned on plugins.vscode.enabled: false"; exit 1; }
 ! grep -qFx "acme-custom.code-workspace" "$TEST_E2E_WS/.gitignore" || { fail "acme-custom.code-workspace left in .gitignore after disable"; exit 1; }
 ! git -C "$TEST_E2E_WS" check-ignore -q acme-custom.code-workspace || { fail "git check-ignore still ignored acme-custom.code-workspace after disable"; exit 1; }
 
 # 8. Strict encapsulation: zero .rnex/ or .code-workspace files anywhere inside repos/
 _leaked_in_repos="$(find "$TEST_E2E_WS/repos" \( -name '.rnex' -o -name '*.code-workspace' \) 2>/dev/null || true)"
 [ -z "$_leaked_in_repos" ] || { fail "Found leaked files inside repos/: $_leaked_in_repos"; exit 1; }
+pass
+
+# ------------------------------------------------------------------------------
+run_test "VS Code plugin: E2E schema-clean integration (init --vscode -> repo add -> sync -> local disable/uncloned -> clone -> sync)"
+TEST_INT_WS="$TEST_TMP/vscode-e2e-integration-ws"
+mkdir -p "$TEST_INT_WS"
+setup_plugin_test_workspace vscode "$TEST_INT_WS"
+git -C "$TEST_INT_WS" init -q
+
+# Phase 1: rnex init --vscode -> rnex repo add -> rnex sync (without version or codeWorkspace.enabled)
+(cd "$TEST_INT_WS" && ./rnex init -y --vscode "$TEST_INT_WS" >/dev/null)
+! grep -q '^version:' "$TEST_INT_WS/rnex.yaml" || {
+  fail "init --vscode unexpectedly wrote top-level version: in rnex.yaml"; exit 1
+}
+! _vscode_yaml_has_path "$TEST_INT_WS/rnex.yaml" "plugins" "vscode" "codeWorkspace" "enabled" || {
+  fail "init --vscode unexpectedly wrote plugins.vscode.codeWorkspace.enabled"; exit 1
+}
+
+(cd "$TEST_INT_WS" && ./rnex repo add "$TEST_REPO" --name svc-core >/dev/null)
+(cd "$TEST_INT_WS" && ./rnex repo add "$TEST_REPO" --name svc-api >/dev/null)
+(cd "$TEST_INT_WS" && ./rnex repo add "$TEST_REPO" --name svc-opt --disabled >/dev/null)
+(cd "$TEST_INT_WS" && ./rnex sync -y >/dev/null)
+
+_int_cw="$TEST_INT_WS/rnex.code-workspace"
+_vscode_assert_valid_json "$_int_cw" || { fail "rnex.code-workspace missing or invalid JSON in Phase 1"; exit 1; }
+grep -qF '"name": "svc-core"' "$_int_cw" || { fail "svc-core missing from folders in Phase 1"; exit 1; }
+grep -qF '"name": "svc-api"' "$_int_cw" || { fail "svc-api missing from folders in Phase 1"; exit 1; }
+! grep -qF '"name": "svc-opt"' "$_int_cw" || { fail "Disabled repo svc-opt unexpectedly included in Phase 1"; exit 1; }
+! grep -q '^version:' "$TEST_INT_WS/rnex.yaml" || { fail "rnex sync introduced top-level version: in rnex.yaml"; exit 1; }
+! _vscode_yaml_has_path "$TEST_INT_WS/rnex.yaml" "plugins" "vscode" "codeWorkspace" "enabled" || {
+  fail "rnex sync introduced plugins.vscode.codeWorkspace.enabled"; exit 1
+}
+
+# Phase 2: Local disable (svc-core) + physically missing/uncloned (svc-api, svc-opt) -> rnex sync excludes all three cleanly
+rm -rf "${TEST_INT_WS:?}/repos/svc-api"
+cat <<'EOF_INT_P2' > "$TEST_INT_WS/.local.rnex.yaml"
+repos:
+  svc-core:
+    enabled: false
+  svc-opt:
+    enabled: true
+EOF_INT_P2
+
+(cd "$TEST_INT_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_int_cw" || { fail "rnex.code-workspace invalid JSON in Phase 2"; exit 1; }
+grep -qF '"path": "."' "$_int_cw" || { fail "Workspace Root folder missing in Phase 2"; exit 1; }
+! grep -qF '"name": "svc-core"' "$_int_cw" || { fail "Locally disabled svc-core still present in Phase 2"; exit 1; }
+! grep -qF '"name": "svc-api"' "$_int_cw" || { fail "Uncloned svc-api still present in Phase 2"; exit 1; }
+! grep -qF '"name": "svc-opt"' "$_int_cw" || { fail "Uncloned svc-opt unexpectedly present in Phase 2"; exit 1; }
+_int_st="$(cd "$TEST_INT_WS" && ./rnex status 2>&1)"
+echo "$_int_st" | grep -q "synchronized" || { fail "Workspace not synchronized in Phase 2: $_int_st"; exit 1; }
+
+# Phase 3: Re-enable svc-core locally -> rnex clone -> rnex sync -> all three appear in folders
+cat <<'EOF_INT_P3' > "$TEST_INT_WS/.local.rnex.yaml"
+repos:
+  svc-core:
+    enabled: true
+  svc-opt:
+    enabled: true
+EOF_INT_P3
+
+(cd "$TEST_INT_WS" && ./rnex clone >/dev/null)
+(cd "$TEST_INT_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_int_cw" || { fail "rnex.code-workspace invalid JSON in Phase 3"; exit 1; }
+grep -qF '"path": "repos/svc-core"' "$_int_cw" || { fail "svc-core path missing in Phase 3"; exit 1; }
+grep -qF '"path": "repos/svc-api"' "$_int_cw" || { fail "svc-api path missing in Phase 3"; exit 1; }
+grep -qF '"path": "repos/svc-opt"' "$_int_cw" || { fail "svc-opt path missing in Phase 3"; exit 1; }
+
+if command -v node >/dev/null 2>&1; then
+  node - "$_int_cw" <<'EOF_INT_NODE' || { fail "Phase 3 folder structure verification failed (node)"; exit 1; }
+const assert = require("assert");
+const ws = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+assert.strictEqual(ws.folders.length, 4);
+assert.strictEqual(ws.folders[0].path, ".");
+assert.deepStrictEqual(
+  ws.folders.slice(1).map((f) => [f.name, f.path]),
+  [
+    ["svc-opt", "repos/svc-opt"],
+    ["svc-api", "repos/svc-api"],
+    ["svc-core", "repos/svc-core"]
+  ]
+);
+EOF_INT_NODE
+elif command -v python3 >/dev/null 2>&1; then
+  python3 - "$_int_cw" <<'EOF_INT_PY' || { fail "Phase 3 folder structure verification failed (python3)"; exit 1; }
+import json, sys
+ws = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+folders = ws["folders"]
+assert len(folders) == 4
+assert folders[0]["path"] == "."
+assert [(f["name"], f["path"]) for f in folders[1:]] == [
+    ("svc-opt", "repos/svc-opt"),
+    ("svc-api", "repos/svc-api"),
+    ("svc-core", "repos/svc-core"),
+]
+EOF_INT_PY
+fi
+
+_int_leaked="$(find "$TEST_INT_WS/repos" \( -name '.rnex' -o -name '*.code-workspace' \) 2>/dev/null || true)"
+[ -z "$_int_leaked" ] || { fail "Found leaked files inside Phase 3 repos/: $_int_leaked"; exit 1; }
 pass
 
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then

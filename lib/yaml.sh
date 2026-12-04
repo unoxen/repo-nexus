@@ -1457,9 +1457,9 @@ _yaml_audit_config_file() {
 # yaml_check_deprecated_manifest_keys
 # ==============================================================================
 # Fail-Fast manifest schema audit detecting removed top-level workspace keys
-# (`codeWorkspace` and legacy `code_workspace`) in `rnex.yaml` and
-# `.local.rnex.yaml`. Emits actionable migration diagnostics pointing to
-# `plugins.vscode.codeWorkspace` and returns 1 when any removed key is present.
+# (`codeWorkspace`, legacy `code_workspace`, and `version`) in `rnex.yaml` and
+# `.local.rnex.yaml`. Emits actionable migration diagnostics and returns 1 when
+# any removed key is present.
 #
 # @returns 0 if no removed top-level keys exist; 1 if any removed key is found.
 # @sideEffects Writes non-suppressible migration errors via log_err (stderr).
@@ -1477,7 +1477,7 @@ yaml_check_deprecated_manifest_keys() {
         indent = RLENGTH
         trimmed = substr($0, indent + 1)
       }
-      indent == 0 && trimmed ~ /^["\047]?(codeWorkspace|code_workspace)["\047]?[ \t]*:/ {
+      indent == 0 && trimmed ~ /^["\047]?(codeWorkspace|code_workspace|version)["\047]?[ \t]*:/ {
         k = trimmed
         sub(/:.*/, "", k)
         gsub(/^["\047]|["\047]$/, "", k)
@@ -1488,7 +1488,14 @@ yaml_check_deprecated_manifest_keys() {
 
     while IFS='|' read -r _ycd_line _ycd_key; do
       [ -n "$_ycd_key" ] || continue
-      log_err "Removed top-level key '${_ycd_key}:' at ${_ycd_name}:${_ycd_line} — migrate VS Code workspace configuration under 'plugins.vscode.codeWorkspace' (e.g., plugins -> vscode -> codeWorkspace)."
+      case "$_ycd_key" in
+        version)
+          log_err "Removed top-level key 'version:' at ${_ycd_name}:${_ycd_line} — top-level 'version' is no longer used in ${_ycd_name}; please remove it."
+          ;;
+        *)
+          log_err "Removed top-level key '${_ycd_key}:' at ${_ycd_name}:${_ycd_line} — migrate VS Code workspace configuration under 'plugins.vscode.codeWorkspace' (e.g., plugins -> vscode -> codeWorkspace)."
+          ;;
+      esac
       _ycd_err=1
     done <<EOF_YCD
 $_ycd_hits

@@ -12,7 +12,6 @@ head:
 ## Manifest (`rnex.yaml`)
 
 ```yaml
-version: "1"
 name: "research-wiki"
 reposDir: "./repos"
 

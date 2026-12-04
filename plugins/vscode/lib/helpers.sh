@@ -5,9 +5,9 @@
 # Architectural Layer: Domain-Aware Composable Helpers (helpers/)
 # Single Responsibility:
 #   Orchestrate VS Code multi-root `.code-workspace` configuration resolution,
-#   enabled/read-only repository filtering, RFC 8259 JSON rendering, atomic
-#   file persistence via `.rnex/plugins/vscode/`, and managed `.gitignore`
-#   reconciliation strictly through `lib/sdk.sh` contracts.
+#   physically present enabled/read-only repository filtering, RFC 8259 JSON
+#   rendering, atomic file persistence via `.rnex/plugins/vscode/`, and managed
+#   `.gitignore` reconciliation strictly through `lib/sdk.sh` contracts.
 #
 # Design Patterns & Principles:
 #   - Dependency Inversion Principle (DIP): Never parses `rnex.yaml` or
@@ -42,7 +42,6 @@ RNEX_VSCODE_HELPERS_SH_SOURCED=1
 VSCODE_PLUGIN_ID="vscode"
 VSCODE_CONFIG_SECTION="codeWorkspace"
 VSCODE_WORKSPACE_EXT=".code-workspace"
-VSCODE_DEFAULT_ENABLED="true"
 VSCODE_DEFAULT_NAME="rnex"
 VSCODE_DEFAULT_INCLUDE_READONLY="true"
 VSCODE_MANAGED_STAMP_FILE=".managed_workspace"
@@ -82,14 +81,12 @@ _vscode_log_ok() {
 # `lib/sdk.sh` without parsing YAML files directly.
 #
 # Defaults:
-#   - `codeWorkspace.enabled`:              `"true"` (when plugin is enabled)
 #   - `codeWorkspace.name`:                 `"rnex"` (-> `rnex.code-workspace`)
 #   - `codeWorkspace.includeReadonlyRepos`: `"true"`
 #   - `codeWorkspace.settings`:             `search.exclude` defaults
 #
 # Populates read-only runtime contract variables on success:
 #   - `VSCODE_CFG_WS_ROOT`
-#   - `VSCODE_CFG_ENABLED`          (`"true"` | `"false"`)
 #   - `VSCODE_CFG_NAME`             (validated base name, e.g. `"rnex"`)
 #   - `VSCODE_CFG_FILENAME`         (validated filename, e.g. `"rnex.code-workspace"`)
 #   - `VSCODE_CFG_INCLUDE_READONLY` (`"true"` | `"false"`)
@@ -130,23 +127,14 @@ vscode_load_config() {
   _vlc_rc=0
   rnex_sdk_plugin_validate_config_map "$_vlc_ws" "$VSCODE_PLUGIN_ID" "$VSCODE_CONFIG_SECTION" || _vlc_rc=$?
   if [ "$_vlc_rc" -eq 2 ]; then
-    _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_CONFIG_SECTION}: expected mapping object (e.g. '${VSCODE_CONFIG_SECTION}: { enabled: true }')."
+    _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_CONFIG_SECTION}: expected mapping object (e.g. '${VSCODE_CONFIG_SECTION}: { name: \"rnex\" }')."
     return 1
   fi
 
-  # 4. Resolve & validate codeWorkspace.enabled (default: true)
-  _vlc_rc=0
-  _vlc_raw_en="$(rnex_sdk_plugin_get_config_scalar "$_vlc_ws" "$VSCODE_PLUGIN_ID" "$VSCODE_CONFIG_SECTION" "enabled")" || _vlc_rc=$?
-  if [ "$_vlc_rc" -eq 2 ]; then
-    _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_CONFIG_SECTION}.enabled: expected boolean (true or false)."
+  # 4. Reject removed plugins.vscode.codeWorkspace.enabled key (Fail-Fast migration check)
+  if rnex_sdk_plugin_has_config "$_vlc_ws" "$VSCODE_PLUGIN_ID" "$VSCODE_CONFIG_SECTION" "enabled"; then
+    _vscode_log_err "Removed configuration key 'plugins.${VSCODE_PLUGIN_ID}.${VSCODE_CONFIG_SECTION}.enabled' — remove 'codeWorkspace.enabled' and control VS Code workspace generation at the 'plugins.${VSCODE_PLUGIN_ID}' level instead (e.g., 'plugins.${VSCODE_PLUGIN_ID}.enabled: false' or 'rnex plugin disable ${VSCODE_PLUGIN_ID}')."
     return 1
-  elif [ "$_vlc_rc" -eq 0 ]; then
-    _vlc_enabled="$(vscode_parse_bool "$_vlc_raw_en")" || {
-      _vscode_log_err "Invalid boolean for plugins.${VSCODE_PLUGIN_ID}.${VSCODE_CONFIG_SECTION}.enabled: '${_vlc_raw_en}' (expected true or false)."
-      return 1
-    }
-  else
-    _vlc_enabled="$VSCODE_DEFAULT_ENABLED"
   fi
 
   # 5. Resolve & validate codeWorkspace.name (default: "rnex" -> "rnex.code-workspace")
@@ -193,7 +181,6 @@ vscode_load_config() {
 
   # 8. Publish immutable runtime configuration contract variables
   VSCODE_CFG_WS_ROOT="$_vlc_ws"
-  VSCODE_CFG_ENABLED="$_vlc_enabled"
   VSCODE_CFG_NAME="$_vlc_name"
   VSCODE_CFG_FILENAME="$_vlc_filename"
   VSCODE_CFG_INCLUDE_READONLY="$_vlc_include_ro"
@@ -208,9 +195,11 @@ vscode_load_config() {
 # (`rnex_sdk_list_repos_metadata`) and enforces the Repository Inclusion Truth
 # Table:
 #   - Exclude any repository where `enabled != true`.
+#   - Exclude any repository whose resolved directory does not physically exist on disk.
 #   - Exclude any read-only repository when `includeReadonlyRepos == false`.
-#   - Include enabled read-write repositories always, and enabled read-only
-#     repositories when `includeReadonlyRepos == true`.
+#   - Include enabled, physically existing read-write repositories always, and
+#     enabled, physically existing read-only repositories when
+#     `includeReadonlyRepos == true`.
 #
 # Emits tab-delimited `<repo_name>\t<repo_rel_path>` lines to stdout so repo
 # names containing spaces or quotes remain completely intact.
@@ -243,7 +232,15 @@ vscode_filter_workspace_repos() {
     # Rule 1: Disabled repositories are never included
     [ "$_vfwr_en" = "true" ] || continue
 
-    # Rule 2: Exclude read-only repositories when includeReadonlyRepos is false
+    # Rule 2: Repository directory must physically exist on disk
+    [ -n "$_vfwr_path" ] || continue
+    case "$_vfwr_path" in
+      /*) _vfwr_abs_path="$_vfwr_path" ;;
+      *)  _vfwr_abs_path="$_vfwr_ws/$_vfwr_path" ;;
+    esac
+    [ -d "$_vfwr_abs_path" ] || continue
+
+    # Rule 3: Exclude read-only repositories when includeReadonlyRepos is false
     if [ "$_vfwr_inc_ro" = "false" ] && [ "$_vfwr_ro" = "true" ]; then
       continue
     fi
@@ -440,8 +437,8 @@ vscode_cleanup_workspace() {
 #
 # Steps:
 #   1. Load and validate `plugins.vscode.codeWorkspace` config (Fail-Fast).
-#   2. If plugin or `codeWorkspace.enabled` is disabled, clean up managed state.
-#   3. Filter enabled member repos respecting `includeReadonlyRepos`.
+#   2. If the `vscode` plugin is disabled, clean up managed state.
+#   3. Filter enabled, physically existing member repos respecting `includeReadonlyRepos`.
 #   4. Render deterministic RFC 8259 JSON workspace document.
 #   5. Atomically persist `<name>.code-workspace` and update `.gitignore`.
 #
@@ -455,12 +452,8 @@ vscode_reconcile_workspace() {
   # Step 1: Fail-Fast configuration loading & schema validation
   vscode_load_config "$_vrw_ws" || return 1
 
-  # Step 2: Respect plugin enablement and codeWorkspace.enabled toggle
+  # Step 2: Respect plugin enablement
   if ! rnex_sdk_plugin_is_enabled "$VSCODE_CFG_WS_ROOT" "$VSCODE_PLUGIN_ID"; then
-    vscode_cleanup_workspace "$VSCODE_CFG_WS_ROOT"
-    return 0
-  fi
-  if [ "$VSCODE_CFG_ENABLED" != "true" ]; then
     vscode_cleanup_workspace "$VSCODE_CFG_WS_ROOT"
     return 0
   fi

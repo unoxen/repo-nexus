@@ -5,7 +5,7 @@ description: Generate and reconcile a VS Code multi-root .code-workspace file fo
 
 # VS Code Plugin
 
-The **`vscode`** plugin generates and reconciles a VS Code multi-root `<name>.code-workspace` file at the workspace root for active member repositories in a Repo Nexus workspace.
+The **`vscode`** plugin generates and reconciles a VS Code multi-root `<name>.code-workspace` file at the workspace root for enabled, cloned member repositories in a Repo Nexus workspace.
 
 All configuration lives exclusively under `plugins.vscode.codeWorkspace`, supporting two-level manifest merging (`.local.rnex.yaml` overriding `rnex.yaml`).
 
@@ -15,16 +15,16 @@ All configuration lives exclusively under `plugins.vscode.codeWorkspace`, suppor
 
 1. **Multi-Root Workspace Generation (`<name>.code-workspace`)**:
    - Generates `rnex.code-workspace` at the workspace root by default (customizable via `plugins.vscode.codeWorkspace.name`).
-   - Registers the workspace root (`.`) and enabled member repositories using their resolved relative paths under `reposDir` (or custom `repos.<name>.path`).
+   - Registers the workspace root (`.`) and enabled, physically present member repositories using their resolved relative paths under `reposDir` (or custom `repos.<name>.path`).
    - Writes valid RFC 8259 JSON atomically via staging files strictly encapsulated inside `.rnex/plugins/vscode/`.
 
-2. **Enabled-Only & Read-Only Repository Filtering**:
-   - Includes **only** enabled member repositories (`enabled: true`, honoring `.local.rnex.yaml` overrides). Disabled repositories are never added to `folders`.
-   - Configurable `includeReadonlyRepos` toggle (`true` by default) controls whether enabled read-only member repositories are included in `folders`.
+2. **Enabled-Only, On-Disk & Read-Only Repository Filtering**:
+   - Includes **only** member repositories that are both enabled (`enabled: true`, honoring `.local.rnex.yaml` overrides) **and physically present on disk**. Disabled or uncloned/missing repositories are treated as absent and cleanly omitted from `folders`.
+   - Configurable `includeReadonlyRepos` toggle (`true` by default) controls whether enabled, cloned read-only member repositories are included in `folders`.
 
 3. **Dynamic `.gitignore` Ownership & State Cleanup**:
    - Registers only the exact managed `<name>.code-workspace` filename inside the `# REPO-NEXUS:START ... # REPO-NEXUS:END` section of `.gitignore`.
-   - Tracks the managed filename in `.rnex/plugins/vscode/.managed_workspace` so renaming `name`, setting `codeWorkspace.enabled: false`, or disabling the plugin cleanly removes stale workspace files and `.gitignore` entries.
+   - Tracks the managed filename in `.rnex/plugins/vscode/.managed_workspace` so renaming `name` or disabling the `vscode` plugin cleanly removes stale workspace files and `.gitignore` entries.
 
 4. **Fail-Fast Validation & Security**:
    - Validates `name` against a strict ASCII allowlist (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, rejecting `/`, `\`, `..`, leading dots, whitespace, and control characters).
@@ -62,7 +62,6 @@ plugins:
   vscode:
     enabled: true
     codeWorkspace:
-      enabled: true
       name: "rnex"
       includeReadonlyRepos: true
       settings:
@@ -74,30 +73,29 @@ plugins:
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `plugins.vscode.enabled` | `boolean` | `false` (opt-in plugin) | Enables or disables the `vscode` plugin lifecycle hooks. |
-| `plugins.vscode.codeWorkspace.enabled` | `boolean` | `true` (when plugin is enabled) | Controls whether `<name>.code-workspace` is generated and synced. |
+| `plugins.vscode.enabled` | `boolean` | `false` (opt-in plugin) | Enables or disables the `vscode` plugin lifecycle hooks and `.code-workspace` generation. |
 | `plugins.vscode.codeWorkspace.name` | `string` | `"rnex"` | Base filename for `<name>.code-workspace` at the workspace root (`.code-workspace` suffix is optional and never duplicated). |
-| `plugins.vscode.codeWorkspace.includeReadonlyRepos` | `boolean` | `true` | Controls whether enabled read-only member repositories are included in `folders`. Set to `false` to include only enabled writable repositories. |
+| `plugins.vscode.codeWorkspace.includeReadonlyRepos` | `boolean` | `true` | Controls whether enabled, cloned read-only member repositories are included in `folders`. Set to `false` to include only enabled writable repositories. |
 | `plugins.vscode.codeWorkspace.settings` | `object` | `search.exclude` defaults | VS Code `"settings"` object serialized into the `.code-workspace` JSON file. When omitted, defaults to excluding `**/node_modules`, `**/.git`, and `**/.rnex`. |
 
 ---
 
 ## Repository Inclusion Behavior
 
-Entries in the generated `"folders"` array strictly obey both repository `enabled` state and `includeReadonlyRepos`:
+Entries in the generated `"folders"` array strictly obey repository `enabled` state, physical directory existence on disk, and `includeReadonlyRepos`:
 
-| Repo `enabled` | Repo Access Mode | `includeReadonlyRepos: true` | `includeReadonlyRepos: false` |
-| :--- | :--- | :--- | :--- |
-| `true` | Read-Write (default) | Included | Included |
-| `true` | Read-Only (`readonly: true`) | Included | Excluded |
-| `false` | Read-Write | Excluded | Excluded |
-| `false` | Read-Only | Excluded | Excluded |
+| Repo `enabled` | On Disk | Repo Access Mode | `includeReadonlyRepos: true` | `includeReadonlyRepos: false` |
+| :--- | :--- | :--- | :--- | :--- |
+| `true` | Exists | Read-Write (default) | Included | Included |
+| `true` | Exists | Read-Only (`readonly: true`) | Included | Excluded |
+| `true` | Missing / Uncloned | Any | Excluded | Excluded |
+| `false` | Any | Any | Excluded | Excluded |
 
 ---
 
 ## Local Workstation Overrides (`.local.rnex.yaml`)
 
-Each scalar key (`enabled`, `name`, `includeReadonlyRepos`) resolves independently (`.local.rnex.yaml` > `rnex.yaml` > default), so you can override machine-specific preferences without duplicating team `settings`:
+Each scalar key (`name`, `includeReadonlyRepos`) resolves independently (`.local.rnex.yaml` > `rnex.yaml` > default), so you can override machine-specific preferences without duplicating team `settings`:
 
 ```yaml
 # .local.rnex.yaml
@@ -115,19 +113,20 @@ For `codeWorkspace.settings`, overrides use **atomic block replacement** (no dee
 
 ## Disabling & Cleanup
 
-To disable `.code-workspace` generation while keeping the plugin registered locally:
+To disable `.code-workspace` generation on your local workstation only:
 
 ```yaml
 # .local.rnex.yaml
 plugins:
   vscode:
-    codeWorkspace:
-      enabled: false
+    enabled: false
 ```
 
-Or disable the plugin entirely:
+Or run the CLI command (`--local` for `.local.rnex.yaml`, or omit `--local` to disable across the team):
 
 ```sh
+rnex plugin disable --local vscode
+# or
 rnex plugin disable vscode
 ```
 

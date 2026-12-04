@@ -12,7 +12,6 @@ head:
 ## Manifest (`rnex.yaml`)
 
 ```yaml
-version: "1"
 name: "acme-microservices"
 reposDir: "./repos"
 
@@ -66,7 +65,6 @@ plugins:
   vscode:
     enabled: true
     codeWorkspace:
-      enabled: true
       name: "microservices"
       includeReadonlyRepos: true
 ```

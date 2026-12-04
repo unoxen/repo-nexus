@@ -47,7 +47,6 @@ echo "$_h_status" | grep -q "Git Ignore:" || { fail "status did not report git i
 
 # Test blocking hook execution on failure
 cat <<'EOF' > "$TEST_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     pre-commit:
@@ -91,7 +90,6 @@ git -C "$TEST_LOCAL_HOOKS" init -q
 
 # Configure a failing pre-commit in rnex.yaml
 cat <<'EOF' > "$TEST_LOCAL_HOOKS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     pre-commit:
@@ -191,7 +189,6 @@ git -C "$TEST_TMP/dummy-src" commit -q -m "initial"
 git clone --bare -q "$TEST_TMP/dummy-src" "$TEST_DUMMY_REMOTE"
 
 cat <<'HOOKS_YAML' > "$TEST_RNEX_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     post-merge: []
@@ -295,7 +292,6 @@ git -C "$TEST_RNEX_LOCAL_WS" init -q
 "$TEST_RNEX_LOCAL_WS/rnex" init -y "$TEST_RNEX_LOCAL_WS" >/dev/null
 
 cat <<'BASE_YAML' > "$TEST_RNEX_LOCAL_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     post-merge: []
@@ -335,7 +331,6 @@ git -C "$TEST_RNEX_BLOCK_WS" init -q
 "$TEST_RNEX_BLOCK_WS/rnex" init -y "$TEST_RNEX_BLOCK_WS" >/dev/null
 
 cat <<'BLOCK_YAML' > "$TEST_RNEX_BLOCK_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     post-merge: []
@@ -365,7 +360,6 @@ git -C "$TEST_RNEX_RECURSE_WS" init -q
 "$TEST_RNEX_RECURSE_WS/rnex" init -y "$TEST_RNEX_RECURSE_WS" >/dev/null
 
 cat <<'RECURSE_YAML' > "$TEST_RNEX_RECURSE_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     post-merge: []
@@ -398,7 +392,6 @@ git -C "$TEST_SYNC_HOOKS_WS" init -q
 "$TEST_SYNC_HOOKS_WS/rnex" init -y "$TEST_SYNC_HOOKS_WS" >/dev/null
 
 cat <<'SYNC_YAML' > "$TEST_SYNC_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     pre-commit:
@@ -449,7 +442,6 @@ git -C "$TEST_YAML_HOOKS_WS" init -q
 
 # 1. Test block sequence (- pre-commit)
 cat <<'SEQ_YAML' > "$TEST_YAML_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     - pre-commit
@@ -467,7 +459,6 @@ echo "$_seq_status" | grep -q "Git Hooks:[ ]*active" || { fail "status did not r
 
 # 2. Test inline array (hooks: [pre-commit, post-checkout])
 cat <<'INLINE_YAML' > "$TEST_YAML_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks: [pre-commit, post-checkout]
 repos:
@@ -515,7 +506,6 @@ chmod +x "$TEST_USER_HOOKS_WS/.git/hooks/pre-commit"
 
 # Configure pre-commit in rnex.yaml
 cat <<'CONFIG_YAML' > "$TEST_USER_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     pre-commit:
@@ -551,7 +541,6 @@ grep -q "USER_HOOK_EXECUTED" "$TEST_USER_HOOKS_WS/hook_execution.log" || {
 
 # Unconfigure pre-commit from rnex.yaml
 cat <<'CLEAN_YAML' > "$TEST_USER_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     post-merge: []
@@ -590,7 +579,6 @@ git -C "$TEST_AFTER_CLONE_WS" init -q
 "$TEST_AFTER_CLONE_WS/rnex" init -y --llm-wiki "$TEST_AFTER_CLONE_WS" >/dev/null
 
 cat <<AFTER_CLONE_YAML > "$TEST_AFTER_CLONE_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     post-merge: []
@@ -639,7 +627,6 @@ git -C "$TEST_IGNORE_HOOKS_WS" init -q
 "$TEST_IGNORE_HOOKS_WS/rnex" init -y --llm-wiki "$TEST_IGNORE_HOOKS_WS" >/dev/null
 
 cat <<'IGNORE_HOOKS_YAML' > "$TEST_IGNORE_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 git:
   hooks:
     post-merge: []
@@ -704,7 +691,6 @@ git -C "$TEST_STRICT_HOOKS_WS" init -q
 
 # 1. Workspace with rnexHooks.preSync / afterSync and git.hooks.pre-commit
 cat <<'STRICT_YAML' > "$TEST_STRICT_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 rnexHooks:
   preSync:
     - "echo 'PRE_SYNC_FIRED' >> strict_hook_log"
@@ -736,7 +722,6 @@ cp "$DIR/package.json" "$TEST_ZERO_HOOKS_WS/package.json"
 git -C "$TEST_ZERO_HOOKS_WS" init -q
 
 cat <<'ZERO_YAML' > "$TEST_ZERO_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 repos:
 plugins:
 ZERO_YAML
@@ -756,7 +741,6 @@ _pcmds="$(rnex_yaml_get_plugin_hook_commands "$TEST_ZERO_HOOKS_WS" "claude" "Ses
 
 # 4. Verify explicit plugin hooks in rnex.yaml are correctly retrieved
 cat <<'PLUGIN_HOOKS_YAML' > "$TEST_ZERO_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   claude:
     hooks:
@@ -813,7 +797,6 @@ mkdir -p "$TEST_ALL_ZERO_WS/docs"
 printf '# Un-ingested Doc\nThis document must not be auto-ingested.\n' > "$TEST_ALL_ZERO_WS/docs/sample.md"
 
 cat <<'ALL_ZERO_YAML' > "$TEST_ALL_ZERO_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   claude:
     enabled: true
@@ -881,7 +864,6 @@ mkdir -p "$TEST_AFTER_SYNC_WS/docs"
 printf '# Architecture Overview\nSystem architecture details.\n' > "$TEST_AFTER_SYNC_WS/docs/overview.md"
 
 cat <<'AFTER_SYNC_YAML' > "$TEST_AFTER_SYNC_WS/rnex.yaml"
-version: 1.0.0
 rnexHooks:
   afterSync:
     - "echo 'AFTER_SYNC_INVOCATION' >> after_sync_run.log"
@@ -1066,7 +1048,6 @@ mkdir -p "$TEST_HOOK_AUDIT_WS/plugins"
 
 # 1. Deprecated rnex_hooks:, rnex-hooks:, repos_dir:, code_workspace:, after_sync:, wiki_dir: must fail sync with camelCase hints
 cat <<'EOF_LEG_HOOKS' > "$TEST_HOOK_AUDIT_WS/rnex.yaml"
-version: 1.0.0
 repos_dir: "custom"
 code_workspace: true
 rnex_hooks:
@@ -1091,7 +1072,6 @@ grep -q "wikiDir:" "$TEST_HOOK_AUDIT_WS/err_leg.log" || { fail "Error missing wi
 
 # 1b. Deprecated rnex-hooks: and snake_case event key after_sync: under rnexHooks: must fail with camelCase hints
 cat <<'EOF_KEBAB_HOOKS' > "$TEST_HOOK_AUDIT_WS/rnex.yaml"
-version: 1.0.0
 rnex-hooks:
   after_sync: []
 plugins:
@@ -1105,7 +1085,6 @@ set -e
 grep -q "rnexHooks:" "$TEST_HOOK_AUDIT_WS/err_kebab.log" || { fail "Error missing rnexHooks: hint for rnex-hooks:"; exit 1; }
 
 cat <<'EOF_STAGE_SNAKE' > "$TEST_HOOK_AUDIT_WS/rnex.yaml"
-version: 1.0.0
 rnexHooks:
   after_sync:
     - "touch should_not_run"
@@ -1121,7 +1100,6 @@ grep -q "afterSync:" "$TEST_HOOK_AUDIT_WS/err_stage.log" || { fail "Error missin
 
 # 2. Malformed list entry without space after hyphen (-"cmd") must fail sync clearly
 cat <<'EOF_BAD_ITEM' > "$TEST_HOOK_AUDIT_WS/rnex.yaml"
-version: 1.0.0
 rnexHooks:
   afterSync:
     -"touch malformed_ran"
@@ -1138,7 +1116,6 @@ grep -q "Malformed YAML hook entry" "$TEST_HOOK_AUDIT_WS/err_bad1.log" || { fail
 
 # 3. Inline malformed afterSync: -"cmd" must also fail clearly
 cat <<'EOF_BAD_INLINE' > "$TEST_HOOK_AUDIT_WS/rnex.yaml"
-version: 1.0.0
 rnexHooks:
   afterSync: -"touch malformed_inline_ran"
 plugins:
@@ -1154,7 +1131,6 @@ grep -q "Malformed YAML hook entry" "$TEST_HOOK_AUDIT_WS/err_bad2.log" || { fail
 
 # 4. Valid rnexHooks.afterSync executes cleanly
 cat <<'EOF_GOOD_HOOKS' > "$TEST_HOOK_AUDIT_WS/rnex.yaml"
-version: 1.0.0
 rnexHooks:
   afterSync:
     - "touch hook_executed_ok"

@@ -10,7 +10,7 @@ _status_has_rnex_skills() {
 }
 
 # Print comprehensive read-only workspace diagnostic report:
-# Shows config versions, gitignore rules, AI context routing, registered plugins,
+# Shows configuration status, gitignore rules, AI context routing, registered plugins,
 # git hooks status, and member repository status.
 cmd_status() {
   require_workspace
@@ -38,11 +38,7 @@ cmd_status() {
 
   printf '%bConfiguration:%b\n' "$_BOLD" "$_NC"
   if [ -f "$WORKSPACE_YAML" ]; then
-    if [ -n "$WORKSPACE_CONFIG_VERSION" ]; then
-      printf '  %b●%b Repo Config:   %s %b(loaded, v%s)%b\n' "$_G" "$_NC" "$WORKSPACE_YAML" "$_DIM" "$WORKSPACE_CONFIG_VERSION" "$_NC"
-    else
-      printf '  %b●%b Repo Config:   %s %b(loaded)%b\n' "$_G" "$_NC" "$WORKSPACE_YAML" "$_DIM" "$_NC"
-    fi
+    printf '  %b●%b Repo Config:   %s %b(loaded)%b\n' "$_G" "$_NC" "$WORKSPACE_YAML" "$_DIM" "$_NC"
   else
     printf '  %b✗%b Repo Config:   %s %b(missing)%b\n' "$_R" "$_NC" "$WORKSPACE_YAML" "$_R" "$_NC"
   fi

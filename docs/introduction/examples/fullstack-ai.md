@@ -12,7 +12,6 @@ head:
 ## Manifest (`rnex.yaml`)
 
 ```yaml
-version: "1"
 name: "fullstack-ai"
 reposDir: "./repos"
 
@@ -53,7 +52,6 @@ plugins:
   vscode:
     enabled: true
     codeWorkspace:
-      enabled: true
       name: "fullstack"
       includeReadonlyRepos: true
 ```

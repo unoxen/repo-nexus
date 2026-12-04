@@ -106,7 +106,6 @@ In shared team workspaces, commit external plugin references to the `rnex.yaml` 
 
 ```yaml
 # rnex.yaml
-version: "1"
 name: "my-platform"
 
 plugins:

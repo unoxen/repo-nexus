@@ -166,7 +166,6 @@ printf '# Service A\nService A overview.\n' > "$TEST_COV_WS/repos/service-a/READ
 printf '# Service A API\nService A REST endpoints.\n' > "$TEST_COV_WS/repos/service-a/docs/api.md"
 
 cat <<'EOF_COV_YAML' > "$TEST_COV_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     sources:
@@ -286,7 +285,6 @@ cd "$TEST_BTREE_WS"
 "$TEST_BTREE_WS/rnex" init -y --llm-wiki "$TEST_BTREE_WS" >/dev/null
 
 cat <<'EOF_BTREE_CFG' > "$TEST_BTREE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -338,7 +336,6 @@ cd "$TEST_SF_WS"
 
 mkdir -p "$TEST_SF_WS/raw/sub"
 cat <<'EOF_CFG_SF' > "$TEST_SF_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -396,7 +393,6 @@ printf '# Doc One\nContent one.\n' > "$TEST_LINT_WS/docs/one.md"
 printf '# Doc Two\nContent two.\n' > "$TEST_LINT_WS/docs/two.md"
 
 cat <<'EOF_LINT_CFG' > "$TEST_LINT_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     sources: [docs]
@@ -471,7 +467,6 @@ cd "$TEST_STRICT_WS"
 
 # Test root router bound violation rejection
 cat <<'EOF_STRICT_CFG' > "$TEST_STRICT_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     btreeRootMaxLines: 2
@@ -484,7 +479,6 @@ _bound_err=0
 
 # Restore proper line bounds and verify lint passes
 cat <<'EOF_STRICT_CFG2' > "$TEST_STRICT_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     btreeRootMaxLines: 80
@@ -540,7 +534,6 @@ pass
 # --------------------------------------------------------------------------
 run_test "LLM Wiki: configurable wikiDir and sources"
 cat <<'EOF_CFG' > "$TEST_LLM_WIKI_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: docs/wiki
@@ -566,7 +559,6 @@ printf '# Raw Doc\nRaw content.\n' > "$TEST_LLM_WIKI_WS/intake/raw/doc.md"
 
 # Reset configuration back to standard wiki
 cat <<'EOF_CFG_RESET' > "$TEST_LLM_WIKI_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -589,7 +581,6 @@ mkdir -p "$TEST_REPO_WS/repos/auth-svc"
 printf '# Auth Service\nAuthentication and authorization microservice.\n' > "$TEST_REPO_WS/repos/auth-svc/README.md"
 
 cat <<'EOF_REPO_CFG' > "$TEST_REPO_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
 repos:
@@ -663,7 +654,6 @@ printf '# Frontend Client\nFrontend web client.\n' > "$TEST_GLOB_WS/repos/fronte
 printf '# Frontend Setup\nInternal setup doc.\n' > "$TEST_GLOB_WS/repos/frontend/docs/setup.md"
 
 cat <<'EOF_GLOB_CFG' > "$TEST_GLOB_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     sources:
@@ -720,7 +710,6 @@ cd "$TEST_MISSING_WS"
 mkdir -p "$TEST_MISSING_WS/docs"
 printf '# Nexus Readme\nRoot overview.\n' > "$TEST_MISSING_WS/README.md"
 cat <<'EOF_MISS_YAML' > "$TEST_MISSING_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     sources: [README.md, docs]
@@ -801,7 +790,6 @@ Setup details here.
 EOF_INT_MD
 
 cat <<'EOF_REW_YAML' > "$TEST_REWRITE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     recordSummaryMaxLength: 180
@@ -854,7 +842,6 @@ EOF_DEAD_MD
 printf '# Real Doc\nReal content.\n' > "$TEST_STRIP_WS/docs/real.md"
 
 cat <<'EOF_STRIP_YAML' > "$TEST_STRIP_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     sources: [docs]
@@ -896,7 +883,6 @@ cat <<'EOF_MODE_MD' > "$TEST_MODE_WS/docs/source.md"
 EOF_MODE_MD
 
 cat <<'EOF_MODE_YAML' > "$TEST_MODE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     sources: [docs]
@@ -941,7 +927,6 @@ printf '# Doc Alpha\nAlpha doc content.\n' > "$TEST_DET_LOG_WS/docs/alpha.md"
 printf '# Doc Beta\nBeta doc with [Alpha](alpha.md).\n' > "$TEST_DET_LOG_WS/docs/beta.md"
 
 cat <<'EOF_DET_YAML' > "$TEST_DET_LOG_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     sources: [docs]
@@ -993,7 +978,6 @@ setup_plugin_test_workspace llm-wiki "$TEST_ROLL_WS"
 cd "$TEST_ROLL_WS"
 
 cat <<'EOF_ROLL_YAML' > "$TEST_ROLL_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     logMaxRecords: 5
@@ -1058,7 +1042,6 @@ cd "$TEST_RECURSE_WS"
 "$TEST_RECURSE_WS/rnex" init -y --llm-wiki "$TEST_RECURSE_WS" >/dev/null
 
 cat <<'EOF_RECURSE_CFG' > "$TEST_RECURSE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -1155,7 +1138,6 @@ while [ "$_i" -le 175 ]; do
 done
 
 cat <<'EOF_LINT_CFG' > "$TEST_LINT_SPLIT_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -1229,7 +1211,6 @@ cat <<'EOF_TZ' > "$TEST_ROUTE_WS/wiki/repos-test-repo-packages-t-z.md"
 EOF_TZ
 
 cat <<'EOF_ROUTE_CFG' > "$TEST_ROUTE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -1290,7 +1271,6 @@ while [ "$_j" -le 75 ]; do
 done
 
 cat <<'EOF_2LET_CFG' > "$TEST_2LET_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -1349,7 +1329,6 @@ while [ "$_j" -le 75 ]; do
 done
 
 cat <<'EOF_3LET_CFG' > "$TEST_3LET_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -1411,7 +1390,6 @@ cat <<'EOF_NUM_SHARD' > "$TEST_NUM_HEAL_WS/wiki/repos-test-module-aa.md"
 EOF_NUM_SHARD
 
 cat <<'EOF_HEAL_CFG' > "$TEST_NUM_HEAL_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -1474,7 +1452,6 @@ while [ "$_j" -le 60 ]; do
 done
 
 cat <<'EOF_IDENT_CFG' > "$TEST_IDENT_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -1549,7 +1526,6 @@ printf '# Contributing Guide\nWorkflow docs.\n' > "$TEST_IDEM_WS/repos/my_repo/.
 printf '# Service 1 Docs\nService 1 overview.\n' > "$TEST_IDEM_WS/repos/service-1/README.md"
 
 cat <<'EOF_IDEM_CFG' > "$TEST_IDEM_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: wiki
@@ -1668,7 +1644,6 @@ grep -qF ".rnex/wiki/index.md" "$_proj_ai" || { fail "Default wiki index path no
 
 # 2. Customize all llm-wiki and reposDir settings and assert exact concrete paths with ZERO placeholders/config refs
 cat <<'EOF_CUSTOM_AI_CFG' > "$TEST_AI_INSTR_WS/rnex.yaml"
-version: 1.0.0
 reposDir: "services"
 plugins:
   llm-wiki:
@@ -1748,7 +1723,6 @@ EOF_DOC
 
 # 1. Configure llm-wiki with NO hooks: sync must NOT run ingest
 cat <<'EOF_CFG_NOHOOK' > "$TEST_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: ".rnex/wiki"
@@ -1771,7 +1745,6 @@ fi
 
 # 2. Configure explicit rnexHooks.afterSync: sync must run ingest deterministically
 cat <<'EOF_CFG_HOOK' > "$TEST_HOOKS_WS/rnex.yaml"
-version: 1.0.0
 rnexHooks:
   afterSync:
     - "rnex plugin llm-wiki ingest"
@@ -1825,7 +1798,6 @@ printf '# Initial Alpha\nInitial alpha summary.\n' > "$TEST_FORCE_WS/docs/alpha.
 printf '# Initial Beta\nInitial beta summary.\n' > "$TEST_FORCE_WS/docs/beta.md"
 
 cat <<'EOF_FORCE_CFG' > "$TEST_FORCE_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: ".rnex/wiki"
@@ -1936,7 +1908,6 @@ mkdir -p "$TEST_DEEP_LINT_WS/docs"
 printf '# Original Header\nOriginal summary paragraph.\n' > "$TEST_DEEP_LINT_WS/docs/spec.md"
 
 cat <<'EOF_DL_CFG' > "$TEST_DEEP_LINT_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: ".rnex/wiki"
@@ -2046,7 +2017,6 @@ printf '\001\002\n#FakeBinaryComment\n\003' > "$TEST_RECLEN_WS/data/logo.png"
 printf '\001\002\n#FakeBinaryRaw\n\003' > "$TEST_RECLEN_WS/data/raw.dat"
 
 cat <<'EOF_RECLEN_CFG' > "$TEST_RECLEN_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: ".rnex/wiki"
@@ -2091,7 +2061,6 @@ echo "$_data_shard" | grep -q '^- \*\*\[raw\.dat\](\.\./\.\./data/raw\.dat)\*\* 
 
 # Verify custom recordSummaryMaxLength (e.g. 28 chars) truncates summary portion cleanly
 cat <<'EOF_RECLEN_SHORT' > "$TEST_RECLEN_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: ".rnex/wiki"
@@ -2149,7 +2118,6 @@ grep -q 'docs/\.vitepress/config\.mts' "$TEST_RECLEN_WS/.rnex/wiki/repo-nexus-do
 # file path (docs/draft.md), and wildcard glob (data/*.png)
 rm -rf "$TEST_RECLEN_WS/.rnex/wiki"
 cat <<'EOF_EXCLUDE_CFG' > "$TEST_RECLEN_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: ".rnex/wiki"
@@ -2215,7 +2183,6 @@ printf '\000\000\000\001Bud1\n#BinaryCommentAfterNul\377\376\n' > "$TEST_UTF8_WS
 printf '#!/bin/sh\n# Latin-1 comment with raw high bytes \351\377\376 in header\necho ok\n' > "$TEST_UTF8_WS/docs/latin1.sh"
 
 cat <<'EOF_UTF8_CFG' > "$TEST_UTF8_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   llm-wiki:
     wikiDir: ".rnex/wiki"

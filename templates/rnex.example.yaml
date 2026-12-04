@@ -9,7 +9,6 @@
 #      overrides enable/disable states, URLs, read-only flags, or developer settings.
 
 # Workspace Metadata
-version: "1"
 name: "acme-platform"
 description: "Multi-repo platform workspace and shared AI context"
 # Directory where member repositories are cloned (default: "./repos").
@@ -129,14 +128,12 @@ plugins:
       SessionStart:
         - "rnex sync --quiet"
   # VS Code multi-root workspace integration (.code-workspace generation & .gitignore ownership)
-  # - codeWorkspace.enabled: true|false (default: true when plugin is enabled)
   # - codeWorkspace.name: Base filename for <name>.code-workspace (default: "rnex")
-  # - codeWorkspace.includeReadonlyRepos: Include enabled read-only repos in folders (default: true)
+  # - codeWorkspace.includeReadonlyRepos: Include enabled, cloned read-only repos in folders (default: true)
   # - codeWorkspace.settings: VS Code "settings" JSON object (atomic replacement across .local.rnex.yaml > rnex.yaml)
   vscode:
     enabled: true
     codeWorkspace:
-      enabled: true
       name: "rnex"
       includeReadonlyRepos: true
       settings:

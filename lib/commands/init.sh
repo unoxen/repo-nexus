@@ -146,8 +146,6 @@ cmd_init() {
 # Repo Nexus workspace configuration
 # See templates/rnex.example.yaml for a comprehensive example with all options.
 
-version: $RNEX_VERSION
-
 # Directory for member repository clones
 reposDir: "$_init_repos_dir"
 

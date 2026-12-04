@@ -73,7 +73,6 @@ run_test "Cursor plugin: zero default hooks on init, strict opt-in projection, a
 
 # 2. Explicitly configure hooks in rnex.yaml
 cat <<'EOF_CFG' > "$TEST_CURSOR_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   cursor:
     skills: true
@@ -91,7 +90,6 @@ grep -q '"command": "rnex sync --quiet"' "$TEST_CURSOR_WS/.cursor/hooks.json" ||
 
 # 3. Disable hooks (hooks: false) in rnex.yaml
 cat <<'EOF_CFG2' > "$TEST_CURSOR_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   cursor:
     skills: true
@@ -104,7 +102,6 @@ EOF_CFG2
 
 # 4. Re-enable with hooks map
 cat <<'EOF_CFG3' > "$TEST_CURSOR_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   cursor:
     skills: true
@@ -118,7 +115,6 @@ EOF_CFG3
 
 # 5. Clean removal when hooks omitted from rnex.yaml
 cat <<'EOF_CFG4' > "$TEST_CURSOR_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   cursor:
     skills: true

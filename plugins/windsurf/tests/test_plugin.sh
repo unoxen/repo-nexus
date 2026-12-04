@@ -68,7 +68,6 @@ run_test "Windsurf plugin: zero default hooks on init, strict opt-in projection,
 
 # 2. Explicitly configure hooks in rnex.yaml
 cat <<'EOF_CFG' > "$TEST_WINDSURF_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   windsurf:
     skills: true
@@ -85,7 +84,6 @@ grep -q '"command": "rnex sync --quiet"' "$TEST_WINDSURF_WS/.windsurf/hooks.json
 
 # 3. Disable hooks (hooks: false) in rnex.yaml
 cat <<'EOF_CFG2' > "$TEST_WINDSURF_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   windsurf:
     skills: true
@@ -98,7 +96,6 @@ EOF_CFG2
 
 # 4. Re-enable with hooks map
 cat <<'EOF_CFG3' > "$TEST_WINDSURF_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   windsurf:
     skills: true
@@ -112,7 +109,6 @@ EOF_CFG3
 
 # 5. Clean removal when hooks omitted from rnex.yaml
 cat <<'EOF_CFG4' > "$TEST_WINDSURF_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   windsurf:
     skills: true

@@ -77,7 +77,6 @@ grep -qFx ".DS_Store" "$TEST_GI_WS/.gitignore" || { fail "User rule .DS_Store lo
 grep -qFx "node_modules/" "$TEST_GI_WS/.gitignore" || { fail "User rule node_modules/ lost during init"; exit 1; }
 
 cat <<'GITIGNORE_YAML' > "$TEST_GI_WS/rnex.yaml"
-version: 1.0.0
 git:
   ignore:
     - "*.log"
@@ -105,7 +104,6 @@ git -C "$TEST_GI_WS" check-ignore -q rnex || { fail "rnex binary is not ignored 
 
 # Remove *.log from rnex.yaml and replace build-output/ with dist/, then sync and verify removal
 cat <<'GITIGNORE_YAML_2' > "$TEST_GI_WS/rnex.yaml"
-version: 1.0.0
 git:
   ignore:
     - "dist/"
@@ -205,7 +203,6 @@ link_dir_contents "$DIR/skills" "$TEST_LEGACY_CW_WS/skills"
 
 # 1. Top-level codeWorkspace mapping in rnex.yaml fails sync, status, and clone with migration message
 cat <<'EOF_LEG_CW' > "$TEST_LEGACY_CW_WS/rnex.yaml"
-version: 1.0.0
 reposDir: "repos"
 codeWorkspace:
   enabled: true
@@ -232,7 +229,6 @@ fi
 
 # 2. Top-level codeWorkspace scalar in .local.rnex.yaml also fails fast
 cat <<'EOF_CLEAN_CW' > "$TEST_LEGACY_CW_WS/rnex.yaml"
-version: 1.0.0
 reposDir: "repos"
 repos:
 plugins:
@@ -596,7 +592,6 @@ cp -r "$DIR/plugins" "$TEST_MERGE_WS/plugins"
 cp -r "$DIR/skills" "$TEST_MERGE_WS/skills"
 "$TEST_MERGE_WS/rnex" init -y "$TEST_MERGE_WS" >/dev/null 2>&1
 cat <<'MERGE_EOF' > "$TEST_MERGE_WS/rnex.yaml"
-version: "1"
 name: merge-ws
 repos:
   repo-beta:
@@ -633,7 +628,6 @@ _det_1="$(cksum < "$_merge_ai")"
 (cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1) || true
 _det_2="$(cksum < "$_merge_ai")"
 cat <<'MERGE_REV_EOF' > "$TEST_MERGE_WS/rnex.yaml"
-version: "1"
 name: merge-ws
 repos:
   repo-alpha:
@@ -750,8 +744,8 @@ grep -qF 'No active member repositories configured.' "$_repos_instr" || { fail "
 pass
 
 # --------------------------------------------------------------------------
-run_test "Workspace version reconciliation: rnex sync updates outdated/missing version, never downgrades, and skips on invalid config"
-TEST_VER_WS="$TEST_TMP/version-sync-ws"
+run_test "Removed top-level manifest version: rnex init omits version and legacy version fails fast"
+TEST_VER_WS="$TEST_TMP/version-removed-ws"
 mkdir -p "$TEST_VER_WS"
 cp "$CLI" "$TEST_VER_WS/rnex"
 chmod +x "$TEST_VER_WS/rnex"
@@ -761,69 +755,79 @@ cp -r "$DIR/templates" "$TEST_VER_WS/templates"
 cp -r "$DIR/skills" "$TEST_VER_WS/skills"
 mkdir -p "$TEST_VER_WS/plugins"
 
-_cli_ver="$(awk '/"version"[ ]*:/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$DIR/package.json")"
-[ -n "$_cli_ver" ] || { fail "Failed to read CLI version from package.json"; exit 1; }
-
 (cd "$TEST_VER_WS" && ./rnex init -y "$TEST_VER_WS" >/dev/null)
 
-# 1. Invalid config with outdated version must fail sync WITHOUT advancing version
-cat <<'EOF_VER_BAD' > "$TEST_VER_WS/rnex.yaml"
-# Header comment
-version: 0.9.1
-repos_dir: "custom"
-repos:
-EOF_VER_BAD
+# 1. rnex init generates rnex.yaml without top-level version:, and sync/status do not add it
+if grep -q '^version:' "$TEST_VER_WS/rnex.yaml"; then
+  fail "rnex init unexpectedly wrote top-level version: in rnex.yaml: $(cat "$TEST_VER_WS/rnex.yaml")"
+  exit 1
+fi
+(cd "$TEST_VER_WS" && ./rnex sync -y >/dev/null)
+if grep -q '^version:' "$TEST_VER_WS/rnex.yaml"; then
+  fail "rnex sync unexpectedly inserted top-level version: in rnex.yaml"
+  exit 1
+fi
+_ver_status_clean="$(cd "$TEST_VER_WS" && ./rnex status 2>&1)"
+echo "$_ver_status_clean" | grep -q "synchronized" || { fail "Workspace not synchronized after clean init/sync: $_ver_status_clean"; exit 1; }
 
+# 2. Legacy top-level version: in rnex.yaml fails fast on sync, status, and clone without mutating rnex.yaml
+for _leg_ver in '"1"' '0.9.1'; do
+  printf '# Header comment\nversion: %s\nreposDir: "repos"\nrepos:\n' "$_leg_ver" > "$TEST_VER_WS/rnex.yaml"
+  _ver_cksum_before="$(cksum < "$TEST_VER_WS/rnex.yaml")"
+  for _leg_ver_cmd in "sync" "status" "clone"; do
+    set +e
+    (cd "$TEST_VER_WS" && ./rnex "$_leg_ver_cmd" >/dev/null 2>"$TEST_VER_WS/err_ver_${_leg_ver_cmd}.log")
+    _vrc=$?
+    set -e
+    [ "$_vrc" -ne 0 ] || { fail "Expected non-zero exit for top-level version: $_leg_ver on 'rnex $_leg_ver_cmd'"; exit 1; }
+    grep -qF "rnex.yaml" "$TEST_VER_WS/err_ver_${_leg_ver_cmd}.log" || {
+      fail "Missing rnex.yaml filename in version migration error: $(cat "$TEST_VER_WS/err_ver_${_leg_ver_cmd}.log")"
+      exit 1
+    }
+    grep -qF "version" "$TEST_VER_WS/err_ver_${_leg_ver_cmd}.log" || {
+      fail "Missing version key hint in migration error: $(cat "$TEST_VER_WS/err_ver_${_leg_ver_cmd}.log")"
+      exit 1
+    }
+    [ "$(cksum < "$TEST_VER_WS/rnex.yaml")" = "$_ver_cksum_before" ] || {
+      fail "rnex $_leg_ver_cmd unexpectedly mutated rnex.yaml on failed validation"
+      exit 1
+    }
+  done
+done
+
+# 3. Top-level version: in .local.rnex.yaml (with clean rnex.yaml) also fails fast
+printf 'reposDir: "repos"\nrepos:\n' > "$TEST_VER_WS/rnex.yaml"
+printf 'version: "1"\n' > "$TEST_VER_WS/.local.rnex.yaml"
 set +e
-(cd "$TEST_VER_WS" && ./rnex sync -y >/dev/null 2>&1)
-_ver_bad_rc=$?
+(cd "$TEST_VER_WS" && ./rnex sync >/dev/null 2>"$TEST_VER_WS/err_ver_local.log")
+_ver_loc_rc=$?
 set -e
-[ "$_ver_bad_rc" -ne 0 ] || { fail "Expected rnex sync to fail on deprecated repos_dir:"; exit 1; }
-grep -q "^version: 0\.9\.1$" "$TEST_VER_WS/rnex.yaml" || { fail "rnex sync mutated version despite validation failure"; exit 1; }
+rm -f "$TEST_VER_WS/.local.rnex.yaml"
+[ "$_ver_loc_rc" -ne 0 ] || { fail "Expected non-zero exit for top-level version: in .local.rnex.yaml"; exit 1; }
+grep -qF ".local.rnex.yaml" "$TEST_VER_WS/err_ver_local.log" || {
+  fail "Missing .local.rnex.yaml filename in version migration error: $(cat "$TEST_VER_WS/err_ver_local.log")"
+  exit 1
+}
+grep -qF "version" "$TEST_VER_WS/err_ver_local.log" || {
+  fail "Missing version key hint for .local.rnex.yaml: $(cat "$TEST_VER_WS/err_ver_local.log")"
+  exit 1
+}
 
-# 2. Valid config with outdated version updates to CLI version and stays synchronized
-cat <<'EOF_VER_OLD' > "$TEST_VER_WS/rnex.yaml"
-# Header comment
-version: 0.9.1
+# 4. Nested (indented) version: inside a section must NOT trigger false-positive rejection
+cat <<'EOF_VER_NESTED' > "$TEST_VER_WS/rnex.yaml"
 reposDir: "repos"
 repos:
-EOF_VER_OLD
-
-_ver_sync_out="$(cd "$TEST_VER_WS" && ./rnex sync -y 2>&1)"
-grep -q "^version: ${_cli_ver}$" "$TEST_VER_WS/rnex.yaml" || {
-  fail "rnex sync did not update version to $_cli_ver: $(cat "$TEST_VER_WS/rnex.yaml")"; exit 1;
-}
-echo "$_ver_sync_out" | grep -q "v$_cli_ver" || {
-  fail "rnex sync output missing version update notice for v$_cli_ver: $_ver_sync_out"; exit 1;
-}
-_ver_status="$(cd "$TEST_VER_WS" && ./rnex status 2>&1)"
-echo "$_ver_status" | grep -q "synchronized" || { fail "Workspace not synchronized immediately after version bump"; exit 1; }
-echo "$_ver_status" | grep -q "v$_cli_ver" || { fail "rnex status did not reflect updated v$_cli_ver"; exit 1; }
-
-# 3. Missing version inserts CLI version cleanly after leading comments
-cat <<'EOF_VER_MISSING' > "$TEST_VER_WS/rnex.yaml"
----
-# Leading comment
-reposDir: "repos"
-repos:
-EOF_VER_MISSING
-
+  nested-sample:
+    url: "https://example.invalid/nested.git"
+    version: "2.0.0"
+EOF_VER_NESTED
 (cd "$TEST_VER_WS" && ./rnex sync --quiet)
-grep -q "^version: ${_cli_ver}$" "$TEST_VER_WS/rnex.yaml" || {
-  fail "rnex sync did not insert missing version $_cli_ver: $(cat "$TEST_VER_WS/rnex.yaml")"; exit 1;
-}
-
-# 4. Newer config version is never downgraded
-cat <<'EOF_VER_NEWER' > "$TEST_VER_WS/rnex.yaml"
-version: 99.0.0
-reposDir: "repos"
-repos:
-EOF_VER_NEWER
-
-(cd "$TEST_VER_WS" && ./rnex sync --quiet)
-grep -q "^version: 99\.0\.0$" "$TEST_VER_WS/rnex.yaml" || {
-  fail "rnex sync unexpectedly downgraded newer config version: $(cat "$TEST_VER_WS/rnex.yaml")"; exit 1;
-}
+_ver_nested_status="$(cd "$TEST_VER_WS" && ./rnex status 2>&1)"
+echo "$_ver_nested_status" | grep -q "synchronized" || { fail "Workspace not synchronized with nested version key: $_ver_nested_status"; exit 1; }
+if grep -q '^version:' "$TEST_VER_WS/rnex.yaml"; then
+  fail "rnex.yaml unexpectedly gained a top-level version: key"
+  exit 1
+fi
 pass
 
 # ==============================================================================
@@ -951,6 +955,7 @@ EOF_YP_NODE
 
   # 4. templates/rnex.example.yaml uses plugins.vscode.codeWorkspace with zero top-level codeWorkspace
   if grep -q '^codeWorkspace:' "$DIR/templates/rnex.example.yaml"; then exit 40; fi
+  if grep -q '^version:' "$DIR/templates/rnex.example.yaml"; then exit 46; fi
   rnex_yaml_has_path "$DIR/templates/rnex.example.yaml" "plugins" "vscode" "codeWorkspace" || exit 41
   [ "$(rnex_yaml_get_path_scalar "$DIR/templates/rnex.example.yaml" "plugins" "vscode" "codeWorkspace" "name")" = "rnex" ] || exit 42
   [ "$(rnex_yaml_get_path_scalar "$DIR/templates/rnex.example.yaml" "plugins" "vscode" "codeWorkspace" "includeReadonlyRepos")" = "true" ] || exit 43

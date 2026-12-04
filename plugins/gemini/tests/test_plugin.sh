@@ -76,7 +76,6 @@ printf '{\n  "model": "gemini-2.0"\n}\n' > "$TEST_GEMINI_WS/.gemini/settings.jso
 
 # 3. Explicitly configure hooks in rnex.yaml
 cat <<'EOF_CFG' > "$TEST_GEMINI_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   gemini:
     skills: true
@@ -95,7 +94,6 @@ grep -q '"command": "rnex sync --quiet"' "$TEST_GEMINI_WS/.gemini/settings.json"
 
 # 4. Disable hooks (hooks: false) in rnex.yaml
 cat <<'EOF_CFG2' > "$TEST_GEMINI_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   gemini:
     skills: true
@@ -111,7 +109,6 @@ grep -q '"model": "gemini-2.0"' "$TEST_GEMINI_WS/.gemini/settings.json" || { fai
 # 5. Clean removal when settings.json has only hooks
 rm -f "$TEST_GEMINI_WS/.gemini/settings.json"
 cat <<'EOF_CFG3' > "$TEST_GEMINI_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   gemini:
     skills: true
@@ -125,7 +122,6 @@ EOF_CFG3
 
 # Now remove hooks declaration completely
 cat <<'EOF_CFG4' > "$TEST_GEMINI_WS/rnex.yaml"
-version: 1.0.0
 plugins:
   gemini:
     skills: true
