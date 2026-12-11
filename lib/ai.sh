@@ -323,8 +323,8 @@ render_ai_instructions() {
 
 ## 1. Mandatory Execution Sequence
 
-1. **Execution Gate**: Do NOT make any decisions, start searching across directories, or run arbitrary commands before you read and perform all instructions in this file and all files referenced by this file.
-2. **Plugin Instructions**: Read and execute every mandatory plugin instruction file listed in **Section 2 (Plugin AI Instructions)** in the exact sequence specified.
+1. **Execution Gate**: Do NOT make any decisions, start searching across directories, or run arbitrary commands before you read this file and follow its applicable instructions (honoring any conditional triggers defined here or in plugin instruction files).
+2. **Plugin Instructions**: Read and follow every plugin instruction file listed in **Section 2 (Plugin AI Instructions)** in the exact sequence specified, applying any conditional triggers defined within them.
 3. **Repository Mode Rules**: If you are making changes or operating within member repositories, read `.rnex/repos-instructions.md` and strictly adhere to the rules for each repository according to its `Mode`.
 4. **Skills**: Load a skill from `.rnex/skills/` only when its specific task applies.
 

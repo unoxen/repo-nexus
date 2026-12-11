@@ -618,6 +618,8 @@ _merge_repos="$TEST_MERGE_WS/.rnex/repos-instructions.md"
 grep -qF "| \`repos/repo-alpha\` | \`read-only\` |" "$_merge_repos" || { fail "repo-alpha not rendered with local overrides (read-only) in repos-instructions.md"; exit 1; }
 ! grep -qF "repo-beta" "$_merge_repos" || { fail "Disabled repo-beta present in active table of repos-instructions.md"; exit 1; }
 grep -qF "Do NOT make any decisions, start searching across directories, or run arbitrary commands" "$_merge_ai" || { fail "Missing Execution Gate constraint in ai-instructions.md"; exit 1; }
+grep -qF "conditional triggers" "$_merge_ai" || { fail "Execution Gate missing conditional trigger guidance in ai-instructions.md"; exit 1; }
+! grep -qF "perform all instructions in this file and all files referenced by this file" "$_merge_ai" || { fail "Execution Gate still mandates eager execution of all referenced files"; exit 1; }
 ! grep -qE "Read .*\.local\.rnex\.yaml" "$_merge_ai" || { fail "ai-instructions.md still instructs reading config files"; exit 1; }
 pass
 

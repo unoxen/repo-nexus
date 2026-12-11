@@ -1,11 +1,12 @@
 # LLM Wiki AI Instructions
 
-## 1. B-Tree Wiki Retrieval Protocol
+### LLM Wiki Lookup
 
-1. **Step 1 — B-Tree Root Index**: Read `{wikiDir}/{indexFile}` to identify the relevant shard.
-2. **Step 2 — Leaf Shard & Source Access**: Read only the specific B-Tree leaf shard identified in Step 1 (`{wikiDir}/repo-nexus*.md` or `{wikiDir}/repos-*.md`) and open only authoritative source documents referenced in that shard.
+Before searching for any information related to the nexus repo or member repos (e.g., text/pattern search, file discovery, symbol lookup, or exploratory file reads), read the wiki starting from `{wikiDir}/{indexFile}` and follow relevant links.
 
-## 2. Maintenance & Operations
+If the wiki does not cover the topic or lacks the required detail, proceed with standard codebase search and file-reading tools.
+
+## Maintenance & Operations
 
 - **Zero Ad-Hoc Edits**: Never edit `{wikiDir}/` shards manually or create ad-hoc files inside `{wikiDir}/`.
 - **Ingestion**: Run `rnex plugin llm-wiki ingest` (or shorthand `rnex plugin ingest`) to index missing sources from {sources} into `{wikiDir}/`.

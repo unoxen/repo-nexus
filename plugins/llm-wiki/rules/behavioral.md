@@ -45,7 +45,8 @@ In this Repo Nexus workspace, independent repositories live inside `{reposDir}/`
    - Source documents from {sources} and member repositories in `{reposDir}/` are indexed directly in place without symlinks (`ln -s`) or redundant copies.
    - Generated wiki metadata (`{indexFile}`, `{logFile}`, `repo-nexus*.md`, `repos-*.md`) resides exclusively inside `{wikiDir}/`.
 
-4. **Wiki Navigation Order:**
-   - **Step 1 — B-Tree Root Index**: Consult `{wikiDir}/{indexFile}` (capped at {btreeRootMaxLines} lines) to locate the appropriate shard (`{wikiDir}/repo-nexus*.md` or `{wikiDir}/repos-*.md`).
-   - **Step 2 — Domain Shard Pinpointing**: Read only the specific B-Tree leaf shard inside `{wikiDir}/` identified in Step 1 to locate the target source path.
-   - **Step 3 — Authoritative Source Retrieval**: Open only the 1–3 authoritative workspace source document(s) referenced in the shard.
+4. **LLM Wiki Lookup (Pre-Search Trigger):**
+   - Trigger wiki lookup **before searching** for any information related to the nexus repo or member repos (e.g., text/pattern search, file discovery, symbol lookup, or exploratory file reads), rather than reading the wiki unconditionally on every request.
+   - **Step 1 — B-Tree Root Index**: Read `{wikiDir}/{indexFile}` (capped at {btreeRootMaxLines} lines) to locate the appropriate shard (`{wikiDir}/repo-nexus*.md` or `{wikiDir}/repos-*.md`).
+   - **Step 2 — Domain Shard Pinpointing**: Follow relevant links to the specific B-Tree leaf shard inside `{wikiDir}/` to locate the target source path.
+   - **Step 3 — Authoritative Source Retrieval & Fallback**: Open the referenced workspace source document(s); if the wiki does not cover the topic or lacks the required detail, proceed with standard codebase search and file-reading tools.

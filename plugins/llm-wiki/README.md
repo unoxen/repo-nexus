@@ -155,10 +155,10 @@ plugins:
 
 ### Retrieval Protocol: How AI Agents Query the Wiki
 
-AI coding assistants navigate the wiki using a deterministic 3-step retrieval protocol:
+Before searching for any information related to the nexus repo or member repos (e.g., text/pattern search, file discovery, symbol lookup, or exploratory file reads), AI coding assistants check the wiki using a deterministic 3-step retrieval protocol (rather than reading the wiki on every request):
 1. **Root Read:** Read `<wikiDir>/<indexFile>` (configured via `plugins.llm-wiki.wikiDir` and `plugins.llm-wiki.indexFile`) to locate the relevant leaf shard.
-2. **Shard Read:** Read the target shard in `<wikiDir>/` (`repo-nexus*.md` or `repos-<member>*.md`) to find the exact source file path and summary.
-3. **In-Place Read:** Open and read the authoritative source file directly where it resides in the workspace. Discover backlinks and cross-references using standard workspace search tools (`grep`, `ripgrep`).
+2. **Shard Read:** Follow relevant links to the target shard in `<wikiDir>/` (`repo-nexus*.md` or `repos-<member>*.md`) to find the exact source file path and summary.
+3. **In-Place Read & Fallback:** Open and read the authoritative source file directly where it resides in the workspace. If the wiki does not cover the topic or lacks the required detail, proceed with standard codebase search and file-reading tools (`grep`, `ripgrep`, file discovery).
 
 ---
 

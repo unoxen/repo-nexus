@@ -91,4 +91,4 @@ The curated wiki maintains a deterministic flat B-Tree structure directly in `wi
 - **In-Place Documentation**: Authoritative documents (`README.md`, `docs/*.md`, `repos/<member-repo>/**/*.md`) are indexed directly where they reside, with zero redundant copies and zero symbolic links.
 
 > [!NOTE]
-> Autonomous AI coding agents navigate this structure using the 3-step retrieval protocol: Root Router (`wiki/index.md`) $\to$ Leaf Shard (`wiki/<shard>.md`) $\to$ Target Source Document in place. Cross-references and backlinks are queried using standard workspace search tools (`grep`, `ripgrep`).
+> Before searching for any information related to the nexus repo or member repos (e.g., text/pattern search, file discovery, symbol lookup, or exploratory file reads), AI coding agents read the wiki starting from `wiki/index.md` and follow relevant links (`wiki/index.md` $\to$ `wiki/<shard>.md` $\to$ target source document in place), rather than reading the wiki on every request. If the wiki does not cover the topic or lacks the required detail, they proceed with standard codebase search and file-reading tools.

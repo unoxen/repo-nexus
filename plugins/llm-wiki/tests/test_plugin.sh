@@ -1638,9 +1638,31 @@ setup_plugin_test_workspace llm-wiki "$TEST_AI_INSTR_WS"
 
 # 1. Verify projected ai-instructions.md in .rnex/plugins/llm-wiki/ with default resolved values
 _proj_ai="$TEST_AI_INSTR_WS/.rnex/plugins/llm-wiki/ai-instructions.md"
+_proj_arch_def="$TEST_AI_INSTR_WS/.rnex/plugins/llm-wiki/instructions/rnex-wiki-architecture.md"
+_proj_rules_def="$TEST_AI_INSTR_WS/.rnex/plugins/llm-wiki/rules/behavioral.md"
 [ -f "$_proj_ai" ] || { fail ".rnex/plugins/llm-wiki/ai-instructions.md was not projected"; exit 1; }
 grep -q "LLM Wiki AI Instructions" "$_proj_ai" || { fail "Projected ai-instructions.md content corrupted"; exit 1; }
-grep -qF ".rnex/wiki/index.md" "$_proj_ai" || { fail "Default wiki index path not resolved in ai-instructions.md"; exit 1; }
+grep -qF "### LLM Wiki Lookup" "$_proj_ai" || { fail "Missing LLM Wiki Lookup heading in ai-instructions.md"; exit 1; }
+grep -qF 'Before searching for any information related to the nexus repo or member repos (e.g., text/pattern search, file discovery, symbol lookup, or exploratory file reads), read the wiki starting from `.rnex/wiki/index.md` and follow relevant links.' "$_proj_ai" || {
+  fail "Missing pre-search lookup trigger in ai-instructions.md: $(cat "$_proj_ai")"; exit 1;
+}
+grep -qF "If the wiki does not cover the topic or lacks the required detail, proceed with standard codebase search and file-reading tools." "$_proj_ai" || {
+  fail "Missing fallback wording in ai-instructions.md"; exit 1;
+}
+# Assert absence of unconditional per-request read mandates
+! grep -qF "B-Tree Wiki Retrieval Protocol" "$_proj_ai" || { fail "Unconditional B-Tree Wiki Retrieval Protocol mandate still present in ai-instructions.md"; exit 1; }
+! grep -qF "Step 1 — B-Tree Root Index" "$_proj_ai" || { fail "Unconditional Step 1 read mandate still present in ai-instructions.md"; exit 1; }
+! grep -qF "Wiki-First" "$_proj_arch_def" || { fail "Unconditional Wiki-First mandate still present in rnex-wiki-architecture.md"; exit 1; }
+grep -qF "Before searching for any information related to the nexus repo or member repos" "$_proj_arch_def" || {
+  fail "Pre-search lookup trigger missing in rnex-wiki-architecture.md"; exit 1;
+}
+grep -qF "rather than reading the wiki unconditionally on every request" "$_proj_rules_def" || {
+  fail "Pre-search lookup guidance missing in rules/behavioral.md"; exit 1;
+}
+# Assert existing ingest, lint, and log instructions remain intact
+grep -qF "rnex plugin llm-wiki ingest" "$_proj_ai" || { fail "Ingest instruction missing in ai-instructions.md"; exit 1; }
+grep -qF "rnex plugin llm-wiki lint" "$_proj_ai" || { fail "Lint instruction missing in ai-instructions.md"; exit 1; }
+grep -qF ".rnex/wiki/log.md" "$_proj_ai" || { fail "Audit log instruction missing in ai-instructions.md"; exit 1; }
 
 # 2. Customize all llm-wiki and reposDir settings and assert exact concrete paths with ZERO placeholders/config refs
 cat <<'EOF_CUSTOM_AI_CFG' > "$TEST_AI_INSTR_WS/rnex.yaml"
@@ -1689,11 +1711,17 @@ for _proj_f in "$_proj_ai" "$_proj_arch" "$_proj_rules" "$_proj_ingest" "$_proj_
   fi
 done
 
-# 3. Verify Section 2 in .rnex/ai-instructions.md contains mandatory reference
+# 3. Verify Section 2 in .rnex/ai-instructions.md contains mandatory reference and Execution Gate respects conditional triggers
 _ai_instr="$TEST_AI_INSTR_WS/.rnex/ai-instructions.md"
 [ -f "$_ai_instr" ] || { fail ".rnex/ai-instructions.md missing after sync"; exit 1; }
 grep -qF "1. **Mandatory**: Read and follow \`.rnex/plugins/llm-wiki/ai-instructions.md\`." "$_ai_instr" || {
   fail "Missing llm-wiki reference in Section 2 of ai-instructions.md"; exit 1;
+}
+grep -qF "conditional triggers" "$_ai_instr" || {
+  fail "Execution Gate in .rnex/ai-instructions.md must honor conditional triggers"; exit 1;
+}
+! grep -qF "perform all instructions in this file and all files referenced by this file" "$_ai_instr" || {
+  fail "Execution Gate in .rnex/ai-instructions.md must not force eager execution of all referenced files"; exit 1;
 }
 
 # 4. Disable llm-wiki and assert removal from ai-instructions.md and fallback message

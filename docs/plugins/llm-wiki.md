@@ -25,7 +25,7 @@ It requires **zero external vector databases, embedding pipelines, or heavy MCP 
 - Guidelines tailored specifically for multi-repo virtual workspaces:
   - Always read the workspace manifest files (`.local.rnex.yaml` and `rnex.yaml`) first.
   - Respect member repository autonomy (`<reposDir>/<name>/`, configured via `reposDir`).
-  - Follow the deterministic 3-step retrieval protocol: B-Tree Root Router (`<wikiDir>/<indexFile>`) $\to$ Domain Shard (`<wikiDir>/<shard>.md`) $\to$ In-Place Source Document.
+  - Trigger wiki lookup before searching for nexus or member repository information (rather than on every request): B-Tree Root Router (`<wikiDir>/<indexFile>`) $\to$ Domain Shard (`<wikiDir>/<shard>.md`) $\to$ In-Place Source Document, falling back to standard codebase search and file-reading tools if the wiki lacks coverage.
   - Perform Git commits directly inside individual member repositories.
 
 ### 3. Flat Zero-Prefix B-Tree Wiki Architecture
@@ -207,11 +207,11 @@ rnex plugin llm-wiki lint --quiet
 
 ## Retrieval Protocol: How AI Agents Query the Wiki
 
-Autonomous AI coding agents navigate the wiki using a deterministic 3-step retrieval protocol without needing vector embeddings or external MCP services:
+AI coding agents do **not** read the wiki unconditionally on every request. Instead, `.rnex/plugins/llm-wiki/ai-instructions.md` defines a **pre-search lookup trigger**: before searching for any information related to the nexus repo or member repos (such as text/pattern search, file discovery, symbol lookup, or exploratory file reads), the agent reads the wiki starting from `<wikiDir>/<indexFile>` using a deterministic 3-step retrieval protocol without needing vector embeddings or external MCP services:
 
 1. **Step 1 — Root Read**: Read `<wikiDir>/<indexFile>` ($\le$ `btreeRootMaxLines` lines) to locate the target shard file (`repo-nexus*.md` or `repos-<member>*.md`).
-2. **Step 2 — Leaf Shard Read**: Read the target shard directly in `<wikiDir>/` to find the exact source file path and summary.
-3. **Step 3 — In-Place Access**: Read the authoritative source file directly where it resides in the workspace. Cross-references and backlinks are discovered natively using standard workspace search tools (`grep`, `ripgrep`).
+2. **Step 2 — Leaf Shard Read**: Follow relevant links to the target shard directly in `<wikiDir>/` to find the exact source file path and summary.
+3. **Step 3 — In-Place Access & Fallback**: Read the authoritative source file directly where it resides in the workspace. If the wiki does not cover the topic or lacks the required detail, proceed with standard codebase search and file-reading tools (`grep`, `ripgrep`, file discovery, or symbol lookup).
 
 ---
 
