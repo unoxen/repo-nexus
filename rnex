@@ -116,9 +116,15 @@ while [ "$i" -lt "$ORIG_COUNT" ]; do
       fi
       ;;
     --ignore-hooks)
-      RNEX_IGNORE_HOOKS=1
-      export RNEX_IGNORE_HOOKS
-      shift
+      if [ "$_in_exec_cmd" -eq 0 ]; then
+        RNEX_IGNORE_HOOKS=1
+        export RNEX_IGNORE_HOOKS
+        shift
+      else
+        _arg="$1"
+        shift
+        set -- "$@" "$_arg"
+      fi
       ;;
     -H)
       if [ "$_in_exec_cmd" -eq 0 ]; then

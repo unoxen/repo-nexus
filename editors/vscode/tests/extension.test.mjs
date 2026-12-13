@@ -24,7 +24,9 @@ describe('repo-nexus-vscode extension contract', () => {
       const ext = require(bundlePath);
       assert.equal(typeof ext.activate, 'function');
       assert.equal(typeof ext.deactivate, 'function');
-      assert.equal(ext.activate({ subscriptions: [] }), undefined);
+      const ctx = { subscriptions: [] };
+      assert.equal(ext.activate(ctx), undefined);
+      assert.equal(ctx.subscriptions.length, 0);
       assert.equal(ext.deactivate(), undefined);
     } finally {
       Module._load = origLoad;
@@ -39,7 +41,10 @@ describe('repo-nexus-vscode extension contract', () => {
 
   it('excludes sourcemaps and tests from .vscodeignore allowlist', () => {
     const ignoreText = readFileSync(resolve(EXTENSION_ROOT, '.vscodeignore'), 'utf8');
+    assert.match(ignoreText, /^\*\*$/m);
     assert.match(ignoreText, /^!dist\/extension\.js$/m);
+    assert.match(ignoreText, /^!dist\/extension\.js\.LEGAL\.txt$/m);
     assert.match(ignoreText, /^dist\/\*\*\/\*\.map$/m);
+    assert.doesNotMatch(ignoreText, /^!(tests|src)\b/m);
   });
 });

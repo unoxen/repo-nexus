@@ -1363,11 +1363,12 @@ EOF_2LET_CFG
   fail "repos-test-repo-packages-pn-pz.md was not created"; exit 1;
 }
 
-# Verify entries are strictly <= 100 in each shard
+# Verify entries are strictly <= 100 in each shard, non-empty, and total 150
 _pa_pm_count="$(LC_ALL=C grep -c '^- \*\*' "$TEST_2LET_WS/wiki/repos-test-repo-packages-pa-pm.md" 2>/dev/null || true)"
 _pn_pz_count="$(LC_ALL=C grep -c '^- \*\*' "$TEST_2LET_WS/wiki/repos-test-repo-packages-pn-pz.md" 2>/dev/null || true)"
-[ "$_pa_pm_count" -le 100 ] || { fail "pa-pm shard has $_pa_pm_count entries (>100)"; exit 1; }
-[ "$_pn_pz_count" -le 100 ] || { fail "pn-pz shard has $_pn_pz_count entries (>100)"; exit 1; }
+[ "$_pa_pm_count" -gt 0 ] && [ "$_pa_pm_count" -le 100 ] || { fail "pa-pm shard has $_pa_pm_count entries (expected 1..100)"; exit 1; }
+[ "$_pn_pz_count" -gt 0 ] && [ "$_pn_pz_count" -le 100 ] || { fail "pn-pz shard has $_pn_pz_count entries (expected 1..100)"; exit 1; }
+[ $((_pa_pm_count + _pn_pz_count)) -eq 150 ] || { fail "2-letter split total entries $((_pa_pm_count + _pn_pz_count)) != 150"; exit 1; }
 
 # Verify standalone lint passes with 0 errors
 (cd "$TEST_2LET_WS" && ./rnex plugin llm-wiki lint) || {
@@ -1423,8 +1424,9 @@ EOF_3LET_CFG
 
 _paa_pam_count="$(LC_ALL=C grep -c '^- \*\*' "$TEST_3LET_WS/wiki/repos-test-repo-packages-paa-pam.md" 2>/dev/null || true)"
 _pan_paz_count="$(LC_ALL=C grep -c '^- \*\*' "$TEST_3LET_WS/wiki/repos-test-repo-packages-pan-paz.md" 2>/dev/null || true)"
-[ "$_paa_pam_count" -le 100 ] || { fail "paa-pam shard has $_paa_pam_count entries (>100)"; exit 1; }
-[ "$_pan_paz_count" -le 100 ] || { fail "pan-paz shard has $_pan_paz_count entries (>100)"; exit 1; }
+[ "$_paa_pam_count" -gt 0 ] && [ "$_paa_pam_count" -le 100 ] || { fail "paa-pam shard has $_paa_pam_count entries (expected 1..100)"; exit 1; }
+[ "$_pan_paz_count" -gt 0 ] && [ "$_pan_paz_count" -le 100 ] || { fail "pan-paz shard has $_pan_paz_count entries (expected 1..100)"; exit 1; }
+[ $((_paa_pam_count + _pan_paz_count)) -eq 150 ] || { fail "3-letter split total entries $((_paa_pam_count + _pan_paz_count)) != 150"; exit 1; }
 
 # Verify standalone lint passes with 0 errors
 (cd "$TEST_3LET_WS" && ./rnex plugin llm-wiki lint) || {
@@ -1542,15 +1544,18 @@ _num_shards_ident="$(find "$TEST_IDENT_WS/wiki" -name '*-[0-9]*.md' | grep -v 'l
   fail "Prohibited numeric shards created during identical titles split: $_num_shards_ident"; exit 1;
 }
 
-# Verify that all resulting shards have <= 100 entries
-for _shard in "$TEST_IDENT_WS/wiki"/*.md; do
+# Verify that all resulting sub-shards are non-empty, <= 100 entries, >= 2 shards, and conserve all 120 entries
+_ident_shard_cnt=0
+_ident_total_entries=0
+for _shard in "$TEST_IDENT_WS/wiki"/repos-test-repo-packages*.md; do
   [ -f "$_shard" ] || continue
-  case "$(basename "$_shard")" in
-    index.md|log.md) continue ;;
-  esac
   _cnt="$(LC_ALL=C grep -c '^- \*\*' "$_shard" 2>/dev/null || true)"
-  [ "$_cnt" -le 100 ] || { fail "Shard $(basename "$_shard") has $_cnt records (> 100)"; exit 1; }
+  [ "$_cnt" -gt 0 ] && [ "$_cnt" -le 100 ] || { fail "Shard $(basename "$_shard") has $_cnt records (expected 1..100)"; exit 1; }
+  _ident_shard_cnt=$((_ident_shard_cnt + 1))
+  _ident_total_entries=$((_ident_total_entries + _cnt))
 done
+[ "$_ident_shard_cnt" -ge 2 ] || { fail "Expected >= 2 shards for 120 identical-title entries, got $_ident_shard_cnt"; exit 1; }
+[ "$_ident_total_entries" -eq 120 ] || { fail "Identical-title split total entries $_ident_total_entries != 120"; exit 1; }
 
 # Verify standalone lint passes
 (cd "$TEST_IDENT_WS" && ./rnex plugin llm-wiki lint) || {
@@ -2395,6 +2400,82 @@ for _ci in 1 2 3 4 5 6; do
 done
 (cd "$TEST_CONC_WS" && ./rnex plugin llm-wiki lint --quiet) || { fail "lint failed after concurrent ingest"; exit 1; }
 [ ! -d "$TEST_CONC_WS/.rnex/tmp/llm-wiki.lock" ] || { fail "Leftover llm-wiki.lock directory after concurrent ingest"; exit 1; }
+pass
+
+# --------------------------------------------------------------------------
+# Test 37: Regression edge cases (sources: [], [!a]*.md, empty-anchor links, non-ASCII dirs, traversal/symlink lint)
+# --------------------------------------------------------------------------
+run_test "LLM Wiki: sources: [], [!a]*.md negation, empty-anchor links, non-ASCII dirs, and lint containment"
+TEST_EDGE_WS="$TEST_TMP/llm-wiki-edge-ws"
+mkdir -p "$TEST_EDGE_WS/docs" "$TEST_EDGE_WS/!!!"
+setup_plugin_test_workspace llm-wiki "$TEST_EDGE_WS"
+(cd "$TEST_EDGE_WS" && ./rnex init -y --llm-wiki "$TEST_EDGE_WS" >/dev/null)
+
+printf '# Root Readme\n\nRoot summary.\n' > "$TEST_EDGE_WS/README.md"
+printf '# Alpha Doc\n\nAlpha summary.\n' > "$TEST_EDGE_WS/docs/a.md"
+printf '# Beta Doc\n\n## See [](guide.md) for details.\n' > "$TEST_EDGE_WS/docs/b.md"
+printf '# Guide Doc\n\nTarget guide.\n' > "$TEST_EDGE_WS/docs/guide.md"
+printf '# Punct Doc\n\nInside punctuation-only directory.\n' > "$TEST_EDGE_WS/!!!/note.md"
+ln -s /etc/hosts "$TEST_EDGE_WS/docs/sym-escape.md"
+
+# 1. Explicit sources: [] must ingest zero entries (no fallback to defaults)
+cat <<'EOF_EMPTY_SRC' > "$TEST_EDGE_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    sources: []
+repos:
+EOF_EMPTY_SRC
+(cd "$TEST_EDGE_WS" && ./rnex sync -y --quiet)
+(cd "$TEST_EDGE_WS" && ./rnex plugin llm-wiki ingest --quiet)
+_empty_entries=0
+for _ef in "$TEST_EDGE_WS/.rnex/wiki"/*.md; do
+  [ -f "$_ef" ] || continue
+  case "$(basename "$_ef")" in
+    index.md|log.md) continue ;;
+  esac
+  _ec="$(LC_ALL=C grep -c '^- \*\*' "$_ef" 2>/dev/null || true)"
+  _empty_entries=$((_empty_entries + ${_ec:-0}))
+done
+[ "$_empty_entries" -eq 0 ] || { fail "Explicit sources: [] unexpectedly fell back and ingested $_empty_entries entries"; exit 1; }
+[ ! -f "$TEST_EDGE_WS/.rnex/wiki/repo-nexus-docs.md" ] || { fail "Explicit sources: [] unexpectedly created repo-nexus-docs.md"; exit 1; }
+
+# 2. POSIX [!a]*.md negation, empty-anchor [](guide.md) rewrite, and punctuation-only dir under set -e
+cat <<'EOF_NEG_SRC' > "$TEST_EDGE_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    sources:
+      - "docs/[!a]*.md"
+      - "!!!"
+repos:
+EOF_NEG_SRC
+(cd "$TEST_EDGE_WS" && ./rnex sync -y --quiet)
+(cd "$TEST_EDGE_WS" && ./rnex plugin llm-wiki ingest --quiet)
+_edge_docs_shard="$TEST_EDGE_WS/.rnex/wiki/repo-nexus-docs.md"
+[ -f "$_edge_docs_shard" ] || { fail "Expected repo-nexus-docs.md shard missing"; exit 1; }
+grep -qF 'docs/b.md' "$_edge_docs_shard" || { fail "[!a]*.md did not match docs/b.md"; exit 1; }
+! grep -qF 'docs/a.md' "$_edge_docs_shard" || { fail "[!a]*.md unexpectedly matched docs/a.md"; exit 1; }
+grep -qF '[](../../docs/guide.md)' "$_edge_docs_shard" || {
+  fail "Empty-anchor link [](guide.md) was not rewritten cleanly: $(cat "$_edge_docs_shard")"; exit 1;
+}
+[ -f "$TEST_EDGE_WS/.rnex/wiki/repo-nexus-unknown.md" ] || { fail "Punctuation-only dir '!!!' did not route to repo-nexus-unknown.md"; exit 1; }
+(cd "$TEST_EDGE_WS" && ./rnex plugin llm-wiki lint --quiet) || { fail "lint failed on edge-case wiki with punctuation-only dir"; exit 1; }
+
+# 3. lint rejects ../../.. traversal link
+printf '\nSee [Escape](../../..) for traversal.\n' >> "$_edge_docs_shard"
+set +e
+(cd "$TEST_EDGE_WS" && ./rnex plugin llm-wiki lint --shallow --quiet >/dev/null 2>&1)
+_trav_lint_rc=$?
+set -e
+[ "$_trav_lint_rc" -ne 0 ] || { fail "lint failed to reject ../../.. traversal link"; exit 1; }
+sed -i.bak '/traversal/d' "$_edge_docs_shard" && rm -f "${_edge_docs_shard}.bak"
+
+# 4. lint rejects leaf symlink target
+printf '\nSee [Sym](../../docs/sym-escape.md) for symlink.\n' >> "$_edge_docs_shard"
+set +e
+(cd "$TEST_EDGE_WS" && ./rnex plugin llm-wiki lint --shallow --quiet >/dev/null 2>&1)
+_sym_lint_rc=$?
+set -e
+[ "$_sym_lint_rc" -ne 0 ] || { fail "lint failed to reject leaf symlink link target"; exit 1; }
 pass
 
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then

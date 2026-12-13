@@ -47,6 +47,7 @@ export default defineConfig({
     ],
 
     transformHead({ pageData }) {
+      if (pageData.isNotFound) return []
       const cleanPath = pageData.relativePath
         .replace(/(^|\/)index\.md$/, '$1')
         .replace(/\.md$/, '')

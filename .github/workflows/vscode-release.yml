@@ -37,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: vscode-release-${{ github.ref }}
+  group: vscode-release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -96,7 +96,7 @@ jobs:
           fi
 
           # Validate strict numeric vscode-vX.Y.Z semantic tag syntax (VS Marketplace rejects hyphenated prereleases)
-          if ! printf '%s\n' "$EFFECTIVE_TAG" | grep -Eq '^vscode-v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if ! printf '%s\n' "$EFFECTIVE_TAG" | grep -Eq '^vscode-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
             printf '::error::Invalid VS Code extension tag "%s" (expected numeric vscode-vX.Y.Z; VS Marketplace forbids hyphenated prerelease versions).\n' "$EFFECTIVE_TAG"
             exit 1
           fi
@@ -129,7 +129,7 @@ jobs:
           _minor="${TAG_VERSION#*.}"
           _minor="${_minor%%.*}"
           IS_PRERELEASE="false"
-          if [ $((_minor % 2)) -eq 1 ]; then
+          if [ $((10#$_minor % 2)) -eq 1 ]; then
             IS_PRERELEASE="true"
           fi
 
@@ -203,7 +203,7 @@ jobs:
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -eu
-          set -- npx --no-install @vscode/vsce publish --packagePath "$VSIX_FILE"
+          set -- npx --no-install @vscode/vsce publish --packagePath "$VSIX_FILE" --skip-duplicate
           if [ "$IS_PRERELEASE" = "true" ]; then
             set -- "$@" --pre-release
           fi
@@ -217,7 +217,7 @@ jobs:
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -eu
-          set -- npx --no-install ovsx publish "$VSIX_FILE"
+          set -- npx --no-install ovsx publish "$VSIX_FILE" --skip-duplicate
           if [ "$IS_PRERELEASE" = "true" ]; then
             set -- "$@" --pre-release
           fi
@@ -233,8 +233,9 @@ jobs:
         run: |
           set -eu
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            printf '::error::A GitHub Release for tag "%s" already exists.\n' "$RELEASE_TAG"
-            exit 1
+            printf 'GitHub Release "%s" already exists; ensuring VSIX asset is attached.\n' "$RELEASE_TAG"
+            gh release upload "$RELEASE_TAG" "$VSIX_FILE" --clobber
+            exit 0
           fi
 
           TAG_COMMIT="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"

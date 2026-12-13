@@ -208,8 +208,26 @@ rnex_lock_acquire() {
                   _rla_claim="${_rla_dir}.reclaim.$$.${_rla_attempts}"
                   if mv "$_rla_dir" "$_rla_claim" 2>/dev/null; then
                     _rla_c_pid="$(cat "$_rla_claim/pid" 2>/dev/null || true)"
-                    if [ -n "$_rla_c_pid" ] && kill -0 "$_rla_c_pid" 2>/dev/null; then
-                      mv "$_rla_claim" "$_rla_dir" 2>/dev/null || true
+                    _rla_c_alive=0
+                    case "$_rla_c_pid" in
+                      *[!0-9]*|'') ;;
+                      *)
+                        _rla_c_err=""
+                        if _rla_c_err="$(kill -0 "$_rla_c_pid" 2>&1)"; then
+                          _rla_c_alive=1
+                        else
+                          case "$_rla_c_err" in
+                            *[Pp]erm*|*EPERM*) _rla_c_alive=1 ;;
+                          esac
+                        fi
+                        ;;
+                    esac
+                    if [ "$_rla_c_alive" -eq 1 ]; then
+                      if [ ! -e "$_rla_dir" ]; then
+                        mv "$_rla_claim" "$_rla_dir" 2>/dev/null || rm -rf "${_rla_claim:?}"
+                      else
+                        rm -rf "${_rla_claim:?}"
+                      fi
                     else
                       rm -rf "${_rla_claim:?}"
                     fi
@@ -231,8 +249,26 @@ rnex_lock_acquire() {
         _rla_claim="${_rla_dir}.reclaim.$$.${_rla_attempts}"
         if mv "$_rla_dir" "$_rla_claim" 2>/dev/null; then
           _rla_c_pid="$(cat "$_rla_claim/pid" 2>/dev/null || true)"
-          if [ -n "$_rla_c_pid" ] && kill -0 "$_rla_c_pid" 2>/dev/null; then
-            mv "$_rla_claim" "$_rla_dir" 2>/dev/null || true
+          _rla_c_alive=0
+          case "$_rla_c_pid" in
+            *[!0-9]*|'') ;;
+            *)
+              _rla_c_err=""
+              if _rla_c_err="$(kill -0 "$_rla_c_pid" 2>&1)"; then
+                _rla_c_alive=1
+              else
+                case "$_rla_c_err" in
+                  *[Pp]erm*|*EPERM*) _rla_c_alive=1 ;;
+                esac
+              fi
+              ;;
+          esac
+          if [ "$_rla_c_alive" -eq 1 ]; then
+            if [ ! -e "$_rla_dir" ]; then
+              mv "$_rla_claim" "$_rla_dir" 2>/dev/null || rm -rf "${_rla_claim:?}"
+            else
+              rm -rf "${_rla_claim:?}"
+            fi
           else
             rm -rf "${_rla_claim:?}"
           fi

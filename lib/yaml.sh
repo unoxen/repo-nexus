@@ -696,7 +696,7 @@ yaml_get_git_hooks() {
     if [ -n "$_base_hooks" ]; then
       printf '%s\n' "$_base_hooks" | while read -r _bh; do
         [ -n "$_bh" ] || continue
-        if [ -n "$_local_disabled" ] && printf '%s\n' "$_local_disabled" | grep -qx "$_bh"; then
+        if [ -n "$_local_disabled" ] && printf '%s\n' "$_local_disabled" | grep -Fxq -- "$_bh"; then
           continue
         fi
         printf '%s\n' "$_bh"
@@ -790,10 +790,10 @@ yaml_get_git_hook_commands() {
   _hook_name="$1"
   _yaml_resolve_files
   if [ -f "$_wly" ]; then
-    if _yaml_parse_disabled_git_hooks_from_file "$_wly" | grep -qx "$_hook_name"; then
+    if _yaml_parse_disabled_git_hooks_from_file "$_wly" | grep -Fxq -- "$_hook_name"; then
       return 0
     fi
-    if _yaml_parse_git_hooks_from_file "$_wly" | grep -qx "$_hook_name"; then
+    if _yaml_parse_git_hooks_from_file "$_wly" | grep -Fxq -- "$_hook_name"; then
       _yaml_git_hook_commands_from_file "$_wly" "$_hook_name"
       return 0
     fi
@@ -1008,10 +1008,10 @@ rnex_yaml_get_rnex_hooks() {
   # 1. Check .local.rnex.yaml (highest priority)
   if [ -f "$_rygh_wly" ]; then
     _local_stages="$(_yaml_rnex_hooks_list_from_file "$_rygh_wly")"
-    if printf '%s\n' "$_local_stages" | grep -qx "$_rygh_stage_norm"; then
+    if printf '%s\n' "$_local_stages" | grep -Fxq -- "$_rygh_stage_norm"; then
       _yaml_rnex_hook_commands_from_file "$_rygh_wly" "$_rygh_stage_norm"
       return 0
-    elif [ -n "$_rygh_alias" ] && printf '%s\n' "$_local_stages" | grep -qx "$_rygh_alias"; then
+    elif [ -n "$_rygh_alias" ] && printf '%s\n' "$_local_stages" | grep -Fxq -- "$_rygh_alias"; then
       _yaml_rnex_hook_commands_from_file "$_rygh_wly" "$_rygh_alias"
       return 0
     fi
@@ -1020,10 +1020,10 @@ rnex_yaml_get_rnex_hooks() {
   # 2. Fall back to rnex.yaml
   if [ -f "$_rygh_wy" ]; then
     _base_stages="$(_yaml_rnex_hooks_list_from_file "$_rygh_wy")"
-    if printf '%s\n' "$_base_stages" | grep -qx "$_rygh_stage_norm"; then
+    if printf '%s\n' "$_base_stages" | grep -Fxq -- "$_rygh_stage_norm"; then
       _yaml_rnex_hook_commands_from_file "$_rygh_wy" "$_rygh_stage_norm"
       return 0
-    elif [ -n "$_rygh_alias" ] && printf '%s\n' "$_base_stages" | grep -qx "$_rygh_alias"; then
+    elif [ -n "$_rygh_alias" ] && printf '%s\n' "$_base_stages" | grep -Fxq -- "$_rygh_alias"; then
       _yaml_rnex_hook_commands_from_file "$_rygh_wy" "$_rygh_alias"
       return 0
     fi
@@ -1906,7 +1906,7 @@ yaml_get_plugin_hook_commands() {
 }
 
 yaml_has_plugin() {
-  yaml_list_plugins | grep -qx "$1" 2>/dev/null
+  yaml_list_plugins | grep -Fxq -- "$1" 2>/dev/null
 }
 
 yaml_plugin_enabled() {
@@ -1942,7 +1942,7 @@ yaml_enable_plugin() {
   elif ! grep -q '^plugins:' "$_target_file" 2>/dev/null; then
     printf '\nplugins:\n' >> "$_target_file"
   fi
-  if ! _yaml_list_plugins_from_file "$_target_file" | grep -qx "$_name" 2>/dev/null; then
+  if ! _yaml_list_plugins_from_file "$_target_file" | grep -Fxq -- "$_name" 2>/dev/null; then
     _pdir="$(find_plugin_dir "$_name" 2>/dev/null || true)"
     _cfg_lines=""
     if [ -n "$_pdir" ] && [ -f "$_pdir/plugin.yaml" ]; then
@@ -2040,7 +2040,7 @@ yaml_get() {
 }
 
 yaml_has_repo() {
-  yaml_list_repos | grep -qx "$1" 2>/dev/null
+  yaml_list_repos | grep -Fxq -- "$1" 2>/dev/null
 }
 
 # Check if a repo is enabled: default is true unless explicitly set to false/no/0/disabled

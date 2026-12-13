@@ -70,8 +70,8 @@ cmd_repo() {
       ;;
     exec)
       run_hook "before_exec" "$@" || return $?
-      cmd_repo_exec "$@"
-      _rc=$?
+      _rc=0
+      cmd_repo_exec "$@" || _rc=$?
       run_hook "after_exec" "$@"
       return "$_rc"
       ;;

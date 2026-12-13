@@ -8,4 +8,5 @@
 !CHANGELOG.md
 !LICENSE
 !dist/extension.js
+!dist/extension.js.LEGAL.txt
 dist/**/*.map

@@ -598,6 +598,13 @@ rnex_register_user_skill() {
   rnex_generate_user_skill "$@"
 }
 
+_sdk_is_safe_rel_dir() {
+  case "${1:-}" in
+    ''|/*|.|..|../*|*/..|*/../*) return 1 ;;
+  esac
+  return 0
+}
+
 # Usage: rnex_unregister_user_skill <skill_name> [plugin_name]
 rnex_unregister_user_skill() {
   skill_name="$1"
@@ -618,6 +625,7 @@ rnex_unregister_user_skill() {
   _dirs="${RNEX_PROVIDER_SKILL_DIRS:-$(command -v get_active_provider_skill_dirs >/dev/null 2>&1 && get_active_provider_skill_dirs 2>/dev/null || true)}"
   _r="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
   for provider_dir in $_dirs; do
+    _sdk_is_safe_rel_dir "$provider_dir" || continue
     rm -f "$_r/$provider_dir/${full_name}.md"
     rm -rf "${_r:?}/${provider_dir:?}/${full_name:?}"
     if [ -n "$plugin_name" ]; then
@@ -806,8 +814,26 @@ _sdk_lock_acquire() {
                   _sla_claim="${_sla_dir}.reclaim.$$.${_sla_attempts}"
                   if mv "$_sla_dir" "$_sla_claim" 2>/dev/null; then
                     _sla_c_pid="$(cat "$_sla_claim/pid" 2>/dev/null || true)"
-                    if [ -n "$_sla_c_pid" ] && kill -0 "$_sla_c_pid" 2>/dev/null; then
-                      mv "$_sla_claim" "$_sla_dir" 2>/dev/null || true
+                    _sla_c_alive=0
+                    case "$_sla_c_pid" in
+                      *[!0-9]*|'') ;;
+                      *)
+                        _sla_c_err=""
+                        if _sla_c_err="$(kill -0 "$_sla_c_pid" 2>&1)"; then
+                          _sla_c_alive=1
+                        else
+                          case "$_sla_c_err" in
+                            *[Pp]erm*|*EPERM*) _sla_c_alive=1 ;;
+                          esac
+                        fi
+                        ;;
+                    esac
+                    if [ "$_sla_c_alive" -eq 1 ]; then
+                      if [ ! -e "$_sla_dir" ]; then
+                        mv "$_sla_claim" "$_sla_dir" 2>/dev/null || rm -rf "${_sla_claim:?}"
+                      else
+                        rm -rf "${_sla_claim:?}"
+                      fi
                     else
                       rm -rf "${_sla_claim:?}"
                     fi
@@ -829,8 +855,26 @@ _sdk_lock_acquire() {
         _sla_claim="${_sla_dir}.reclaim.$$.${_sla_attempts}"
         if mv "$_sla_dir" "$_sla_claim" 2>/dev/null; then
           _sla_c_pid="$(cat "$_sla_claim/pid" 2>/dev/null || true)"
-          if [ -n "$_sla_c_pid" ] && kill -0 "$_sla_c_pid" 2>/dev/null; then
-            mv "$_sla_claim" "$_sla_dir" 2>/dev/null || true
+          _sla_c_alive=0
+          case "$_sla_c_pid" in
+            *[!0-9]*|'') ;;
+            *)
+              _sla_c_err=""
+              if _sla_c_err="$(kill -0 "$_sla_c_pid" 2>&1)"; then
+                _sla_c_alive=1
+              else
+                case "$_sla_c_err" in
+                  *[Pp]erm*|*EPERM*) _sla_c_alive=1 ;;
+                esac
+              fi
+              ;;
+          esac
+          if [ "$_sla_c_alive" -eq 1 ]; then
+            if [ ! -e "$_sla_dir" ]; then
+              mv "$_sla_claim" "$_sla_dir" 2>/dev/null || rm -rf "${_sla_claim:?}"
+            else
+              rm -rf "${_sla_claim:?}"
+            fi
           else
             rm -rf "${_sla_claim:?}"
           fi
@@ -1322,16 +1366,13 @@ rnex_sdk_sync_provider_hooks() {
       : > "$_sph_tmp_dir/ev_${_sph_mapped_ev}.cmds"
     fi
 
-    _sph_old_ifs="$IFS"
-    IFS='
-'
-    for _sph_cmd in $_sph_cmds; do
-      IFS="$_sph_old_ifs"
+    while IFS= read -r _sph_cmd || [ -n "$_sph_cmd" ]; do
       [ -n "$_sph_cmd" ] || continue
       printf '%s\n' "$_sph_cmd" >> "$_sph_tmp_dir/ev_${_sph_mapped_ev}.cmds"
       _sph_total_cmds=$(( _sph_total_cmds + 1 ))
-    done
-    IFS="$_sph_old_ifs"
+    done <<EOF_SPH_CMDS
+$_sph_cmds
+EOF_SPH_CMDS
   done
 
   # Zero-Hook Invariant: if zero commands configured, clean up managed files and return 0
@@ -1458,13 +1499,13 @@ rnex_sdk_sync_provider() {
   fi
 
   _ssp_sk_dir="$(_sdk_get_provider_manifest_field "$_ssp_ws" "$_ssp_prov" "skill_dir")"
-  if [ -n "$_ssp_sk_dir" ] && ! provider_option_enabled "$_ssp_prov" "skills" 2>/dev/null; then
+  if _sdk_is_safe_rel_dir "$_ssp_sk_dir" && ! provider_option_enabled "$_ssp_prov" "skills" 2>/dev/null; then
     clean_provider_user_skills "$_ssp_ws/$_ssp_sk_dir"
   fi
 
   rnex_sdk_sync_provider_hooks "$_ssp_ws" "$_ssp_prov"
 
-  if [ -n "$_ssp_sk_dir" ]; then
+  if _sdk_is_safe_rel_dir "$_ssp_sk_dir"; then
     _ssp_parent="$(dirname "$_ssp_sk_dir")"
     [ "$_ssp_parent" != "." ] && rmdir "$_ssp_ws/$_ssp_parent" 2>/dev/null || true
   fi
@@ -1497,7 +1538,7 @@ rnex_sdk_disable_provider() {
   fi
 
   _sdp_sk_dir="$(_sdk_get_provider_manifest_field "$_sdp_ws" "$_sdp_prov" "skill_dir")"
-  if [ -n "$_sdp_sk_dir" ]; then
+  if _sdk_is_safe_rel_dir "$_sdp_sk_dir"; then
     clean_provider_user_skills "$_sdp_ws/$_sdp_sk_dir"
   fi
 
@@ -1508,7 +1549,7 @@ rnex_sdk_disable_provider() {
     clean_rnex_instructions "$_sdp_ws/$_sdp_instr"
   fi
 
-  if [ -n "$_sdp_sk_dir" ]; then
+  if _sdk_is_safe_rel_dir "$_sdp_sk_dir"; then
     rmdir "$_sdp_ws/$_sdp_sk_dir" 2>/dev/null || true
     _sdp_parent="$(dirname "$_sdp_sk_dir")"
     [ "$_sdp_parent" != "." ] && rmdir "$_sdp_ws/$_sdp_parent" 2>/dev/null || true

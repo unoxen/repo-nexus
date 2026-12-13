@@ -297,9 +297,18 @@ match_globstar_path() {
                     i++
                 } else if (c == "[") {
                     j = i + 1
+                    cls_neg = ""
+                    if (j <= n && (substr(pat, j, 1) == "!" || substr(pat, j, 1) == "^")) {
+                        cls_neg = "^"
+                        j++
+                    }
+                    cls_start = j
+                    if (j <= n && substr(pat, j, 1) == "]") {
+                        j++
+                    }
                     while (j <= n && substr(pat, j, 1) != "]") j++
                     if (j <= n) {
-                        re = re substr(pat, i, j - i + 1)
+                        re = re "[" cls_neg substr(pat, cls_start, j - cls_start) "]"
                         i = j + 1
                     } else {
                         re = re "\\["
@@ -679,8 +688,26 @@ acquire_wiki_lock() {
                                     _awl_claim="${_awl_dir}.reclaim.$$.${_awl_attempts}"
                                     if mv "$_awl_dir" "$_awl_claim" 2>/dev/null; then
                                         _awl_c_pid="$(cat "$_awl_claim/pid" 2>/dev/null || true)"
-                                        if [ -n "$_awl_c_pid" ] && kill -0 "$_awl_c_pid" 2>/dev/null; then
-                                            mv "$_awl_claim" "$_awl_dir" 2>/dev/null || true
+                                        _awl_c_alive=0
+                                        case "$_awl_c_pid" in
+                                            *[!0-9]*|'') ;;
+                                            *)
+                                                _awl_c_err=""
+                                                if _awl_c_err="$(kill -0 "$_awl_c_pid" 2>&1)"; then
+                                                    _awl_c_alive=1
+                                                else
+                                                    case "$_awl_c_err" in
+                                                        *[Pp]erm*|*EPERM*) _awl_c_alive=1 ;;
+                                                    esac
+                                                fi
+                                                ;;
+                                        esac
+                                        if [ "$_awl_c_alive" -eq 1 ]; then
+                                            if [ ! -e "$_awl_dir" ]; then
+                                                mv "$_awl_claim" "$_awl_dir" 2>/dev/null || rm -rf "${_awl_claim:?}"
+                                            else
+                                                rm -rf "${_awl_claim:?}"
+                                            fi
                                         else
                                             rm -rf "${_awl_claim:?}"
                                         fi
@@ -702,8 +729,26 @@ acquire_wiki_lock() {
                 _awl_claim="${_awl_dir}.reclaim.$$.${_awl_attempts}"
                 if mv "$_awl_dir" "$_awl_claim" 2>/dev/null; then
                     _awl_c_pid="$(cat "$_awl_claim/pid" 2>/dev/null || true)"
-                    if [ -n "$_awl_c_pid" ] && kill -0 "$_awl_c_pid" 2>/dev/null; then
-                        mv "$_awl_claim" "$_awl_dir" 2>/dev/null || true
+                    _awl_c_alive=0
+                    case "$_awl_c_pid" in
+                        *[!0-9]*|'') ;;
+                        *)
+                            _awl_c_err=""
+                            if _awl_c_err="$(kill -0 "$_awl_c_pid" 2>&1)"; then
+                                _awl_c_alive=1
+                            else
+                                case "$_awl_c_err" in
+                                    *[Pp]erm*|*EPERM*) _awl_c_alive=1 ;;
+                                esac
+                            fi
+                            ;;
+                    esac
+                    if [ "$_awl_c_alive" -eq 1 ]; then
+                        if [ ! -e "$_awl_dir" ]; then
+                            mv "$_awl_claim" "$_awl_dir" 2>/dev/null || rm -rf "${_awl_claim:?}"
+                        else
+                            rm -rf "${_awl_claim:?}"
+                        fi
                     else
                         rm -rf "${_awl_claim:?}"
                     fi

@@ -83,30 +83,30 @@ cmd_sync() {
   # Step 1: Reconcile plugins first so disabled plugins clean up and enabled
   #         plugins project their assets before AI instructions compilation
   # --------------------------------------------------------------------------
-  sync_plugins
+  sync_plugins || { _sync_quiet="$_old_sync_quiet"; return 1; }
 
   # --------------------------------------------------------------------------
   # Step 2: Reconcile routing, skills, AI instructions, Git hooks, and repos
   # --------------------------------------------------------------------------
   # 2.1. Ensure .gitignore ignores repos/, local configs; ensure .ignore has !repos/*
-  reconcile_gitignore "$NEXUS_DIR"
+  reconcile_gitignore "$NEXUS_DIR" || { _sync_quiet="$_old_sync_quiet"; return 1; }
 
   # 2.2. Reconcile universal workspace instructions in AGENTS.md (permanent main context file)
   # and all existing permanent provider instructions files
-  reconcile_ai_instructions_files "$NEXUS_DIR"
+  reconcile_ai_instructions_files "$NEXUS_DIR" || { _sync_quiet="$_old_sync_quiet"; return 1; }
 
   # 2.3. Generate auto-sync script (hardcoded harness)
-  _write_auto_sync_script "$NEXUS_DIR"
+  _write_auto_sync_script "$NEXUS_DIR" || { _sync_quiet="$_old_sync_quiet"; return 1; }
 
   # 2.4. Sync core agentic skills into .rnex/skills/ and write rnex-env.sh
-  sync_skills
+  sync_skills || { _sync_quiet="$_old_sync_quiet"; return 1; }
 
   # 2.5. Compile .rnex/ai-instructions.md
-  build_ai_instructions "$NEXUS_DIR"
+  build_ai_instructions "$NEXUS_DIR" || { _sync_quiet="$_old_sync_quiet"; return 1; }
 
   # 2.6. Reconcile Git hooks
-  if [ -e "$NEXUS_DIR/.git" ]; then
-    hooks_sync_all "$NEXUS_DIR"
+  if git -C "$NEXUS_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    hooks_sync_all "$NEXUS_DIR" || { _sync_quiet="$_old_sync_quiet"; return 1; }
     if [ "$_sync_quiet" -eq 0 ]; then
       _synced_hooks="$(yaml_get_git_hooks 2>/dev/null || true)"
       if [ -n "$_synced_hooks" ]; then
@@ -116,7 +116,7 @@ cmd_sync() {
   fi
 
   # 2.7. Reconcile member repos (<reposDir> unlisted pruning & missing clone checks)
-  prune_unlisted_repos "$REPOS_DIR"
+  prune_unlisted_repos "$REPOS_DIR" || { _sync_quiet="$_old_sync_quiet"; return 1; }
   yaml_list_repos | while read -r _name; do
     [ -n "$_name" ] || continue
     if yaml_repo_enabled "$_name"; then
@@ -130,7 +130,7 @@ cmd_sync() {
   # --------------------------------------------------------------------------
   # Step 3: Update sync stamp last, only after all reconciliation succeeds
   # --------------------------------------------------------------------------
-  update_sync_stamp "$NEXUS_DIR"
+  update_sync_stamp "$NEXUS_DIR" || { _sync_quiet="$_old_sync_quiet"; return 1; }
 
   if [ "$_sync_quiet" -eq 0 ]; then
     log_ok "Sync complete — workspace, plugins, skills, and member repositories reconciled"

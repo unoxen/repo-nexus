@@ -136,18 +136,19 @@ _parse_llm_wiki_config_list() {
 # -----------------------------------------------------------------------------
 parse_configured_workspace_sources() {
     _ws_root="$1"
-    _found_sources="$(_parse_llm_wiki_config_list "$_ws_root" "sources" || true)"
-
-    # Fall back to default candidate sources defined in plugin.yaml config_defaults
-    if [ -z "$_found_sources" ]; then
-        _repos_dir="${RNEX_CFG_REPOS_DIR:-repos}"
-        _repos_dir="${_repos_dir%/}"
-        _found_sources="README.md
-docs
-${_repos_dir}/**/README.md"
+    if _found_sources="$(_parse_llm_wiki_config_list "$_ws_root" "sources")"; then
+        if [ -n "$_found_sources" ]; then
+            printf '%s\n' "$_found_sources"
+        fi
+        return 0
     fi
 
-    printf '%s\n' "$_found_sources"
+    # Fall back to default candidate sources defined in plugin.yaml config_defaults
+    _repos_dir="${RNEX_CFG_REPOS_DIR:-repos}"
+    _repos_dir="${_repos_dir%/}"
+    printf '%s\n' "README.md
+docs
+${_repos_dir}/**/README.md"
     return 0
 }
 
@@ -317,9 +318,9 @@ derive_shard_id_for_workspace_path() {
             _member_name="$(printf '%s' "$_after_repos" | LC_ALL=C cut -d'/' -f1)"
             _second_seg="$(printf '%s' "$_after_repos" | LC_ALL=C cut -d'/' -f2)"
             _third_seg="$(printf '%s' "$_after_repos" | LC_ALL=C cut -d'/' -f3)"
-            _member_slug="$(normalize_slug_id "$_member_name")"
+            _member_slug="$(normalize_slug_id "$_member_name" 2>/dev/null)" || _member_slug="unknown"
             if [ -n "$_third_seg" ]; then
-                _scope_slug="$(normalize_slug_id "$_second_seg")"
+                _scope_slug="$(normalize_slug_id "$_second_seg" 2>/dev/null)" || _scope_slug="unknown"
                 printf 'repos-%s-%s\n' "$_member_slug" "$_scope_slug"
             else
                 printf 'repos-%s\n' "$_member_slug"
@@ -327,7 +328,7 @@ derive_shard_id_for_workspace_path() {
             ;;
         */*)
             _top_dir="$(printf '%s' "$_rel" | LC_ALL=C cut -d'/' -f1)"
-            _top_slug="$(normalize_slug_id "$_top_dir")"
+            _top_slug="$(normalize_slug_id "$_top_dir" 2>/dev/null)" || _top_slug="unknown"
             printf 'repo-nexus-%s\n' "$_top_slug"
             ;;
         *)

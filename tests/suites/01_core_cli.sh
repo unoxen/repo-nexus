@@ -260,7 +260,7 @@ printf "\n# modified config\n" >> "$TEST_CFG_EXT_WS/rnex.yaml"
 
 cd "$TEST_OUTSIDE"
 _outside_out="$("$TEST_CFG_EXT_WS/rnex" -c "$TEST_CFG_EXT_WS/rnex.yaml" list 2>&1)"
-cd "$DIR"
+cd "$TEST_WORKSPACE"
 
 _new_sum="$(cd "$TEST_CFG_EXT_WS" && cksum rnex.yaml .local.rnex.yaml 2>/dev/null | cksum | awk '{print $1, $2}')"
 _stamp_val="$(cat "$TEST_CFG_EXT_WS/.rnex/sync_stamp" 2>/dev/null)"

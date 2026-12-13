@@ -626,7 +626,7 @@ cp -R "$DIR/templates" "$TEST_SDK_WS/templates"
 
 _raw_cmd='echo "hello\world" && rnex sync --quiet "arg with quotes"'
 _esc_cmd="$(rnex_sdk_escape_json_string "$_raw_cmd")"
-python3 -c "import sys, json; assert json.loads('\"' + sys.argv[1] + '\"') == sys.argv[2]" "$_esc_cmd" "$_raw_cmd" || {
+assert_json_escaped_roundtrip "$_esc_cmd" "$_raw_cmd" || {
   fail "rnex_sdk_escape_json_string failed to escape string safely for JSON"; exit 1;
 }
 
@@ -640,7 +640,7 @@ for _edge_json in \
   printf '%s\n' "$_edge_json" > "$_edge_f"
   _sdk_clean_json_hooks "$_edge_f"
   [ -f "$_edge_f" ] || { fail "_sdk_clean_json_hooks deleted file for $_edge_json"; exit 1; }
-  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d == {"theme": "dark"}, d' "$_edge_f" || {
+  assert_json_eq "$_edge_f" '{"theme":"dark"}' || {
     fail "_sdk_clean_json_hooks corrupted sibling settings for $_edge_json: $(cat "$_edge_f")"; exit 1;
   }
   rm -f "$_edge_f"
@@ -698,91 +698,56 @@ for _p in copilot cursor windsurf codex claude gemini; do
 done
 
 # Copilot assertion (.github/hooks/rnex.json)
-[ -f "$TEST_SDK_WS/.github/hooks/rnex.json" ] || { fail ".github/hooks/rnex.json missing"; exit 1; }
-python3 -c "
-import json
-d = json.load(open('$TEST_SDK_WS/.github/hooks/rnex.json'))
-assert d['version'] == 1
-assert len(d['hooks']['sessionStart']) == 1
-entry = d['hooks']['sessionStart'][0]
-assert entry['type'] == 'command'
-assert entry['bash'] == 'rnex sync --quiet'
-assert entry['command'] == 'rnex sync --quiet'
-" || { fail "copilot hook JSON invalid schema"; exit 1; }
+_cop_f="$TEST_SDK_WS/.github/hooks/rnex.json"
+[ -f "$_cop_f" ] || { fail ".github/hooks/rnex.json missing"; exit 1; }
+[ "$(json_query "$_cop_f" version)" = "1" ] && \
+[ "$(json_len "$_cop_f" hooks sessionStart)" = "1" ] && \
+[ "$(json_query "$_cop_f" hooks sessionStart 0 type)" = "command" ] && \
+[ "$(json_query "$_cop_f" hooks sessionStart 0 bash)" = "rnex sync --quiet" ] && \
+[ "$(json_query "$_cop_f" hooks sessionStart 0 command)" = "rnex sync --quiet" ] || { fail "copilot hook JSON invalid schema"; exit 1; }
 
 # Cursor assertion (.cursor/hooks.json)
-[ -f "$TEST_SDK_WS/.cursor/hooks.json" ] || { fail ".cursor/hooks.json missing"; exit 1; }
-python3 -c "
-import json
-d = json.load(open('$TEST_SDK_WS/.cursor/hooks.json'))
-assert d['version'] == 1
-assert len(d['hooks']['sessionStart']) == 1
-entry = d['hooks']['sessionStart'][0]
-assert entry['command'] == 'rnex sync --quiet'
-" || { fail "cursor hook JSON invalid schema"; exit 1; }
+_cur_f="$TEST_SDK_WS/.cursor/hooks.json"
+[ -f "$_cur_f" ] || { fail ".cursor/hooks.json missing"; exit 1; }
+[ "$(json_query "$_cur_f" version)" = "1" ] && \
+[ "$(json_len "$_cur_f" hooks sessionStart)" = "1" ] && \
+[ "$(json_query "$_cur_f" hooks sessionStart 0 command)" = "rnex sync --quiet" ] || { fail "cursor hook JSON invalid schema"; exit 1; }
 
 # Windsurf assertion (.windsurf/hooks.json)
-[ -f "$TEST_SDK_WS/.windsurf/hooks.json" ] || { fail ".windsurf/hooks.json missing"; exit 1; }
-python3 -c "
-import json
-d = json.load(open('$TEST_SDK_WS/.windsurf/hooks.json'))
-assert len(d['hooks']['pre_user_prompt']) == 1
-entry = d['hooks']['pre_user_prompt'][0]
-assert entry['command'] == 'rnex sync --quiet'
-" || { fail "windsurf hook JSON invalid schema"; exit 1; }
+_ws_f="$TEST_SDK_WS/.windsurf/hooks.json"
+[ -f "$_ws_f" ] || { fail ".windsurf/hooks.json missing"; exit 1; }
+[ "$(json_len "$_ws_f" hooks pre_user_prompt)" = "1" ] && \
+[ "$(json_query "$_ws_f" hooks pre_user_prompt 0 command)" = "rnex sync --quiet" ] || { fail "windsurf hook JSON invalid schema"; exit 1; }
 
 # Codex assertion (.codex/hooks.json)
-[ -f "$TEST_SDK_WS/.codex/hooks.json" ] || { fail ".codex/hooks.json missing"; exit 1; }
-python3 -c "
-import json
-d = json.load(open('$TEST_SDK_WS/.codex/hooks.json'))
-assert len(d['hooks']['SessionStart']) == 1
-envelope = d['hooks']['SessionStart'][0]
-assert len(envelope['hooks']) == 1
-inner = envelope['hooks'][0]
-assert inner['type'] == 'command'
-assert inner['command'] == 'rnex sync --quiet'
-" || { fail "codex hook JSON invalid schema"; exit 1; }
+_cdx_f="$TEST_SDK_WS/.codex/hooks.json"
+[ -f "$_cdx_f" ] || { fail ".codex/hooks.json missing"; exit 1; }
+[ "$(json_len "$_cdx_f" hooks SessionStart)" = "1" ] && \
+[ "$(json_len "$_cdx_f" hooks SessionStart 0 hooks)" = "1" ] && \
+[ "$(json_query "$_cdx_f" hooks SessionStart 0 hooks 0 type)" = "command" ] && \
+[ "$(json_query "$_cdx_f" hooks SessionStart 0 hooks 0 command)" = "rnex sync --quiet" ] || { fail "codex hook JSON invalid schema"; exit 1; }
 
 # Claude assertion (.claude/settings.json)
-[ -f "$TEST_SDK_WS/.claude/settings.json" ] || { fail ".claude/settings.json missing"; exit 1; }
-python3 -c "
-import json
-d = json.load(open('$TEST_SDK_WS/.claude/settings.json'))
-assert len(d['hooks']['SessionStart']) == 1
-inner = d['hooks']['SessionStart'][0]['hooks'][0]
-assert inner['type'] == 'command'
-assert inner['command'] == 'rnex sync --quiet'
-" || { fail "claude hook JSON invalid schema"; exit 1; }
+_cla_f="$TEST_SDK_WS/.claude/settings.json"
+[ -f "$_cla_f" ] || { fail ".claude/settings.json missing"; exit 1; }
+[ "$(json_len "$_cla_f" hooks SessionStart)" = "1" ] && \
+[ "$(json_query "$_cla_f" hooks SessionStart 0 hooks 0 type)" = "command" ] && \
+[ "$(json_query "$_cla_f" hooks SessionStart 0 hooks 0 command)" = "rnex sync --quiet" ] || { fail "claude hook JSON invalid schema"; exit 1; }
 
 # Gemini assertion (.gemini/settings.json)
-[ -f "$TEST_SDK_WS/.gemini/settings.json" ] || { fail ".gemini/settings.json missing"; exit 1; }
-python3 -c "
-import json
-d = json.load(open('$TEST_SDK_WS/.gemini/settings.json'))
-assert len(d['hooks']['SessionStart']) == 1
-inner = d['hooks']['SessionStart'][0]['hooks'][0]
-assert inner['type'] == 'command'
-assert inner['command'] == 'rnex sync --quiet'
-" || { fail "gemini hook JSON invalid schema"; exit 1; }
+_gem_f="$TEST_SDK_WS/.gemini/settings.json"
+[ -f "$_gem_f" ] || { fail ".gemini/settings.json missing"; exit 1; }
+[ "$(json_len "$_gem_f" hooks SessionStart)" = "1" ] && \
+[ "$(json_query "$_gem_f" hooks SessionStart 0 hooks 0 type)" = "command" ] && \
+[ "$(json_query "$_gem_f" hooks SessionStart 0 hooks 0 command)" = "rnex sync --quiet" ] || { fail "gemini hook JSON invalid schema"; exit 1; }
 
 # 4. Settings merge test: Preserve existing user settings in .claude/settings.json
-python3 -c "
-import json
-p = '$TEST_SDK_WS/.claude/settings.json'
-d = json.load(open(p))
-d['theme'] = 'dark'
-d['editor.fontSize'] = 14
-json.dump(d, open(p, 'w'))
-"
+json_set_kv "$_cla_f" "theme" '"dark"'
+json_set_kv "$_cla_f" "editor.fontSize" '14'
 rnex_sdk_sync_provider_hooks "$TEST_SDK_WS" "claude"
-python3 -c "
-import json
-d = json.load(open('$TEST_SDK_WS/.claude/settings.json'))
-assert d['theme'] == 'dark'
-assert d['editor.fontSize'] == 14
-assert 'SessionStart' in d['hooks']
-" || { fail "claude settings merge did not preserve user settings"; exit 1; }
+[ "$(json_query "$_cla_f" theme)" = "dark" ] && \
+[ "$(json_query "$_cla_f" editor.fontSize)" = "14" ] && \
+json_query "$_cla_f" hooks SessionStart >/dev/null || { fail "claude settings merge did not preserve user settings"; exit 1; }
 
 # 4b. Concurrent settings merge safety: 4 overlapping workers preserve valid JSON and user settings
 _sdk_conc_pids=""
@@ -795,33 +760,24 @@ for _cp in $_sdk_conc_pids; do
   wait "$_cp" || _sdk_conc_fails=$((_sdk_conc_fails + 1))
 done
 [ "$_sdk_conc_fails" -eq 0 ] || { fail "Concurrent rnex_sdk_sync_provider_hooks had $_sdk_conc_fails worker failures"; exit 1; }
-python3 -c "
-import json, sys
-d = json.load(open(sys.argv[1]))
-assert d['theme'] == 'dark'
-assert d['editor.fontSize'] == 14
-assert 'SessionStart' in d['hooks']
-" "$TEST_SDK_WS/.claude/settings.json" || { fail "Concurrent claude settings merge corrupted settings.json"; exit 1; }
+[ "$(json_query "$_cla_f" theme)" = "dark" ] && \
+[ "$(json_query "$_cla_f" editor.fontSize)" = "14" ] && \
+json_query "$_cla_f" hooks SessionStart >/dev/null || { fail "Concurrent claude settings merge corrupted settings.json"; exit 1; }
 [ ! -d "$TEST_SDK_WS/.rnex/tmp/sdk-settings.lock" ] || { fail "Leftover sdk-settings.lock directory after concurrent sync"; exit 1; }
 
-# 4c. Failure cleanup under set -e: read-only target dir must release lock and delete temp files
-if [ "$(id -u)" -ne 0 ]; then
-  _ro_err_dir="$TEST_SDK_WS/.ro-err-test"
-  mkdir -p "$_ro_err_dir"
-  printf '{"theme": "dark"}\n' > "$_ro_err_dir/settings.json"
-  printf '  "hooks": {}\n' > "$TEST_SDK_WS/err-block.txt"
-  chmod 500 "$_ro_err_dir"
-  set +e
-  sh -e -c '. "$1"; _sdk_merge_settings_json "$2" "$3" "$4"' _ "$TEST_SDK_WS/lib/sdk.sh" "$_ro_err_dir/settings.json" "$TEST_SDK_WS/err-block.txt" "$TEST_SDK_WS" >/dev/null 2>&1
-  _ro_err_rc=$?
-  set -e
-  chmod 700 "$_ro_err_dir"
-  rm -rf "$_ro_err_dir" "$TEST_SDK_WS/err-block.txt"
-  [ "$_ro_err_rc" -ne 0 ] || { fail "_sdk_merge_settings_json unexpectedly succeeded on read-only target dir"; exit 1; }
-  [ ! -d "$TEST_SDK_WS/.rnex/tmp/sdk-settings.lock" ] || { fail "sdk-settings.lock leaked after set -e failure"; exit 1; }
-  _leaked_tmps="$(find "$TEST_SDK_WS/.rnex/tmp" -name 'settings_*' -o -name 'hooks_clean.*' 2>/dev/null || true)"
-  [ -z "$_leaked_tmps" ] || { fail "Temp files leaked after set -e failure: $_leaked_tmps"; exit 1; }
-fi
+# 4c. Failure cleanup under set -e: ENOTDIR target path must release lock and delete temp files (works even as uid=0)
+_not_a_dir="$TEST_SDK_WS/.not-a-dir"
+touch "$_not_a_dir"
+printf '  "hooks": {}\n' > "$TEST_SDK_WS/err-block.txt"
+set +e
+sh -e -c '. "$1"; _sdk_merge_settings_json "$2" "$3" "$4"' _ "$TEST_SDK_WS/lib/sdk.sh" "$_not_a_dir/settings.json" "$TEST_SDK_WS/err-block.txt" "$TEST_SDK_WS" >/dev/null 2>&1
+_ro_err_rc=$?
+set -e
+rm -f "$_not_a_dir" "$TEST_SDK_WS/err-block.txt"
+[ "$_ro_err_rc" -ne 0 ] || { fail "_sdk_merge_settings_json unexpectedly succeeded on ENOTDIR target path"; exit 1; }
+[ ! -d "$TEST_SDK_WS/.rnex/tmp/sdk-settings.lock" ] || { fail "sdk-settings.lock leaked after set -e failure"; exit 1; }
+_leaked_tmps="$(find "$TEST_SDK_WS/.rnex/tmp" -name 'settings_*' -o -name 'hooks_clean.*' 2>/dev/null || true)"
+[ -z "$_leaked_tmps" ] || { fail "Temp files leaked after set -e failure: $_leaked_tmps"; exit 1; }
 
 # 5. Zero-Hook Invariant: Remove hooks and verify clean removal
 cat <<'EOF_ZERO_HOOKS_YAML' > "$TEST_SDK_WS/rnex.yaml"
@@ -851,14 +807,10 @@ done
 [ ! -f "$TEST_SDK_WS/.gemini/settings.json" ] || { fail ".gemini/settings.json not cleaned up"; exit 1; }
 
 # Claude still has custom settings (theme, fontSize) so file remains, but hooks block is gone
-[ -f "$TEST_SDK_WS/.claude/settings.json" ] || { fail ".claude/settings.json unexpectedly deleted while containing custom settings"; exit 1; }
-python3 -c "
-import json
-d = json.load(open('$TEST_SDK_WS/.claude/settings.json'))
-assert 'hooks' not in d
-assert d.get('theme') == 'dark'
-assert d.get('editor.fontSize') == 14
-" || { fail "claude settings did not cleanly remove hooks block"; exit 1; }
+[ -f "$_cla_f" ] || { fail ".claude/settings.json unexpectedly deleted while containing custom settings"; exit 1; }
+! json_query "$_cla_f" hooks >/dev/null && \
+[ "$(json_query "$_cla_f" theme)" = "dark" ] && \
+[ "$(json_query "$_cla_f" editor.fontSize)" = "14" ] || { fail "claude settings did not cleanly remove hooks block"; exit 1; }
 
 # Remove custom settings from Claude settings.json and verify entire file is deleted on zero hooks
 echo "{}" > "$TEST_SDK_WS/.claude/settings.json"
@@ -968,6 +920,117 @@ set +e
 _trav_cmd_rc=$?
 set -e
 [ "$_trav_cmd_rc" -ne 0 ] || { fail "Plugin command traversal unexpectedly succeeded"; exit 1; }
+pass
+
+# --------------------------------------------------------------------------
+run_test "Regression suite: repo exec after_exec on failure, before_plugin_disable exact-once isolation, stale-lock recovery, and dotted identifier non-collision"
+TEST_REG_WS="$TEST_TMP/p4-regression-ws"
+mkdir -p "$TEST_REG_WS/repos/app" "$TEST_REG_WS/plugins/plug-a/hooks" "$TEST_REG_WS/plugins/plug-b/hooks"
+cp "$CLI" "$TEST_REG_WS/rnex"
+chmod +x "$TEST_REG_WS/rnex"
+cp "$DIR/package.json" "$TEST_REG_WS/package.json"
+cp -R "$DIR/lib" "$TEST_REG_WS/lib"
+cp -R "$DIR/templates" "$TEST_REG_WS/templates"
+cp -R "$DIR/skills" "$TEST_REG_WS/skills"
+
+cat <<'EOF_PA_MAN' > "$TEST_REG_WS/plugins/plug-a/plugin.yaml"
+name: plug-a
+version: 1.0.0
+description: Synthetic plugin A
+EOF_PA_MAN
+cat <<'EOF_PA_DIS' > "$TEST_REG_WS/plugins/plug-a/hooks/before_plugin_disable.sh"
+#!/bin/sh
+printf 'A\n' >> "$RNEX_ROOT/disable_counter_a"
+EOF_PA_DIS
+chmod +x "$TEST_REG_WS/plugins/plug-a/hooks/before_plugin_disable.sh"
+
+cat <<'EOF_PB_MAN' > "$TEST_REG_WS/plugins/plug-b/plugin.yaml"
+name: plug-b
+version: 1.0.0
+description: Synthetic plugin B
+EOF_PB_MAN
+cat <<'EOF_PB_DIS' > "$TEST_REG_WS/plugins/plug-b/hooks/before_plugin_disable.sh"
+#!/bin/sh
+printf 'B\n' >> "$RNEX_ROOT/disable_counter_b"
+EOF_PB_DIS
+chmod +x "$TEST_REG_WS/plugins/plug-b/hooks/before_plugin_disable.sh"
+
+(cd "$TEST_REG_WS" && ./rnex init -y >/dev/null)
+cat <<'EOF_REG_CFG' > "$TEST_REG_WS/rnex.yaml"
+rnexHooks:
+  afterExec:
+    - "printf 'AFTER_EXEC\n' >> after_exec_log"
+repos:
+  app:
+    path: repos/app
+  apiXv1:
+    path: repos/apiXv1
+plugins:
+  plug-a:
+    enabled: true
+  plug-b:
+    enabled: true
+EOF_REG_CFG
+(cd "$TEST_REG_WS" && ./rnex sync -y --quiet)
+
+# 1. repo exec runs after_exec on non-zero failure and preserves exit code
+set +e
+(cd "$TEST_REG_WS" && ./rnex repo exec app sh -c "exit 17" >/dev/null 2>&1)
+_re_fail_rc=$?
+set -e
+[ "$_re_fail_rc" -eq 17 ] || { fail "rnex repo exec did not preserve exit code 17 (got $_re_fail_rc)"; exit 1; }
+[ -f "$TEST_REG_WS/after_exec_log" ] || { fail "after_exec hook did not run after failing repo exec"; exit 1; }
+
+# 2. before_plugin_disable runs strictly once for plug-a and 0 times for plug-b
+(cd "$TEST_REG_WS" && ./rnex plugin disable plug-a >/dev/null)
+_cnt_a="$(wc -l < "$TEST_REG_WS/disable_counter_a" 2>/dev/null | tr -d ' ')"
+[ "$_cnt_a" = "1" ] || { fail "before_plugin_disable for plug-a ran '$_cnt_a' times (expected 1)"; exit 1; }
+[ ! -f "$TEST_REG_WS/disable_counter_b" ] || { fail "before_plugin_disable unexpectedly ran for plug-b"; exit 1; }
+
+# 3. Stale-lock recovery (dead PID reclaimed; live PID preserved)
+_reg_lock="$TEST_REG_WS/.rnex/tmp/stale-test.lock"
+(
+  . "$TEST_REG_WS/lib/core.sh"
+  sh -c 'exit 0' &
+  _dead_pid=$!
+  wait "$_dead_pid" || true
+  mkdir -p "$_reg_lock"
+  printf '%s\n' "$_dead_pid" > "$_reg_lock/pid"
+  rnex_lock_acquire "$_reg_lock" 5 || exit 1
+  rnex_lock_release "$_reg_lock"
+  [ ! -d "$_reg_lock" ] || exit 1
+) || { fail "Stale-lock recovery failed to reclaim dead-PID lock"; exit 1; }
+
+# Live-PID lock must NOT be stolen within short timeout
+(
+  . "$TEST_REG_WS/lib/core.sh"
+  sleep 10 &
+  _live_pid=$!
+  trap 'kill "$_live_pid" 2>/dev/null || true; rm -rf "${_reg_lock:?}"' EXIT
+  mkdir -p "$_reg_lock"
+  printf '%s\n' "$_live_pid" > "$_reg_lock/pid"
+  if rnex_lock_acquire "$_reg_lock" 1; then
+    exit 1
+  fi
+  [ -d "$_reg_lock" ] && [ "$(cat "$_reg_lock/pid")" = "$_live_pid" ] || exit 1
+) || { fail "Live-PID lock was unexpectedly stolen or corrupted"; exit 1; }
+
+# 4. Dotted identifier non-collision (api.v1 must NOT match apiXv1)
+(
+  NEXUS_DIR="$TEST_REG_WS"
+  WORKSPACE_YAML="$TEST_REG_WS/rnex.yaml"
+  WORKSPACE_LOCAL_YAML="$TEST_REG_WS/.local.rnex.yaml"
+  . "$TEST_REG_WS/lib/core.sh"
+  . "$TEST_REG_WS/lib/yaml.sh"
+  yaml_has_repo "apiXv1" || exit 1
+  if yaml_has_repo "api.v1"; then
+    exit 1
+  fi
+  yaml_has_plugin "plug-b" || exit 1
+  if yaml_has_plugin "plug.b"; then
+    exit 1
+  fi
+) || { fail "Dotted identifier collision detected in yaml_has_repo/yaml_has_plugin"; exit 1; }
 pass
 
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then

@@ -126,6 +126,7 @@ jobs:
       - name: Run ShellCheck
         run: |
           set -eu
+          shopt -s nullglob
           shellcheck -s sh \
             rnex \
             lib/*.sh \

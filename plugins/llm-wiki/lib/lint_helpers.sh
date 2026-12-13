@@ -472,12 +472,29 @@ lint_existing_wiki_directory() {
                 ''|http://*|https://*|mailto:*|ftp://*|//*|\#*) continue ;;
             esac
             _link_ok=0
-            if [ -e "${RNEX_WIKI_ROOT}/${_link_target}" ]; then
-                _lt_dir="$(cd -P -- "$(dirname -- "${RNEX_WIKI_ROOT}/${_link_target}")" 2>/dev/null && pwd -P || true)"
-                case "${_lt_dir}/$(basename -- "$_link_target")" in
-                    "${_ws_canon_6c}"/?*) _link_ok=1 ;;
-                esac
-            fi
+            _lt_clean="${_link_target%/}"
+            _lt_base="$(basename -- "$_lt_clean")"
+            case "$_link_target" in
+                /*) _link_ok=0 ;;
+                *)
+                    case "$_lt_base" in
+                        ''|.|..) _link_ok=0 ;;
+                        *)
+                            if _lt_norm="$(normalize_relative_path "${RNEX_WIKI_REL_DIR:-.rnex/wiki}" "$_lt_clean" 2>/dev/null)"; then
+                                _lt_abs="${RNEX_WORKSPACE_ROOT}/${_lt_norm}"
+                                if [ -f "$_lt_abs" ] && [ ! -L "$_lt_abs" ]; then
+                                    _wiki_assert_contained_file "$RNEX_WORKSPACE_ROOT" "$_lt_abs" && _link_ok=1
+                                elif [ -d "$_lt_abs" ] && [ ! -L "$_lt_abs" ]; then
+                                    _lt_d_canon="$(cd -P -- "$_lt_abs" 2>/dev/null && pwd -P || true)"
+                                    case "$_lt_d_canon" in
+                                        "${_ws_canon_6c}"/?*) _link_ok=1 ;;
+                                    esac
+                                fi
+                            fi
+                            ;;
+                    esac
+                    ;;
+            esac
             if [ "$_link_ok" -eq 0 ]; then
                 printf 'Lint Error [%s]: Broken or out-of-workspace Markdown link target "%s".\n' \
                     "$_base_md" "$_link_target" >&2

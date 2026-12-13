@@ -129,7 +129,11 @@ jobs:
 
           # Verify tag version matches package.json at target commit
           MANIFEST_VER="$(awk '/^[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]/ { sub(/.*"version"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }' package.json)"
-          if [ -n "$MANIFEST_VER" ] && [ "${RESOLVED_TAG#v}" != "$MANIFEST_VER" ]; then
+          if [ -z "$MANIFEST_VER" ]; then
+            printf '::error::Could not extract version from package.json at %s.\n' "$RESOLVED_SHA"
+            exit 1
+          fi
+          if [ "${RESOLVED_TAG#v}" != "$MANIFEST_VER" ]; then
             printf '::error::Release tag "%s" does not match package.json version "%s" at %s.\n' "$RESOLVED_TAG" "$MANIFEST_VER" "$RESOLVED_SHA"
             exit 1
           fi
@@ -149,6 +153,7 @@ jobs:
       - name: Run ShellCheck & POSIX CLI test suite at target commit
         run: |
           set -eu
+          shopt -s nullglob
           chmod +x rnex tests/test_cli.sh
           shellcheck -s sh \
             rnex \

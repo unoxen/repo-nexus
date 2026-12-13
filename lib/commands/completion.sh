@@ -50,7 +50,7 @@ _rnex_completions() {
       ;;
     remove|clone|status|exec|set)
       local repos
-      repos=$(rnex list 2>/dev/null | awk '/^  [a-zA-Z0-9._-]/ && $1 != "NAME" && $1 !~ /^-+$/ {print $1}')
+      repos=$(rnex list 2>/dev/null | awk '/^[a-zA-Z0-9._-]/ && $1 != "NAME" && $1 !~ /^-+$/ {print $1}')
       COMPREPLY=( $(compgen -W "$repos" -- "$cur") )
       return 0
       ;;
@@ -132,7 +132,7 @@ _rnex() {
             _describe -t set_opts 'repo set option' set_opts
           else
             local -a repos
-            repos=($(rnex list 2>/dev/null | awk '/^  [a-zA-Z0-9._-]/ && $1 != "NAME" && $1 !~ /^-+$/ {print $1}'))
+            repos=($(rnex list 2>/dev/null | awk '/^[a-zA-Z0-9._-]/ && $1 != "NAME" && $1 !~ /^-+$/ {print $1}'))
             _describe -t repos 'repository' repos
           fi
           ;;

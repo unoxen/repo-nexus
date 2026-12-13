@@ -1141,6 +1141,130 @@ EOF_GOOD_HOOKS
 [ -f "$TEST_HOOK_AUDIT_WS/hook_executed_ok" ] || { fail "Valid rnexHooks.afterSync did not execute"; exit 1; }
 pass
 
+# --------------------------------------------------------------------------
+run_test "Git hook wrappers: direct invocation exit propagation, blocking plugin hooks, .user chaining, stdin replay, and non-blocking post-merge"
+TEST_GH_WRAP_WS="$TEST_TMP/git-hook-wrapper-direct-ws"
+mkdir -p "$TEST_GH_WRAP_WS/plugins/gh-blocker/hooks"
+cp "$CLI" "$TEST_GH_WRAP_WS/rnex"
+chmod +x "$TEST_GH_WRAP_WS/rnex"
+cp "$DIR/package.json" "$TEST_GH_WRAP_WS/package.json"
+cp -R "$DIR/lib" "$TEST_GH_WRAP_WS/lib"
+cp -R "$DIR/templates" "$TEST_GH_WRAP_WS/templates"
+cp -R "$DIR/skills" "$TEST_GH_WRAP_WS/skills"
+git -C "$TEST_GH_WRAP_WS" init -q
+
+cat <<'EOF_GHB_MAN' > "$TEST_GH_WRAP_WS/plugins/gh-blocker/plugin.yaml"
+name: gh-blocker
+version: 1.0.0
+description: Synthetic plugin with blocking pre-commit git hook
+EOF_GHB_MAN
+cat <<'EOF_GHB_HOOK' > "$TEST_GH_WRAP_WS/plugins/gh-blocker/hooks/git_pre-commit.sh"
+#!/bin/sh
+exit 23
+EOF_GHB_HOOK
+chmod +x "$TEST_GH_WRAP_WS/plugins/gh-blocker/hooks/git_pre-commit.sh"
+
+(cd "$TEST_GH_WRAP_WS" && ./rnex init -y >/dev/null)
+
+# 1. Failing git.hooks.pre-commit + succeeding .user -> wrapper exits non-zero
+cat <<'EOF_GH_FAIL_BASE' > "$TEST_GH_WRAP_WS/rnex.yaml"
+git:
+  hooks:
+    pre-commit:
+      - "exit 11"
+    pre-push:
+      - "cat > rnex_pre_push_stdin"
+    post-merge:
+      - "exit 9"
+plugins:
+repos:
+EOF_GH_FAIL_BASE
+(cd "$TEST_GH_WRAP_WS" && ./rnex sync -y --quiet)
+cat <<'EOF_USER_OK' > "$TEST_GH_WRAP_WS/.git/hooks/pre-commit.user"
+#!/bin/sh
+exit 0
+EOF_USER_OK
+chmod +x "$TEST_GH_WRAP_WS/.git/hooks/pre-commit.user"
+set +e
+(cd "$TEST_GH_WRAP_WS" && ./.git/hooks/pre-commit >/dev/null 2>&1)
+_gh_rc1=$?
+set -e
+[ "$_gh_rc1" -eq 11 ] || { fail "Failing git.hooks.pre-commit + ok .user should exit 11 (got $_gh_rc1)"; exit 1; }
+
+# 2. Failing blocking plugin Git hook (exit 23) -> .git/hooks/pre-commit exits 23
+cat <<'EOF_GH_PLUGIN_BLOCK' > "$TEST_GH_WRAP_WS/rnex.yaml"
+git:
+  hooks:
+    pre-commit:
+      - "true"
+    pre-push:
+      - "cat > rnex_pre_push_stdin"
+    post-merge:
+      - "exit 9"
+plugins:
+  gh-blocker:
+    enabled: true
+repos:
+EOF_GH_PLUGIN_BLOCK
+(cd "$TEST_GH_WRAP_WS" && ./rnex sync -y --quiet)
+set +e
+(cd "$TEST_GH_WRAP_WS" && ./.git/hooks/pre-commit >/dev/null 2>&1)
+_gh_rc2=$?
+set -e
+[ "$_gh_rc2" -eq 23 ] || { fail "Blocking plugin git pre-commit hook should exit 23 (got $_gh_rc2)"; exit 1; }
+
+# 3. Succeeding rnex hook + failing .user (exit 19) -> wrapper exits 19
+cat <<'EOF_GH_OK_BASE' > "$TEST_GH_WRAP_WS/rnex.yaml"
+git:
+  hooks:
+    pre-commit:
+      - "true"
+    pre-push:
+      - "true"
+    post-merge:
+      - "exit 9"
+plugins:
+repos:
+EOF_GH_OK_BASE
+(cd "$TEST_GH_WRAP_WS" && ./rnex sync -y --quiet)
+cat <<'EOF_USER_FAIL' > "$TEST_GH_WRAP_WS/.git/hooks/pre-commit.user"
+#!/bin/sh
+exit 19
+EOF_USER_FAIL
+chmod +x "$TEST_GH_WRAP_WS/.git/hooks/pre-commit.user"
+set +e
+(cd "$TEST_GH_WRAP_WS" && ./.git/hooks/pre-commit >/dev/null 2>&1)
+_gh_rc3=$?
+set -e
+[ "$_gh_rc3" -eq 19 ] || { fail "Succeeding rnex hook + failing .user should exit 19 (got $_gh_rc3)"; exit 1; }
+
+# 4. pre-push stdin replay to BOTH rnex _hook pre-push (scripts/githooks/pre-push) and .git/hooks/pre-push.user
+mkdir -p "$TEST_GH_WRAP_WS/scripts/githooks"
+cat <<'EOF_PUSH_REPO' > "$TEST_GH_WRAP_WS/scripts/githooks/pre-push"
+#!/bin/sh
+cat > rnex_pre_push_stdin
+EOF_PUSH_REPO
+chmod +x "$TEST_GH_WRAP_WS/scripts/githooks/pre-push"
+cat <<'EOF_PUSH_USER' > "$TEST_GH_WRAP_WS/.git/hooks/pre-push.user"
+#!/bin/sh
+cat > user_pre_push_stdin
+EOF_PUSH_USER
+chmod +x "$TEST_GH_WRAP_WS/.git/hooks/pre-push.user"
+_push_payload="refs/heads/main 1111111 refs/heads/main 2222222"
+printf '%s\n' "$_push_payload" | (cd "$TEST_GH_WRAP_WS" && ./.git/hooks/pre-push origin https://example.com/repo.git)
+[ "$(cat "$TEST_GH_WRAP_WS/rnex_pre_push_stdin")" = "$_push_payload" ] || {
+  fail "rnex _hook pre-push (scripts/githooks/pre-push) did not receive exact piped stdin"; exit 1;
+}
+[ "$(cat "$TEST_GH_WRAP_WS/user_pre_push_stdin")" = "$_push_payload" ] || {
+  fail ".git/hooks/pre-push.user did not receive exact replayed stdin"; exit 1;
+}
+
+# 5. Non-blocking post-merge returns 0 even when command exits non-zero
+(cd "$TEST_GH_WRAP_WS" && ./.git/hooks/post-merge >/dev/null 2>&1) || {
+  fail "Non-blocking post-merge hook should return 0 on command failure"; exit 1;
+}
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

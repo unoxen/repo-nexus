@@ -573,13 +573,23 @@ EOF
 _resolve_existing_doc_target() {
     _red_ws="$1"; _red_base="$2"; _red_cand="$3"
     _red_norm="$(normalize_relative_path "$_red_base" "$_red_cand")" || return 1
-    if [ -e "${_red_ws}/${_red_norm}" ]; then
+    _red_ws_canon="$(cd -P -- "$_red_ws" 2>/dev/null && pwd -P)" || return 1
+    if _wiki_assert_contained_file "$_red_ws" "${_red_ws}/${_red_norm}"; then
         printf '%s\n' "$_red_norm"
         return 0
-    elif [ -e "${_red_ws}/${_red_norm}.md" ]; then
+    elif [ -d "${_red_ws}/${_red_norm}" ] && [ ! -L "${_red_ws}/${_red_norm}" ]; then
+        _red_d_canon="$(cd -P -- "${_red_ws}/${_red_norm}" 2>/dev/null && pwd -P || true)"
+        case "$_red_d_canon" in
+            "${_red_ws_canon}"/?*)
+                printf '%s\n' "$_red_norm"
+                return 0
+                ;;
+        esac
+    fi
+    if _wiki_assert_contained_file "$_red_ws" "${_red_ws}/${_red_norm}.md"; then
         printf '%s.md\n' "$_red_norm"
         return 0
-    elif [ -e "${_red_ws}/${_red_norm}/README.md" ]; then
+    elif _wiki_assert_contained_file "$_red_ws" "${_red_ws}/${_red_norm}/README.md"; then
         printf '%s/README.md\n' "$_red_norm"
         return 0
     fi
@@ -698,7 +708,13 @@ rewrite_markdown_links_in_summary() {
         }
     ')"
 
-    while IFS="$(printf '\t')" read -r _type _a _b; do
+    _tab="$(printf '\t')"
+    while IFS= read -r _tok_line; do
+        [ -n "$_tok_line" ] || continue
+        _type="${_tok_line%%"$_tab"*}"
+        _tok_rest="${_tok_line#*"$_tab"}"
+        _a="${_tok_rest%%"$_tab"*}"
+        _b="${_tok_rest#*"$_tab"}"
         case "$_type" in
             T|I)
                 _out="${_out}${_a}"
@@ -924,7 +940,7 @@ derive_base_id_for_shard() {
                 case "$_top_bname" in
                     .git|.rnex|"${RNEX_CFG_REPOS_DIR:-repos}") continue ;;
                 esac
-                _top_slug="$(normalize_slug_id "$_top_bname")"
+                _top_slug="$(normalize_slug_id "$_top_bname" 2>/dev/null)" || continue
                 case "$_after_rn" in
                     "${_top_slug}"|"${_top_slug}-"*)
                         _cand_base="repo-nexus-${_top_slug}"
@@ -945,7 +961,7 @@ derive_base_id_for_shard() {
             _best_rep_base=""
             for _m_dir in "${RNEX_WORKSPACE_ROOT}/${_rep_dir}"/*; do
                 [ -d "$_m_dir" ] || continue
-                _m_slug="$(normalize_slug_id "$(basename "$_m_dir")")"
+                _m_slug="$(normalize_slug_id "$(basename "$_m_dir")" 2>/dev/null)" || continue
                 case "$_after_rep" in
                     "${_m_slug}"|"${_m_slug}-"*)
                         _cand_base="repos-${_m_slug}"
@@ -958,7 +974,7 @@ derive_base_id_for_shard() {
                             case "$_sub_bname" in
                                 .git|.rnex) continue ;;
                             esac
-                            _sub_slug="$(normalize_slug_id "$_sub_bname")"
+                            _sub_slug="$(normalize_slug_id "$_sub_bname" 2>/dev/null)" || continue
                             case "$_after_rep" in
                                 "${_m_slug}-${_sub_slug}"|"${_m_slug}-${_sub_slug}-"*)
                                     _cand_sub="repos-${_m_slug}-${_sub_slug}"

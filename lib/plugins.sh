@@ -643,15 +643,24 @@ sync_plugins() {
     sync_plugin_bundle "$_pdir" "$NEXUS_DIR/.rnex/plugins/$_pname" "$_pname"
 
     # Provision explicit directory sources declared under plugins.<name>.sources (e.g. ./docs)
-    for _sdir in $(plugin_source_dirs "$_pname" 2>/dev/null); do
-      [ -n "$_sdir" ] || continue
-      _full_sdir="$NEXUS_DIR/$_sdir"
-      if [ ! -d "$_full_sdir" ]; then
-        mkdir -p "$_full_sdir"
-        [ -f "$_full_sdir/.gitkeep" ] || touch "$_full_sdir/.gitkeep"
-        log_ok "Created intake source directory: $_sdir"
-      fi
-    done
+    _plugin_sdirs="$(plugin_source_dirs "$_pname" 2>/dev/null || true)"
+    if [ -n "$_plugin_sdirs" ]; then
+      while IFS= read -r _sdir || [ -n "$_sdir" ]; do
+        [ -n "$_sdir" ] || continue
+        _full_sdir="$NEXUS_DIR/$_sdir"
+        if ! validate_repo_target_path "$_full_sdir" "$NEXUS_DIR" 0; then
+          log_warn "Skipping unsafe plugin source directory outside workspace: $_sdir"
+          continue
+        fi
+        if [ ! -d "$_full_sdir" ]; then
+          mkdir -p "$_full_sdir"
+          [ -f "$_full_sdir/.gitkeep" ] || touch "$_full_sdir/.gitkeep"
+          log_ok "Created intake source directory: $_sdir"
+        fi
+      done <<EOF_PLUGIN_SDIRS
+$_plugin_sdirs
+EOF_PLUGIN_SDIRS
+    fi
 
     # Initialize templates declared in plugin
     plugin_list_templates "$_pdir" | while read -r _item; do

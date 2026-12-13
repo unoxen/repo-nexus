@@ -16,11 +16,20 @@ if ! command -v rnex_sdk_disable_provider >/dev/null 2>&1; then
 fi
 
 _mdc="$_root/.cursor/rules/rnex-context.mdc"
-if [ -f "$_mdc" ] && [ ! -L "$_mdc" ]; then
+_root_canon="$(cd -P -- "$_root" 2>/dev/null && pwd -P || true)"
+_cursor_ok=0
+if [ -n "$_root_canon" ] && [ -d "$_root/.cursor" ] && [ ! -L "$_root/.cursor" ] && \
+   [ -d "$_root/.cursor/rules" ] && [ ! -L "$_root/.cursor/rules" ]; then
+  _rules_canon="$(cd -P -- "$_root/.cursor/rules" 2>/dev/null && pwd -P || true)"
+  if [ "$_rules_canon" = "$_root_canon/.cursor/rules" ]; then
+    _cursor_ok=1
+  fi
+fi
+if [ "$_cursor_ok" -eq 1 ] && [ -f "$_mdc" ] && [ ! -L "$_mdc" ]; then
   clean_rnex_instructions "$_mdc"
   # Remove file if only the generated YAML frontmatter remains
   if [ -f "$_mdc" ]; then
-    _mdc_body="$(awk 'BEGIN{fm=0} NR==1 && /^---$/{fm=1; next} fm && /^---$/{fm=0; next} !fm && /[^[:space:]]/{print}' "$_mdc")"
+    _mdc_body="$(awk 'BEGIN{fm=0} NR==1 && /^---$/{fm=1; next} fm && /^---$/{fm=0; next} !fm && /[^[:space:]]/{print} END{if (fm) print "unclosed"}' "$_mdc")"
     [ -n "$_mdc_body" ] || rm -f "$_mdc"
   fi
 fi

@@ -276,11 +276,7 @@ rnex_hooks_run_stage() {
   _rhrs_skill_dirs="${RNEX_PROVIDER_SKILL_DIRS:-}"
   [ -n "$_rhrs_skill_dirs" ] || _rhrs_skill_dirs="$(get_active_provider_skill_dirs 2>/dev/null || true)"
 
-  _old_ifs="$IFS"
-  IFS='
-'
-  for _rcmd in $_stage_cmds; do
-    IFS="$_old_ifs"
+  while IFS= read -r _rcmd <&3 || [ -n "$_rcmd" ]; do
     [ -n "$_rcmd" ] || continue
     _cmd_rc=0
     (
@@ -299,8 +295,9 @@ rnex_hooks_run_stage() {
       export RNEX_HOOK_ACTIVE="$_prev_active"
       return "$_cmd_rc"
     fi
-  done
-  IFS="$_old_ifs"
+  done 3<<EOF_STAGE_CMDS
+$_stage_cmds
+EOF_STAGE_CMDS
   export RNEX_HOOK_ACTIVE="$_prev_active"
   return 0
 }
@@ -344,6 +341,7 @@ run_plugin_git_hooks() {
     _stdin_data="$(cat)"
   fi
 
+  _rpgh_rc=0
   _plugins="$(yaml_list_plugins 2>/dev/null || true)"
   for _pname in $_plugins; do
     [ -n "$_pname" ] || continue
@@ -354,6 +352,7 @@ run_plugin_git_hooks() {
 
     if [ -n "$_h_cand" ] && [ -f "$_h_cand" ]; then
       chmod +x "$_h_cand" 2>/dev/null || true
+      _rpgh_item_rc=0
       if [ -n "$_stdin_data" ]; then
         printf '%s\n' "$_stdin_data"
       fi | env \
@@ -369,9 +368,13 @@ run_plugin_git_hooks() {
         RNEX_LIB_DIR="${RNEX_LIB_DIR:-}" \
         RNEX_CONFIG_FILE="${RNEX_CONFIG_FILE:-rnex.yaml}" \
         RNEX_LOCAL_CONFIG_FILE="${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}" \
-        "$_h_cand" "$@" || true
+        "$_h_cand" "$@" || _rpgh_item_rc=$?
+      if [ "$_rpgh_item_rc" -ne 0 ] && [ "$_rpgh_rc" -eq 0 ]; then
+        _rpgh_rc="$_rpgh_item_rc"
+      fi
     fi
   done
+  return "$_rpgh_rc"
 }
 
 # ---- Git Hooks Management --------------------------------------------------
@@ -552,7 +555,7 @@ hooks_sync_all() {
       _hsa_base="$(basename "$_hsa_file")"
       if grep -q "REPO-NEXUS-HOOK-WRAPPER" "$_hsa_file" 2>/dev/null || \
          grep -q "Managed automatically by rnex" "$_hsa_file" 2>/dev/null; then
-        if [ -n "$_configured_hooks" ] && printf '%s\n' "$_configured_hooks" | grep -qx "$_hsa_base"; then
+        if [ -n "$_configured_hooks" ] && printf '%s\n' "$_configured_hooks" | grep -Fxq -- "$_hsa_base"; then
           : # Configured hook, keep active
         else
           rm -f "$_hsa_file"
