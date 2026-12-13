@@ -254,11 +254,6 @@ match_globstar_path() {
     _target_pat="$2"
     _ws_prefix="${3:-}"
 
-    case "$_candidate_path" in
-        *[\"\'\	\ ]*)
-            _candidate_path="$(printf '%s' "$_candidate_path" | LC_ALL=C tr -d '"'\''' | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-            ;;
-    esac
     case "$_target_pat" in
         *[\"\'\	\ ]*)
             _target_pat="$(printf '%s' "$_target_pat" | LC_ALL=C tr -d '"'\''' | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
@@ -277,76 +272,51 @@ match_globstar_path() {
         return 0
     fi
 
-    case "$_target_pat" in
-        *\*\**\*\**)
-            # Multi-globstar pattern (e.g., "**/.vitepress/**" or "repos/**/dist/**")
-            _p1="${_target_pat%%\*\**}"
-            _rest="${_target_pat#*\*\*}"
-            _mid="${_rest%%\*\**}"
-            _p2="${_rest##*\*\*}"
-            _p1="${_p1#/}"
-            _p2="${_p2#/}"
-            _Virtual="/${_candidate_path}"
-            # shellcheck disable=SC2254
-            case "$_Virtual" in
-                "/${_p1}"*${_mid}*${_p2})
-                    if [ -n "$_p2" ]; then
-                        _exp_fn="${_p2##*/}"
-                        _act_fn="${_candidate_path##*/}"
-                        if [ -n "$_exp_fn" ] && [ "$_exp_fn" != "*" ]; then
-                            case "$_act_fn" in
-                                $_exp_fn) return 0 ;;
-                                *) return 1 ;;
-                            esac
-                        fi
-                    fi
-                    return 0
-                    ;;
-                *)
-                    return 1
-                    ;;
-            esac
-            ;;
-        *\*\**)
-            _prefix="${_target_pat%%\*\**}"
-            _suffix="${_target_pat##*\*\*}"
-            _suffix="${_suffix#/}"
-
-            if [ -z "$_suffix" ]; then
-                # Trailing globstar (e.g., "docs/**" or "docs/.vitepress/**")
-                # shellcheck disable=SC2254
-                case "$_candidate_path" in
-                    $_prefix*) return 0 ;;
-                    *) return 1 ;;
-                esac
-            fi
-
-            # shellcheck disable=SC2254
-            case "$_candidate_path" in
-                "$_prefix"*$_suffix)
-                    _expected_filename="${_suffix##*/}"
-                    _actual_filename="${_candidate_path##*/}"
-                    if [ -n "$_expected_filename" ] && [ "$_expected_filename" != "*" ]; then
-                        case "$_actual_filename" in
-                            $_expected_filename) return 0 ;;
-                            *) return 1 ;;
-                        esac
-                    fi
-                    return 0
-                    ;;
-                *)
-                    return 1
-                    ;;
-            esac
-            ;;
-        *)
-            # shellcheck disable=SC2254
-            case "$_candidate_path" in
-                $_target_pat) return 0 ;;
-                *) return 1 ;;
-            esac
-            ;;
-    esac
+    LC_ALL=C _MGP_CAND="$_candidate_path" _MGP_PAT="$_target_pat" awk '
+        BEGIN {
+            cand = ENVIRON["_MGP_CAND"]
+            pat = ENVIRON["_MGP_PAT"]
+            n = length(pat)
+            re = "^"
+            i = 1
+            while (i <= n) {
+                c = substr(pat, i, 1)
+                if (c == "*" && substr(pat, i + 1, 1) == "*") {
+                    if (substr(pat, i + 2, 1) == "/") {
+                        re = re "(.*/)?"
+                        i += 3
+                    } else {
+                        re = re ".*"
+                        i += 2
+                    }
+                } else if (c == "*") {
+                    re = re "[^/]*"
+                    i++
+                } else if (c == "?") {
+                    re = re "[^/]"
+                    i++
+                } else if (c == "[") {
+                    j = i + 1
+                    while (j <= n && substr(pat, j, 1) != "]") j++
+                    if (j <= n) {
+                        re = re substr(pat, i, j - i + 1)
+                        i = j + 1
+                    } else {
+                        re = re "\\["
+                        i++
+                    }
+                } else if (index(".+^$(){}|\\", c) > 0) {
+                    re = re "\\" c
+                    i++
+                } else {
+                    re = re c
+                    i++
+                }
+            }
+            re = re "$"
+            exit (cand ~ re) ? 0 : 1
+        }
+    '
 }
 
 # -----------------------------------------------------------------------------
@@ -497,8 +467,10 @@ strip_markdown_links() {
 normalize_relative_path() {
     _base_dir="$1"
     _target_path="$2"
-    _res="$(LC_ALL=C awk -v base_dir="$_base_dir" -v target="$_target_path" '
+    _res="$(LC_ALL=C _NRP_BASE="$_base_dir" _NRP_TARGET="$_target_path" awk '
         BEGIN {
+            base_dir = ENVIRON["_NRP_BASE"]
+            target = ENVIRON["_NRP_TARGET"]
             if (substr(target, 1, 1) == "/") {
                 combined = substr(target, 2)
             } else if (base_dir != "" && base_dir != ".") {
@@ -651,9 +623,34 @@ atomic_sort_unique_file() {
 # @param $1: lock_dir - Directory path for the lock (kept under .rnex/tmp/).
 # @returns: 0 on lock acquisition; 1 on timeout.
 # -----------------------------------------------------------------------------
+# Verify a workspace file path is a regular non-symlink file whose canonical
+# physical parent directory stays strictly inside canonical RNEX_WORKSPACE_ROOT
+# (blocking path traversal, external targets, and symlinked ancestor directories).
+_wiki_assert_contained_file() {
+    _wac_ws="$1"
+    _wac_abs="$2"
+    [ -n "$_wac_ws" ] && [ -n "$_wac_abs" ] || return 1
+    case "/$_wac_abs/" in
+        */../*) return 1 ;;
+    esac
+    [ -f "$_wac_abs" ] && [ ! -L "$_wac_abs" ] || return 1
+    _wac_ws_canon="$(cd -P -- "$_wac_ws" 2>/dev/null && pwd -P)" || return 1
+    _wac_p_canon="$(cd -P -- "$(dirname -- "$_wac_abs")" 2>/dev/null && pwd -P)" || return 1
+    _wac_full="${_wac_p_canon}/$(basename -- "$_wac_abs")"
+    case "$_wac_full" in
+        "${_wac_ws_canon}"/?*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 acquire_wiki_lock() {
     _awl_dir="$1"
-    mkdir -p "$(dirname "$_awl_dir")"
+    if command -v rnex_lock_acquire >/dev/null 2>&1; then
+        rnex_lock_acquire "$_awl_dir" 30
+        return $?
+    fi
+    mkdir -p "$(dirname -- "$_awl_dir")" || return 1
+    _awl_start="$(date +%s 2>/dev/null || printf '0')"
     _awl_attempts=0
     _awl_empty_hits=0
     _awl_dead_pid=""
@@ -667,20 +664,33 @@ acquire_wiki_lock() {
             case "$_awl_holder" in
                 *[!0-9]*|'') ;;
                 *)
-                    if ! kill -0 "$_awl_holder" 2>/dev/null; then
-                        if [ "$_awl_holder" = "$_awl_dead_pid" ]; then
-                            _awl_dead_hits=$((_awl_dead_hits + 1))
-                        else
-                            _awl_dead_pid="$_awl_holder"
-                            _awl_dead_hits=1
-                        fi
-                        if [ "$_awl_dead_hits" -ge 2 ]; then
-                            rm -f "$_awl_dir/pid" 2>/dev/null || true
-                            rmdir "$_awl_dir" 2>/dev/null || true
-                            _awl_dead_pid=""
-                            _awl_dead_hits=0
-                            continue
-                        fi
+                    _awl_kill_err=""
+                    if ! _awl_kill_err="$(kill -0 "$_awl_holder" 2>&1)"; then
+                        case "$_awl_kill_err" in
+                            *[Pp]erm*|*EPERM*) ;;
+                            *)
+                                if [ "$_awl_holder" = "$_awl_dead_pid" ]; then
+                                    _awl_dead_hits=$((_awl_dead_hits + 1))
+                                else
+                                    _awl_dead_pid="$_awl_holder"
+                                    _awl_dead_hits=1
+                                fi
+                                if [ "$_awl_dead_hits" -ge 2 ]; then
+                                    _awl_claim="${_awl_dir}.reclaim.$$.${_awl_attempts}"
+                                    if mv "$_awl_dir" "$_awl_claim" 2>/dev/null; then
+                                        _awl_c_pid="$(cat "$_awl_claim/pid" 2>/dev/null || true)"
+                                        if [ -n "$_awl_c_pid" ] && kill -0 "$_awl_c_pid" 2>/dev/null; then
+                                            mv "$_awl_claim" "$_awl_dir" 2>/dev/null || true
+                                        else
+                                            rm -rf "${_awl_claim:?}"
+                                        fi
+                                    fi
+                                    _awl_dead_pid=""
+                                    _awl_dead_hits=0
+                                    continue
+                                fi
+                                ;;
+                        esac
                     fi
                     ;;
             esac
@@ -689,12 +699,25 @@ acquire_wiki_lock() {
             _awl_dead_hits=0
             _awl_empty_hits=$((_awl_empty_hits + 1))
             if [ "$_awl_empty_hits" -ge 20 ]; then
-                rmdir "$_awl_dir" 2>/dev/null || true
+                _awl_claim="${_awl_dir}.reclaim.$$.${_awl_attempts}"
+                if mv "$_awl_dir" "$_awl_claim" 2>/dev/null; then
+                    _awl_c_pid="$(cat "$_awl_claim/pid" 2>/dev/null || true)"
+                    if [ -n "$_awl_c_pid" ] && kill -0 "$_awl_c_pid" 2>/dev/null; then
+                        mv "$_awl_claim" "$_awl_dir" 2>/dev/null || true
+                    else
+                        rm -rf "${_awl_claim:?}"
+                    fi
+                fi
                 _awl_empty_hits=0
                 continue
             fi
         fi
 
+        _awl_now="$(date +%s 2>/dev/null || printf '0')"
+        if [ "$_awl_start" -gt 0 ] && [ "$_awl_now" -ge $((_awl_start + 30)) ]; then
+            printf 'Error [lock]: Timed out waiting for wiki lock %s\n' "$_awl_dir" >&2
+            return 1
+        fi
         if [ "$_awl_attempts" -ge 600 ]; then
             printf 'Error [lock]: Timed out waiting for wiki lock %s\n' "$_awl_dir" >&2
             return 1
@@ -702,11 +725,12 @@ acquire_wiki_lock() {
         sleep 0.05 2>/dev/null || sleep 1
     done
 
-    # Direct redirect (no command substitution) captures true OS PID even inside POSIX subshells
-    if ! sh -c 'echo "$PPID"' > "$_awl_dir/pid"; then
-        rm -f "$_awl_dir/pid" 2>/dev/null || true
-        rmdir "$_awl_dir" 2>/dev/null || true
-        return 1
+    if ! sh -c 'echo "$PPID"' > "$_awl_dir/pid" 2>/dev/null || [ ! -s "$_awl_dir/pid" ]; then
+        if ! printf '%s\n' "$$" > "$_awl_dir/pid"; then
+            rm -f "$_awl_dir/pid" 2>/dev/null || true
+            rmdir "$_awl_dir" 2>/dev/null || true
+            return 1
+        fi
     fi
     _WIKI_LOCK_OWNER="$(cat "$_awl_dir/pid" 2>/dev/null || true)"
     return 0
@@ -714,6 +738,10 @@ acquire_wiki_lock() {
 
 release_wiki_lock() {
     _rwl_dir="$1"
+    if command -v rnex_lock_release >/dev/null 2>&1; then
+        rnex_lock_release "$_rwl_dir"
+        return $?
+    fi
     [ -d "$_rwl_dir" ] || return 0
     _rwl_holder="$(cat "$_rwl_dir/pid" 2>/dev/null || true)"
     if [ -n "${_WIKI_LOCK_OWNER:-}" ] && [ "$_rwl_holder" = "$_WIKI_LOCK_OWNER" ]; then

@@ -154,14 +154,19 @@ pass
 
 # --------------------------------------------------------------------------
 run_test "Claude plugin: custom content preservation and clean disable with fallback AGENTS.md"
-# Re-enable claude skills
+# Re-enable claude skills + live hooks + sibling settings so disable exercises rnex_sdk_clean_provider_hooks
 cat <<'EOF_CFG4' > "$TEST_CLAUDE_WS/rnex.yaml"
 plugins:
   claude:
     skills: true
+    hooks:
+      SessionStart:
+        - "rnex sync --quiet"
 repos:
 EOF_CFG4
+printf '{\n  "theme": "dark"\n}\n' > "$TEST_CLAUDE_WS/.claude/settings.json"
 (cd "$TEST_CLAUDE_WS" && ./rnex sync -y >/dev/null)
+assert_json_valid "$TEST_CLAUDE_WS/.claude/settings.json" || exit 1
 
 printf "\n# Custom Claude Guidelines\nAlways write clean code.\n" >> "$TEST_CLAUDE_WS/CLAUDE.md"
 (cd "$TEST_CLAUDE_WS" && ./rnex sync -y >/dev/null)
@@ -170,6 +175,9 @@ grep -q "REPO-NEXUS:START" "$TEST_CLAUDE_WS/CLAUDE.md" || { fail "REPO-NEXUS blo
 
 # Disable claude plugin
 (cd "$TEST_CLAUDE_WS" && ./rnex plugin disable claude >/dev/null)
+assert_json_valid "$TEST_CLAUDE_WS/.claude/settings.json" || exit 1
+! grep -q '"hooks"' "$TEST_CLAUDE_WS/.claude/settings.json" || { fail "hooks block was not removed from .claude/settings.json on disable"; exit 1; }
+grep -q '"theme": "dark"' "$TEST_CLAUDE_WS/.claude/settings.json" || { fail "Sibling user setting lost from .claude/settings.json on disable"; exit 1; }
 [ -f "$TEST_CLAUDE_WS/CLAUDE.md" ] || { fail "CLAUDE.md with custom content was deleted on disable"; exit 1; }
 ! grep -q "REPO-NEXUS:START" "$TEST_CLAUDE_WS/CLAUDE.md" || { fail "REPO-NEXUS block was not removed from disabled CLAUDE.md"; exit 1; }
 grep -q "# Custom Claude Guidelines" "$TEST_CLAUDE_WS/CLAUDE.md" || { fail "Custom guidelines lost after disable"; exit 1; }

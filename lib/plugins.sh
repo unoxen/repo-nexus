@@ -74,16 +74,16 @@ plugin_resolve_dir() {
     return 0
   fi
 
-  # Priority 3: Candidate plugin locations fallback
+  # Priority 3: Candidate plugin locations fallback (installed CLI dirs before workspace dirs)
   _sdir="$(dirname "$SCRIPT_LOCATION")"
   for _cand in \
-    "${RNEX_ROOT:-}/plugins/$_prd_name" \
-    "${RNEX_PLUGINS_DIR:-}/$_prd_name" \
-    "${PLUGINS_DIR:-}/$_prd_name" \
     "$SCRIPT_LOCATION/plugins/$_prd_name" \
     "$_sdir/plugins/$_prd_name" \
-    "$NEXUS_DIR/plugins/$_prd_name" \
-    "$NEXUS_DIR/.rnex/plugins/$_prd_name"; do
+    "${RNEX_PLUGINS_DIR:+$RNEX_PLUGINS_DIR/$_prd_name}" \
+    "${PLUGINS_DIR:+$PLUGINS_DIR/$_prd_name}" \
+    "${RNEX_ROOT:+$RNEX_ROOT/plugins/$_prd_name}" \
+    "${NEXUS_DIR:+$NEXUS_DIR/plugins/$_prd_name}" \
+    "${NEXUS_DIR:+$NEXUS_DIR/.rnex/plugins/$_prd_name}"; do
     [ -n "$_cand" ] || continue
     if [ -f "$_cand/plugin.yaml" ]; then
       resolve_path "$_cand" 2>/dev/null || printf '%s' "$_cand"
@@ -552,7 +552,9 @@ sync_plugin_bundle() {
     if [ -d "$_spb_src/$_sub" ]; then
       rm -rf "${_spb_dest:?}/$_sub"
       mkdir -p "$_spb_dest/$_sub"
-      cp -R "$_spb_src/$_sub"/. "$_spb_dest/$_sub"/ 2>/dev/null || true
+      if [ -n "$(ls -A "$_spb_src/$_sub" 2>/dev/null || true)" ]; then
+        cp -R "$_spb_src/$_sub"/. "$_spb_dest/$_sub"/ || return 1
+      fi
       if [ "$_sub" = "hooks" ] || [ "$_sub" = "commands" ] || [ "$_sub" = "bin" ]; then
         chmod +x "$_spb_dest/$_sub"/* 2>/dev/null || true
       elif [ "$_sub" = "rules" ] || [ "$_sub" = "workflows" ] || [ "$_sub" = "instructions" ] || [ "$_sub" = "skills" ] || [ "$_sub" = "agents" ]; then
@@ -598,7 +600,9 @@ sync_plugins() {
         *[!a-zA-Z0-9._-]*|""|.|..) continue ;;
       esac
       if ! yaml_plugin_enabled "$_pname"; then
-        run_plugin_hook "$_pname" "before_plugin_disable"
+        if [ "${_RNEX_DISABLE_HOOK_RAN:-}" != "$_pname" ]; then
+          RNEX_PLUGIN_NAME="$_pname" run_plugin_hook "$_pname" "before_plugin_disable"
+        fi
         clean_plugin_user_skills "$_existing"
         rm -rf "${_existing:?}"
         log_ok "Removed disabled plugin scope: .rnex/plugins/$_pname"
@@ -614,9 +618,12 @@ sync_plugins() {
       *[!a-zA-Z0-9._-]*|""|.|..) continue ;;
     esac
     if ! yaml_plugin_enabled "$_pname" 2>/dev/null; then
+      if [ "${_RNEX_DISABLE_HOOK_RAN:-}" = "$_pname" ]; then
+        continue
+      fi
       _p_out="$(plugin_get_field "$_pdir" "output_file" 2>/dev/null || true)"
       if [ -d "$NEXUS_DIR/.rnex/plugins/$_pname" ] || { [ -n "$_p_out" ] && [ -e "$NEXUS_DIR/$_p_out" ]; }; then
-        run_plugin_hook "$_pname" "before_plugin_disable"
+        RNEX_PLUGIN_NAME="$_pname" run_plugin_hook "$_pname" "before_plugin_disable"
       fi
     fi
   done
@@ -667,6 +674,16 @@ sync_plugins() {
       _src_path="$_pdir/$_s"
       _dest_path="$NEXUS_DIR/$_d"
 
+      # OWASP A03 containment: keep template source inside plugin dir and destination inside workspace
+      if ! validate_repo_target_path "$_src_path" "$_pdir"; then
+        log_warn "Skipping unsafe template source outside plugin directory: $_s"
+        continue
+      fi
+      if ! validate_repo_target_path "$_dest_path" "$NEXUS_DIR"; then
+        log_warn "Skipping unsafe template destination outside workspace: $_d"
+        continue
+      fi
+
       if [ -f "$_src_path" ] && [ ! -f "$_dest_path" ]; then
         mkdir -p "$(dirname "$_dest_path")"
         plugin_instantiate_template "$_pname" "$_pdir" "$_src_path" "$_dest_path"
@@ -713,10 +730,10 @@ validate_configured_plugins() {
     if command -v yaml_plugin_enabled >/dev/null 2>&1 && yaml_plugin_enabled "$_vcp_name" 2>/dev/null; then
       _vcp_ws="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
       _vcp_validator=""
-      if [ -f "$_vcp_ws/.rnex/plugins/$_vcp_name/hooks/validate_config.sh" ]; then
-        _vcp_validator="$_vcp_ws/.rnex/plugins/$_vcp_name/hooks/validate_config.sh"
-      elif [ -f "$_vcp_dir/hooks/validate_config.sh" ]; then
+      if [ -f "$_vcp_dir/hooks/validate_config.sh" ]; then
         _vcp_validator="$_vcp_dir/hooks/validate_config.sh"
+      elif [ -f "$_vcp_ws/.rnex/plugins/$_vcp_name/hooks/validate_config.sh" ]; then
+        _vcp_validator="$_vcp_ws/.rnex/plugins/$_vcp_name/hooks/validate_config.sh"
       fi
       if [ -n "$_vcp_validator" ]; then
         if ! env \
@@ -847,7 +864,7 @@ plugin_sources_display() {
 # Check if a plugin exists either in workspace, built-in plugins, or config.
 plugin_exists() {
   _pe_name="$1"
-  [ -n "$_pe_name" ] || return 1
+  rnex_validate_safe_identifier "$_pe_name" || return 1
   [ -d "$NEXUS_DIR/.rnex/plugins/$_pe_name" ] && return 0
   find_plugin_dir "$_pe_name" >/dev/null 2>&1 && return 0
   yaml_has_plugin "$_pe_name" 2>/dev/null && return 0
@@ -860,7 +877,8 @@ plugin_exists() {
 plugin_find_command() {
   _pfc_pname="$1"
   _pfc_cmd="$2"
-  [ -n "$_pfc_pname" ] && [ -n "$_pfc_cmd" ] || return 1
+  rnex_validate_safe_identifier "$_pfc_pname" || return 1
+  rnex_validate_safe_identifier "$_pfc_cmd" || return 1
 
   # 1. Candidate source plugin directory (live built-in or path-mapped plugin)
   _pdir="$(find_plugin_dir "$_pfc_pname" 2>/dev/null || true)"
@@ -997,6 +1015,8 @@ run_plugin_command() {
   _rpc_plugin="$1"
   _rpc_cmd="$2"
   shift 2 2>/dev/null || true
+  rnex_validate_safe_identifier "$_rpc_plugin" || die "Invalid plugin name: $_rpc_plugin"
+  rnex_validate_safe_identifier "$_rpc_cmd" || die "Invalid plugin command name: $_rpc_cmd"
 
   _rpc_root="${NEXUS_DIR:-${RNEX_ROOT:-$PWD}}"
   _src_pdir="$(find_plugin_dir "$_rpc_plugin" 2>/dev/null || true)"
@@ -1029,7 +1049,7 @@ run_plugin_command() {
   export RNEX_PLUGIN_NAME RNEX_PLUGIN_COMMAND RNEX_PLUGIN_ARGS
 
   if command -v run_hook >/dev/null 2>&1; then
-    run_hook "before_plugin_command" "$_rpc_plugin" "$_rpc_cmd" "$@"
+    run_hook "before_plugin_command" "$_rpc_plugin" "$_rpc_cmd" "$@" || return $?
   fi
   (
     RNEX_ROOT="$_rpc_root"

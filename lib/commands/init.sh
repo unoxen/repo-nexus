@@ -34,18 +34,30 @@ cmd_init() {
       --plugin|--enable-plugin)
         [ $# -ge 2 ] && [ -n "${2:-}" ] || die "Option $1 requires a plugin name"
         shift
-        _cli_plugins="${_cli_plugins:+$_cli_plugins }$1"
+        rnex_validate_safe_identifier "$1" || die "Invalid plugin name: $1"
+        find_plugin_dir "$1" >/dev/null 2>&1 || die "Unknown plugin: $1"
+        case " $_cli_plugins " in
+          *" $1 "*) ;;
+          *) _cli_plugins="${_cli_plugins:+$_cli_plugins }$1" ;;
+        esac
         ;;
       --no-*)
         _pflag="${1#--no-}"
-        if find_plugin_dir "$_pflag" >/dev/null 2>&1; then
-          _cli_plugins="$(printf '%s' " $_cli_plugins " | sed -e "s/ $_pflag / /g" -e 's/^ *//;s/ *$//')"
+        if rnex_validate_safe_identifier "$_pflag" && find_plugin_dir "$_pflag" >/dev/null 2>&1; then
+          _new_pl=""
+          for _ep in $_cli_plugins; do
+            [ "$_ep" = "$_pflag" ] || _new_pl="${_new_pl:+$_new_pl }$_ep"
+          done
+          _cli_plugins="$_new_pl"
         fi
         ;;
       --*)
         _pflag="${1#--}"
-        if find_plugin_dir "$_pflag" >/dev/null 2>&1; then
-          _cli_plugins="${_cli_plugins:+$_cli_plugins }$_pflag"
+        if rnex_validate_safe_identifier "$_pflag" && find_plugin_dir "$_pflag" >/dev/null 2>&1; then
+          case " $_cli_plugins " in
+            *" $_pflag "*) ;;
+            *) _cli_plugins="${_cli_plugins:+$_cli_plugins }$_pflag" ;;
+          esac
         fi
         ;;
       *)
@@ -99,8 +111,21 @@ cmd_init() {
   else
     _init_repos_dir="$(clean_rel_subpath "${_cli_repos_dir:-repos}")"
     [ -n "$_init_repos_dir" ] || _init_repos_dir="repos"
+    case "/$_init_repos_dir/" in
+      */../*) die "Invalid --repos-dir '$_init_repos_dir' (path traversal rejected)" ;;
+    esac
+    case "$_init_repos_dir" in
+      /*|.|*\"*|*\'*|*"
+"*)
+        die "Invalid --repos-dir '$_init_repos_dir' (must be a safe workspace-relative path)"
+        ;;
+    esac
 
-    _init_plugins=""
+    _init_plugins_file="$(rnex_mktemp_in "$_init_dir" ".rnex_init_plugins")" || die "Failed to create temp file"
+    _init_repos_file="$(rnex_mktemp_in "$_init_dir" ".rnex_init_repos")" || { rm -f "$_init_plugins_file"; die "Failed to create temp file"; }
+    : > "$_init_plugins_file"
+    : > "$_init_repos_file"
+
     for _p in $_cli_plugins; do
       _pdir="$(plugin_resolve_dir "$_p" 2>/dev/null || true)"
       _cfg_lines=""
@@ -108,21 +133,22 @@ cmd_init() {
         _cfg_lines="$(plugin_config_default_lines "$_pdir/plugin.yaml" "$_init_repos_dir")"
       fi
       if [ -n "$_cfg_lines" ]; then
-        _init_plugins="${_init_plugins}  ${_p}:\n${_cfg_lines}\n"
+        printf '  %s:\n%s\n' "$_p" "$_cfg_lines" >> "$_init_plugins_file"
       else
-        _init_plugins="${_init_plugins}  ${_p}: {}\n"
+        printf '  %s: {}\n' "$_p" >> "$_init_plugins_file"
       fi
     done
 
-    _existing_repos=""
     if [ -d "$_init_dir/$_init_repos_dir" ]; then
       for _d in "$_init_dir/$_init_repos_dir"/*; do
         [ -d "$_d" ] || continue
-        _r="$(basename "$_d")"
+        _r="$(basename -- "$_d")"
         case "$_r" in
           .*) continue ;;
-          *) _existing_repos="${_existing_repos}  ${_r}:\n" ;;
         esac
+        if validate_repo_name "$_r"; then
+          printf '  %s:\n' "$_r" >> "$_init_repos_file"
+        fi
       done
     fi
 
@@ -142,7 +168,8 @@ cmd_init() {
     pre-push: []'
     fi
 
-    cat > "$_target_yaml" <<YAML_EOF
+    {
+      cat <<YAML_EOF
 # Repo Nexus workspace configuration
 # See templates/rnex.example.yaml for a comprehensive example with all options.
 
@@ -169,11 +196,12 @@ rnexHooks:
 
 # Workspace plugins
 plugins:
-$(printf '%b' "$_init_plugins")
-# Member repositories managed by Repo Nexus
-repos:
-$(printf '%b' "$_existing_repos")
 YAML_EOF
+      cat "$_init_plugins_file"
+      printf '\n# Member repositories managed by Repo Nexus\nrepos:\n'
+      cat "$_init_repos_file"
+    } > "$_target_yaml"
+    rm -f "$_init_plugins_file" "$_init_repos_file"
     _config_created=1
     log_ok "Created $RNEX_CONFIG_FILE"
   fi

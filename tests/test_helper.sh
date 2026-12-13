@@ -29,7 +29,7 @@ export GIT_COMMITTER_EMAIL="test@example.com"
 if [ -z "$TEST_TMP" ]; then
   TEST_TMP="$(mktemp -d)"
   _STANDALONE_RUN=1
-  trap 'rm -rf "$TEST_TMP"' EXIT INT TERM
+  trap 'rm -rf "${TEST_TMP:?}"' EXIT INT TERM
 fi
 
 TEST_WORKSPACE="${TEST_WORKSPACE:-$TEST_TMP/nexus-workspace}"
@@ -56,6 +56,22 @@ fail() {
   echo "  [✗] FAILED: $1"
 }
 
+# Fail-closed RFC 8259 JSON validator (node -> python3 -> fail hard; never silently skips)
+assert_json_valid() {
+  _ajv_file="$1"
+  [ -f "$_ajv_file" ] || { fail "JSON file missing: $_ajv_file"; return 1; }
+  if command -v node >/dev/null 2>&1; then
+    node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$_ajv_file" >/dev/null 2>&1 && return 0
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys; json.load(open(sys.argv[1], "r", encoding="utf-8"))' "$_ajv_file" >/dev/null 2>&1 && return 0
+  else
+    fail "Neither node nor python3 available to validate JSON: $_ajv_file"
+    return 1
+  fi
+  fail "Invalid JSON in $_ajv_file"
+  return 1
+}
+
 link_dir_contents() {
   _ldc_src="$1"
   _ldc_dst="$2"
@@ -65,7 +81,7 @@ link_dir_contents() {
     [ -e "$_ldc_item" ] || continue
     _ldc_base="$(basename "$_ldc_item")"
     if [ ! -e "$_ldc_dst/$_ldc_base" ]; then
-      ln -s "$_ldc_item" "$_ldc_dst/$_ldc_base" 2>/dev/null || cp -R "$_ldc_item" "$_ldc_dst/$_ldc_base"
+      cp -R "$_ldc_item" "$_ldc_dst/$_ldc_base"
     fi
   done
 }
@@ -131,7 +147,7 @@ setup_plugin_test_workspace() {
   if [ -n "$_plugin_name" ]; then
     if [ -d "$DIR/plugins/$_plugin_name" ] && [ ! -d "$_ws/plugins/$_plugin_name" ]; then
       mkdir -p "$_ws/plugins"
-      ln -s "$DIR/plugins/$_plugin_name" "$_ws/plugins/$_plugin_name" 2>/dev/null || cp -R "$DIR/plugins/$_plugin_name" "$_ws/plugins/$_plugin_name"
+      cp -R "$DIR/plugins/$_plugin_name" "$_ws/plugins/$_plugin_name"
     fi
   fi
 }
@@ -139,7 +155,7 @@ setup_plugin_test_workspace() {
 report_results() {
   echo ""
   echo "===================================="
-  if [ "$FAIL" -eq 0 ]; then
+  if [ "$FAIL" -eq 0 ] && [ "$PASS" -eq "$TOTAL" ]; then
     echo "  All $TOTAL Automated Tests Passed! ✓"
   else
     echo "  $PASS/$TOTAL passed, $FAIL FAILED"
@@ -148,5 +164,5 @@ report_results() {
   if [ -n "${TEST_METRICS_FILE:-}" ]; then
     printf '%s %s %s\n' "$TOTAL" "$PASS" "$FAIL" > "$TEST_METRICS_FILE"
   fi
-  [ "$FAIL" -eq 0 ] || exit 1
+  [ "$FAIL" -eq 0 ] && [ "$PASS" -eq "$TOTAL" ] || exit 1
 }

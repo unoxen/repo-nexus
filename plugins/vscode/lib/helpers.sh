@@ -337,54 +337,89 @@ vscode_write_workspace_atomic() {
   }
 
   _vwwa_dest="$_vwwa_ws/$_vwwa_fn"
-  # OWASP A01 Symlink Guard: never follow/clobber a symlink at destination
+  # OWASP A01 Symlink & Non-Regular Guard: never follow a symlink or clobber a directory at destination
   if [ -L "$_vwwa_dest" ]; then
     _vscode_log_err "vscode plugin: refusing to write through symlink at '${_vwwa_dest}'."
     return 1
   fi
+  if [ -e "$_vwwa_dest" ] && [ ! -f "$_vwwa_dest" ]; then
+    _vscode_log_err "vscode plugin: refusing to overwrite non-regular file at '${_vwwa_dest}'."
+    return 1
+  fi
 
   _vwwa_scope="$_vwwa_ws/.rnex/plugins/$VSCODE_PLUGIN_ID"
-  mkdir -p "$_vwwa_scope" || return 1
+  mkdir -p "$_vwwa_scope" "$_vwwa_ws/.rnex/tmp" || return 1
 
-  # Clean up previously managed workspace file if codeWorkspace.name changed
+  _vwwa_lock="$_vwwa_ws/.rnex/tmp/vscode.lock"
+  if command -v rnex_lock_acquire >/dev/null 2>&1; then
+    rnex_lock_acquire "$_vwwa_lock" 30 || return 1
+  fi
+
   _vwwa_stamp="$_vwwa_scope/$VSCODE_MANAGED_STAMP_FILE"
+  _vwwa_prev_to_clean=""
   if [ -f "$_vwwa_stamp" ]; then
     _vwwa_prev="$(cat "$_vwwa_stamp" 2>/dev/null || true)"
     if [ -n "$_vwwa_prev" ] && [ "$_vwwa_prev" != "$_vwwa_fn" ]; then
       if _vwwa_prev_safe="$(vscode_normalize_workspace_filename "$_vwwa_prev" 2>/dev/null)"; then
-        if [ -f "$_vwwa_ws/$_vwwa_prev_safe" ] && [ ! -L "$_vwwa_ws/$_vwwa_prev_safe" ]; then
-          rm -f "$_vwwa_ws/$_vwwa_prev_safe"
-        fi
+        _vwwa_prev_to_clean="$_vwwa_ws/$_vwwa_prev_safe"
       fi
     fi
   fi
 
-  # Write rendered JSON to a temp staging file strictly inside .rnex/plugins/vscode/
-  _vwwa_tmp="$_vwwa_scope/.tmp.code-workspace.$$"
-  rm -f "$_vwwa_tmp"
+  # Write rendered JSON to a unique temp staging file strictly inside .rnex/plugins/vscode/
+  _vwwa_tmp="$(mktemp "$_vwwa_scope/.tmp.code-workspace.XXXXXX")" || {
+    command -v rnex_lock_release >/dev/null 2>&1 && rnex_lock_release "$_vwwa_lock"
+    return 1
+  }
   if ! printf '%s\n' "$_vwwa_content" > "$_vwwa_tmp"; then
     rm -f "$_vwwa_tmp"
+    command -v rnex_lock_release >/dev/null 2>&1 && rnex_lock_release "$_vwwa_lock"
     return 1
   fi
 
   _vwwa_existed=0
   [ -f "$_vwwa_dest" ] && _vwwa_existed=1
 
+  _vwwa_rc=0
   if [ "$_vwwa_existed" -eq 1 ]; then
     if cmp -s "$_vwwa_tmp" "$_vwwa_dest"; then
       rm -f "$_vwwa_tmp"
     else
-      mv "$_vwwa_tmp" "$_vwwa_dest" || { rm -f "$_vwwa_tmp"; return 1; }
-      _vscode_log_ok "Updated $_vwwa_fn"
+      if mv "$_vwwa_tmp" "$_vwwa_dest"; then
+        _vscode_log_ok "Updated $_vwwa_fn"
+      else
+        rm -f "$_vwwa_tmp"
+        _vwwa_rc=1
+      fi
     fi
   else
-    mv "$_vwwa_tmp" "$_vwwa_dest" || { rm -f "$_vwwa_tmp"; return 1; }
-    _vscode_log_ok "Created $_vwwa_fn (VS Code multi-root workspace)"
+    if mv "$_vwwa_tmp" "$_vwwa_dest"; then
+      _vscode_log_ok "Created $_vwwa_fn (VS Code multi-root workspace)"
+    else
+      rm -f "$_vwwa_tmp"
+      _vwwa_rc=1
+    fi
   fi
 
-  # Update managed state stamp atomically and register target filename in .gitignore
-  _vwwa_stamp_tmp="$_vwwa_scope/.tmp.managed_workspace.$$"
-  printf '%s\n' "$_vwwa_fn" > "$_vwwa_stamp_tmp" && mv "$_vwwa_stamp_tmp" "$_vwwa_stamp"
+  if [ "$_vwwa_rc" -eq 0 ]; then
+    # Update managed state stamp atomically, THEN clean up previously managed file on rename
+    _vwwa_stamp_tmp="$(mktemp "$_vwwa_scope/.tmp.managed_workspace.XXXXXX")" || _vwwa_rc=1
+    if [ "$_vwwa_rc" -eq 0 ]; then
+      if printf '%s\n' "$_vwwa_fn" > "$_vwwa_stamp_tmp" && mv "$_vwwa_stamp_tmp" "$_vwwa_stamp"; then
+        if [ -n "$_vwwa_prev_to_clean" ] && [ -f "$_vwwa_prev_to_clean" ] && [ ! -L "$_vwwa_prev_to_clean" ]; then
+          rm -f "$_vwwa_prev_to_clean"
+        fi
+      else
+        rm -f "$_vwwa_stamp_tmp"
+        _vwwa_rc=1
+      fi
+    fi
+  fi
+
+  if command -v rnex_lock_release >/dev/null 2>&1; then
+    rnex_lock_release "$_vwwa_lock"
+  fi
+  [ "$_vwwa_rc" -eq 0 ] || return "$_vwwa_rc"
   rnex_sdk_register_gitignore_entries "$_vwwa_ws" "$VSCODE_PLUGIN_ID" "$_vwwa_fn"
   return 0
 }

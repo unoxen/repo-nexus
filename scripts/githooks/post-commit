@@ -16,15 +16,17 @@ for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.nvm/current/bin" "$HOME/.volt
 done
 export PATH
 
-# Skip git tag creation if explicitly disabled via environment variable
-if [ -n "$SKIP_GIT_TAG" ]; then
-  exit 0
-fi
-
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || echo "$REPO_ROOT/.git")"
 TAG_FILE="$GIT_DIR/PENDING_VERSION_TAG"
 AMEND_FILE="$GIT_DIR/PENDING_VERSION_AMEND"
+META_FILE="$GIT_DIR/PENDING_VERSION_META"
+
+# Skip git tag creation if explicitly disabled via environment variable (still clear queued markers)
+if [ -n "$SKIP_GIT_TAG" ]; then
+  rm -f "$TAG_FILE" "$AMEND_FILE" "$META_FILE"
+  exit 0
+fi
 
 TAG_NAME=""
 if [ -f "$TAG_FILE" ]; then
@@ -38,6 +40,31 @@ if [ -f "$AMEND_FILE" ]; then
   rm -f "$AMEND_FILE"
 fi
 
+QUEUED_META=""
+if [ -f "$META_FILE" ]; then
+  QUEUED_META="$(cat "$META_FILE" 2>/dev/null || true)"
+  rm -f "$META_FILE"
+fi
+
+# Verify queued marker belongs to this exact commit (rejects stale markers from aborted commits / --no-verify)
+if [ -n "$TAG_NAME" ] && [ -n "$QUEUED_META" ]; then
+  _q_tree="${QUEUED_META%%|*}"
+  _q_rest="${QUEUED_META#*|}"
+  _q_head="${_q_rest%%|*}"
+  _q_parent="${_q_rest#*|}"
+  _actual_tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)"
+  _actual_parent="$(git rev-parse --verify HEAD^ 2>/dev/null || true)"
+  if [ -n "$_q_tree" ] && [ "$_actual_tree" != "$_q_tree" ]; then
+    TAG_NAME=""
+    ALLOW_FORCE=0
+  elif [ "$ALLOW_FORCE" -eq 1 ] && [ -n "$_q_head" ] && [ "$_actual_parent" = "$_q_head" ]; then
+    # Parent of HEAD is the pre-commit HEAD -> this was a NEW commit, NOT an amend
+    ALLOW_FORCE=0
+  elif [ "$ALLOW_FORCE" -eq 1 ] && [ -n "$_q_parent" ] && [ "$_actual_parent" != "$_q_parent" ]; then
+    ALLOW_FORCE=0
+  fi
+fi
+
 # Ignore VS Code extension tags completely (managed independently from CLI tags)
 case "$TAG_NAME" in
   vscode-*)
@@ -46,10 +73,10 @@ case "$TAG_NAME" in
 esac
 
 # Fallback: if root package.json top-level version was explicitly bumped in HEAD without pre-commit queueing it
-if [ -z "$TAG_NAME" ] && [ -f "$REPO_ROOT/package.json" ]; then
+if [ -z "$TAG_NAME" ] && git show HEAD:package.json >/dev/null 2>&1; then
   if git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null | grep -qx "package.json" && \
-     git show --format= HEAD -- package.json 2>/dev/null | grep -q '^[+][ ]*"version"[ ]*:[ ]*"[0-9]'; then
-    _cur_ver="$(awk '/^[ \t]*"version"[ \t]*:[ \t]*"[0-9]/ { sub(/.*"version"[ \t]*:[ \t]*"/, ""); sub(/".*/, ""); print; exit }' "$REPO_ROOT/package.json")"
+     git show --format= HEAD -- package.json 2>/dev/null | grep -Eq '^\+[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]'; then
+    _cur_ver="$(git show HEAD:package.json | awk '/^[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]/ { sub(/.*"version"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }')"
     if [ -n "$_cur_ver" ]; then
       TAG_NAME="v$_cur_ver"
     fi

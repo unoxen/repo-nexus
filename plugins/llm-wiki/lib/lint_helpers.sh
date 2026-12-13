@@ -198,7 +198,7 @@ lint_existing_wiki_directory() {
         is_wiki_meta_file "$_base_md" && continue
 
         # 4a. Check for dead workspace document references & auto-heal entry links
-        _shard_tmp="${_wiki_md}.tmp.$$"
+        _shard_tmp="$(mktemp "${_wiki_md}.tmp.XXXXXX")" || return 1
         _shard_pruned=0
         while IFS= read -r _line || [ -n "$_line" ]; do
             case "$_line" in
@@ -210,7 +210,7 @@ lint_existing_wiki_directory() {
                         append_wiki_log_entry "lint" "deleted: malformed catalog entry from \`${_base_md}\`"
                         continue
                     fi
-                    if [ ! -f "${RNEX_WORKSPACE_ROOT}/${_doc_rel}" ]; then
+                    if ! _wiki_assert_contained_file "$RNEX_WORKSPACE_ROOT" "${RNEX_WORKSPACE_ROOT}/${_doc_rel}"; then
                         _shard_pruned=1
                         _fixes_count=$((_fixes_count + 1))
                         append_wiki_log_entry "lint" "deleted: \`${_doc_rel}\` (pruned dead reference from \`${_base_md}\`)"
@@ -253,11 +253,15 @@ lint_existing_wiki_directory() {
         if [ -s "$_entries_tmp" ]; then
             if ! LC_ALL=C sort -cu "$_entries_tmp" 2>/dev/null; then
                 LC_ALL=C grep -v '^- \*\*' "$_wiki_md" > "$_hdr_tmp" 2>/dev/null || : > "$_hdr_tmp"
-                cat "$_hdr_tmp" > "$_wiki_md"
-                LC_ALL=C sort -u "$_entries_tmp" >> "$_wiki_md"
-                rm -f "$_hdr_tmp"
-                _fixes_count=$((_fixes_count + 1))
-                append_wiki_log_entry "lint" "updated: \`${_base_md}\` (auto-healed LC_ALL=C sort order)"
+                _sort_atomic="$(mktemp "${_wiki_md}.sort.XXXXXX")" || { rm -f "$_hdr_tmp" "$_entries_tmp"; return 1; }
+                if cat "$_hdr_tmp" > "$_sort_atomic" && LC_ALL=C sort -u "$_entries_tmp" >> "$_sort_atomic" && mv "$_sort_atomic" "$_wiki_md"; then
+                    rm -f "$_hdr_tmp"
+                    _fixes_count=$((_fixes_count + 1))
+                    append_wiki_log_entry "lint" "updated: \`${_base_md}\` (auto-healed LC_ALL=C sort order)"
+                else
+                    rm -f "$_sort_atomic" "$_hdr_tmp" "$_entries_tmp"
+                    return 1
+                fi
             fi
         fi
         rm -f "$_entries_tmp"
@@ -370,8 +374,11 @@ lint_existing_wiki_directory() {
             [ -n "$_mis_count" ] || _mis_count=0
             _hdr_tmp="${_wiki_md}.hdr.$$"
             LC_ALL=C grep -v '^- \*\*' "$_wiki_md" > "$_hdr_tmp" 2>/dev/null || : > "$_hdr_tmp"
-            cat "$_hdr_tmp" > "$_wiki_md"
-            cat "$_valid_entries" >> "$_wiki_md"
+            _rebal_atomic="$(mktemp "${_wiki_md}.rebal.XXXXXX")" || { rm -f "$_hdr_tmp" "$_valid_entries" "$_misplaced_entries"; return 1; }
+            if ! { cat "$_hdr_tmp" > "$_rebal_atomic" && cat "$_valid_entries" >> "$_rebal_atomic" && mv "$_rebal_atomic" "$_wiki_md"; }; then
+                rm -f "$_rebal_atomic" "$_hdr_tmp" "$_valid_entries" "$_misplaced_entries"
+                return 1
+            fi
             rm -f "$_hdr_tmp"
 
             if [ ! -s "$_valid_entries" ]; then
@@ -439,10 +446,13 @@ lint_existing_wiki_directory() {
         _errors=$((_errors + 1))
     fi
 
-    # 6c. Verify relative Markdown links and wikilinks inside existing wiki files
+    # 6c. Verify relative Markdown links and wikilinks inside existing wiki files (skip audit log)
+    _log_base="$(basename "${RNEX_WIKI_LOG_FILE:-log.md}")"
+    _ws_canon_6c="$(cd -P -- "$RNEX_WORKSPACE_ROOT" 2>/dev/null && pwd -P)"
     for _wiki_md in "${RNEX_WIKI_ROOT}"/*.md; do
         [ -f "$_wiki_md" ] || continue
         _base_md="$(basename "$_wiki_md")"
+        [ "$_base_md" = "$_log_base" ] && continue
         _links_tmp="${RNEX_WIKI_ROOT}/.lint_links.$$"
         LC_ALL=C awk '
             {
@@ -459,10 +469,17 @@ lint_existing_wiki_directory() {
         ' "$_wiki_md" > "$_links_tmp"
         while IFS= read -r _link_target <&5; do
             case "$_link_target" in
-                ''|http://*|https://*|mailto:*|ftp://*|//|\#*) continue ;;
+                ''|http://*|https://*|mailto:*|ftp://*|//*|\#*) continue ;;
             esac
-            if [ ! -e "${RNEX_WIKI_ROOT}/${_link_target}" ] && [ ! -e "${RNEX_WORKSPACE_ROOT}/${_link_target}" ]; then
-                printf 'Lint Error [%s]: Broken Markdown link target "%s".\n' \
+            _link_ok=0
+            if [ -e "${RNEX_WIKI_ROOT}/${_link_target}" ]; then
+                _lt_dir="$(cd -P -- "$(dirname -- "${RNEX_WIKI_ROOT}/${_link_target}")" 2>/dev/null && pwd -P || true)"
+                case "${_lt_dir}/$(basename -- "$_link_target")" in
+                    "${_ws_canon_6c}"/?*) _link_ok=1 ;;
+                esac
+            fi
+            if [ "$_link_ok" -eq 0 ]; then
+                printf 'Lint Error [%s]: Broken or out-of-workspace Markdown link target "%s".\n' \
                     "$_base_md" "$_link_target" >&2
                 _errors=$((_errors + 1))
             fi

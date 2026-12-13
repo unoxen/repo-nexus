@@ -39,6 +39,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: manual-release
+  cancel-in-progress: false
+
 jobs:
   create-release:
     name: Validate, Test & Create GitHub Release
@@ -61,11 +65,20 @@ jobs:
         run: |
           set -eu
 
-          # 1. Validate INPUT_TARGET_REF against strict allowlist (alphanumeric, '.', '_', '-', '/')
-          if ! printf '%s\n' "$INPUT_TARGET_REF" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+          # 1. Validate INPUT_TARGET_REF against strict allowlist (must not start with '-')
+          if ! printf '%s\n' "$INPUT_TARGET_REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]*$'; then
             printf '::error::Invalid target_ref format: "%s"\n' "$INPUT_TARGET_REF"
             exit 1
           fi
+
+          # Validate INPUT_RELEASE_TITLE contains no newlines or carriage returns (prevents GITHUB_OUTPUT injection)
+          case "$INPUT_RELEASE_TITLE" in
+            *"
+"*|*"$(printf '\r')"*)
+              printf '::error::Invalid release_title: newlines/control characters are not permitted.\n'
+              exit 1
+              ;;
+          esac
 
           # Reject VS Code extension tags explicitly (use vscode-release.yml instead)
           case "$INPUT_TARGET_REF" in
@@ -93,7 +106,7 @@ jobs:
               RESOLVED_TAG="$INPUT_RELEASE_TAG"
             else
               # Extract version from package.json at the target commit
-              PKG_VERSION="$(git show "${RESOLVED_SHA}:package.json" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+              PKG_VERSION="$(git show "${RESOLVED_SHA}:package.json" | awk '/^[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]/ { sub(/.*"version"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }')"
               if [ -z "$PKG_VERSION" ]; then
                 printf '::error::Could not derive version from package.json at commit %s. Provide release_tag explicitly.\n' "$RESOLVED_SHA"
                 exit 1
@@ -105,8 +118,8 @@ jobs:
             exit 1
           fi
 
-          # 3. Validate RESOLVED_TAG against strict semantic tag allowlist
-          if ! printf '%s\n' "$RESOLVED_TAG" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
+          # 3. Validate RESOLVED_TAG against strict canonical CLI tag allowlist (must start with 'v')
+          if ! printf '%s\n' "$RESOLVED_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
             printf '::error::Invalid release tag format: "%s" (expected e.g. v0.7.6)\n' "$RESOLVED_TAG"
             exit 1
           fi
@@ -114,19 +127,39 @@ jobs:
           # 4. Checkout the exact resolved commit SHA in detached HEAD for verification
           git checkout --detach "$RESOLVED_SHA"
 
+          # Verify tag version matches package.json at target commit
+          MANIFEST_VER="$(awk '/^[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]/ { sub(/.*"version"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }' package.json)"
+          if [ -n "$MANIFEST_VER" ] && [ "${RESOLVED_TAG#v}" != "$MANIFEST_VER" ]; then
+            printf '::error::Release tag "%s" does not match package.json version "%s" at %s.\n' "$RESOLVED_TAG" "$MANIFEST_VER" "$RESOLVED_SHA"
+            exit 1
+          fi
+
+          PREV_CLI_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${RESOLVED_SHA}^" 2>/dev/null || true)"
           RESOLVED_TITLE="${INPUT_RELEASE_TITLE:-$RESOLVED_TAG}"
+          EOF_DELIM="RNEX_OUT_${RANDOM:-$$}_$(date +%s)"
 
           {
             printf 'sha=%s\n' "$RESOLVED_SHA"
             printf 'tag=%s\n' "$RESOLVED_TAG"
-            printf 'title=%s\n' "$RESOLVED_TITLE"
+            printf 'prev_tag=%s\n' "$PREV_CLI_TAG"
+            printf 'title<<%s\n%s\n%s\n' "$EOF_DELIM" "$RESOLVED_TITLE" "$EOF_DELIM"
             printf 'is_existing_tag=%s\n' "$IS_EXISTING_TAG"
           } >> "$GITHUB_OUTPUT"
 
       - name: Run ShellCheck & POSIX CLI test suite at target commit
         run: |
           set -eu
-          shellcheck rnex lib/*.sh
+          chmod +x rnex tests/test_cli.sh
+          shellcheck -s sh \
+            rnex \
+            lib/*.sh \
+            lib/commands/*.sh \
+            scripts/*.sh \
+            scripts/githooks/* \
+            plugins/*/*.sh \
+            plugins/*/*/*.sh \
+            tests/*.sh \
+            tests/suites/*.sh
           ./tests/test_cli.sh
 
       - name: Create and push Git tag if releasing from an untagged commit
@@ -153,6 +186,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+          PREV_CLI_TAG: ${{ steps.resolve.outputs.prev_tag }}
           RELEASE_TITLE: ${{ steps.resolve.outputs.title }}
           TARGET_SHA: ${{ steps.resolve.outputs.sha }}
           IS_DRAFT: ${{ inputs.draft }}
@@ -170,6 +204,10 @@ jobs:
             --target "$TARGET_SHA" \
             --title "$RELEASE_TITLE" \
             --generate-notes
+
+          if [ -n "${PREV_CLI_TAG:-}" ]; then
+            set -- "$@" --notes-start-tag "$PREV_CLI_TAG"
+          fi
 
           if [ "$IS_DRAFT" = "true" ]; then
             set -- "$@" --draft

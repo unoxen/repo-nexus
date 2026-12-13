@@ -18,16 +18,50 @@ if [ -n "${NEXUS_DIR:-}" ]; then
 fi
 
 if ! command -v log_ok >/dev/null 2>&1; then
-  export RNEX_ROOT="${RNEX_ROOT:-${NEXUS_DIR:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd -P)}}"
+  if [ -z "${RNEX_ROOT:-}" ]; then
+    if [ -n "${NEXUS_DIR:-}" ]; then
+      RNEX_ROOT="$NEXUS_DIR"
+    else
+      _sdk_curr="$(pwd -P 2>/dev/null || pwd)"
+      while [ -n "$_sdk_curr" ] && [ "$_sdk_curr" != "/" ]; do
+        if [ -f "$_sdk_curr/rnex.yaml" ] || [ -f "$_sdk_curr/.rnex.yaml" ]; then
+          RNEX_ROOT="$_sdk_curr"
+          break
+        fi
+        _sdk_curr="$(dirname -- "$_sdk_curr")"
+      done
+      if [ -z "${RNEX_ROOT:-}" ]; then
+        case "$0" in
+          -*) RNEX_ROOT="$(pwd -P 2>/dev/null || pwd)" ;;
+          *)  RNEX_ROOT="$(cd -- "$(dirname -- "$0")/../.." 2>/dev/null && pwd -P || pwd)" ;;
+        esac
+      fi
+    fi
+  fi
+  export RNEX_ROOT
   if [ -z "${RNEX_LIB_DIR:-}" ]; then
+    _sdk_self_dir=""
+    case "$0" in
+      -*) ;;
+      *) _sdk_self_dir="$(dirname -- "$0")" ;;
+    esac
+    _sdk_bin_dir=""
+    if command -v rnex >/dev/null 2>&1; then
+      _sdk_bin_dir="$(dirname -- "$(command -v rnex)")"
+    fi
     for _sdk_cand in \
-      "$RNEX_ROOT/lib" \
-      "$(dirname "$0")/../lib" \
-      "$(dirname "$0")/../../lib" \
-      "$(dirname "$0")/../../../lib" \
-      "$(dirname "$0")/../../../../lib"; do
-      if [ -d "$_sdk_cand" ] && [ -f "$_sdk_cand/core.sh" ]; then
-        RNEX_LIB_DIR="$(cd "$_sdk_cand" 2>/dev/null && pwd -P)"
+      "${RNEX_INSTALL_DIR:+$RNEX_INSTALL_DIR/lib}" \
+      "${_sdk_bin_dir:+$_sdk_bin_dir/lib}" \
+      "${_sdk_bin_dir:+$_sdk_bin_dir/../lib}" \
+      "${_sdk_bin_dir:+$_sdk_bin_dir/../share/repo-nexus/lib}" \
+      "$HOME/.local/share/repo-nexus/lib" \
+      "${_sdk_self_dir:+$_sdk_self_dir/../lib}" \
+      "${_sdk_self_dir:+$_sdk_self_dir/../../lib}" \
+      "${_sdk_self_dir:+$_sdk_self_dir/../../../lib}" \
+      "${_sdk_self_dir:+$_sdk_self_dir/../../../../lib}" \
+      "$RNEX_ROOT/lib"; do
+      if [ -n "$_sdk_cand" ] && [ -d "$_sdk_cand" ] && [ -f "$_sdk_cand/core.sh" ]; then
+        RNEX_LIB_DIR="$(cd -- "$_sdk_cand" 2>/dev/null && pwd -P)"
         break
       fi
     done
@@ -85,7 +119,7 @@ if ! command -v is_enabled_val >/dev/null 2>&1; then
   }
 fi
 
-if [ -z "${RNEX_PROVIDER_SKILL_DIRS:-}" ]; then
+if [ -z "${RNEX_PROVIDER_SKILL_DIRS:-}" ] && [ -n "${RNEX_ROOT:-}" ] && [ -d "${RNEX_ROOT:-}" ]; then
   _sdk_dirs=""
   [ -d "$RNEX_ROOT/.github/skills" ] && _sdk_dirs="${_sdk_dirs:+$_sdk_dirs }.github/skills"
   [ -d "$RNEX_ROOT/.cursor" ] && _sdk_dirs="${_sdk_dirs:+$_sdk_dirs }.cursor/rules"
@@ -215,18 +249,31 @@ merge_rnex_instructions() {
   fi
 
   if grep -q "CRITICAL: .* \`.rnex/ai-instructions.md\`" "$_dst" 2>/dev/null && ! grep -qF "$AI_MARKER_START" "$_dst" 2>/dev/null; then
-    {
-      printf '%s\n' "$AI_MARKER_START"
-      cat "$_body_tmp"
-      printf '%s\n' "$AI_MARKER_END"
-    } > "$_dst"
+    _tmp="$(rnex_mktemp_in "$(dirname -- "$_dst")" ".rnex_ai")" || { rm -f "$_body_tmp"; return 1; }
+    awk -v s="$AI_MARKER_START" -v e="$AI_MARKER_END" -v src="$_body_tmp" '
+      BEGIN { replaced = 0 }
+      !replaced && /CRITICAL: .* `\.rnex\/ai-instructions\.md`/ {
+        print s
+        while ((getline line < src) > 0) print line
+        close(src)
+        print e
+        replaced = 1
+        next
+      }
+      { print }
+    ' "$_dst" > "$_tmp" && rnex_atomic_write_file "$_dst" "$_tmp"
     rm -f "$_body_tmp"
     return 0
   fi
 
-  # Case 1: If delimiters already exist, update the block in-place
+  # Case 1: If BOTH START and END delimiters exist, update the block in-place
   if grep -qF "$AI_MARKER_START" "$_dst" 2>/dev/null; then
-    _tmp="$(mktemp)"
+    if ! grep -qF "$AI_MARKER_END" "$_dst" 2>/dev/null; then
+      log_warn "Found $AI_MARKER_START without matching $AI_MARKER_END in $(basename "$_dst"); skipping overwrite to protect user content"
+      rm -f "$_body_tmp"
+      return 0
+    fi
+    _tmp="$(rnex_mktemp_in "$(dirname -- "$_dst")" ".rnex_ai")" || { rm -f "$_body_tmp"; return 1; }
     awk -v s="$AI_MARKER_START" -v e="$AI_MARKER_END" -v src="$_body_tmp" '
       $0 == s {
         in_b = 1
@@ -241,7 +288,7 @@ merge_rnex_instructions() {
         next
       }
       !in_b { print }
-    ' "$_dst" > "$_tmp" && mv "$_tmp" "$_dst"
+    ' "$_dst" > "$_tmp" && rnex_atomic_write_file "$_dst" "$_tmp"
     rm -f "$_body_tmp"
     log_ok "Updated Repo Nexus routing instructions in $(basename "$_dst")"
     return 0
@@ -309,6 +356,10 @@ clean_rnex_instructions() {
   [ -f "$_dst" ] || return 0
 
   if grep -qF "$AI_MARKER_START" "$_dst" 2>/dev/null; then
+    if ! grep -qF "$AI_MARKER_END" "$_dst" 2>/dev/null; then
+      log_warn "Found $AI_MARKER_START without matching $AI_MARKER_END in $(basename "$_dst"); refusing to strip to protect user content"
+      return 0
+    fi
     _non_rnex="$(awk -v s="$AI_MARKER_START" -v e="$AI_MARKER_END" '
       $0 == s { skip=1; next }
       $0 == e { skip=0; next }
@@ -318,12 +369,12 @@ clean_rnex_instructions() {
       rm -f "$_dst"
       [ "${RNEX_QUIET:-0}" -eq 0 ] && [ "${_sync_quiet:-0}" -eq 0 ] && log_ok "Removed $(basename "$_dst")"
     else
-      _tmp="$(mktemp)"
+      _tmp="$(rnex_mktemp_in "$(dirname -- "$_dst")" ".rnex_ai")" || return 1
       awk -v s="$AI_MARKER_START" -v e="$AI_MARKER_END" '
         $0 == s { skip=1; next }
         $0 == e { skip=0; next }
         !skip { print }
-      ' "$_dst" > "$_tmp" && mv "$_tmp" "$_dst"
+      ' "$_dst" > "$_tmp" && rnex_atomic_write_file "$_dst" "$_tmp"
       [ "${RNEX_QUIET:-0}" -eq 0 ] && [ "${_sync_quiet:-0}" -eq 0 ] && log_ok "Removed Repo Nexus routing instructions from $(basename "$_dst")"
     fi
     return 0
@@ -475,6 +526,10 @@ rnex_generate_user_skill() {
   skill_name="$1"
   target_path="$2"
   plugin_name="${3:-}"
+  if command -v rnex_validate_safe_identifier >/dev/null 2>&1; then
+    rnex_validate_safe_identifier "$skill_name" || return 1
+    [ -z "$plugin_name" ] || rnex_validate_safe_identifier "$plugin_name" || return 1
+  fi
 
   if [ -n "$plugin_name" ]; then
     full_name="rnex-${plugin_name}-${skill_name}"
@@ -502,6 +557,12 @@ rnex_generate_user_skill() {
   _skill_desc="$(printf '%s' "$_skill_desc" | tr '\n\r' '  ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/"/\\"/g')"
 
   for provider_dir in $_dirs; do
+    case "/$provider_dir/" in
+      */../*) continue ;;
+    esac
+    case "$provider_dir" in
+      /*|'') continue ;;
+    esac
     case "$provider_dir" in
       *rules*)
         mkdir -p "$_r/$provider_dir"
@@ -541,6 +602,10 @@ rnex_register_user_skill() {
 rnex_unregister_user_skill() {
   skill_name="$1"
   plugin_name="${2:-}"
+  if command -v rnex_validate_safe_identifier >/dev/null 2>&1; then
+    rnex_validate_safe_identifier "$skill_name" || return 1
+    [ -z "$plugin_name" ] || rnex_validate_safe_identifier "$plugin_name" || return 1
+  fi
   if [ -n "$plugin_name" ]; then
     full_name="rnex-${plugin_name}-${skill_name}"
   else
@@ -604,18 +669,26 @@ clean_plugin_user_skills() {
 # @pure Pure function (zero external state, zero side effects)
 # ============================================================================
 rnex_sdk_escape_json_string() {
-  printf '%s' "$1" | awk '
-    BEGIN { first = 1 }
-    {
-      if (!first) printf "\\n"
-      first = 0
-      gsub(/\\/, "\\\\")
-      gsub(/"/, "\\\"")
-      gsub(/\t/, "\\t")
-      gsub(/\r/, "\\r")
-      gsub(/\f/, "\\f")
-      gsub(/\b/, "\\b")
-      printf "%s", $0
+  LC_ALL=C _RNEX_JSON_IN="$1" awk '
+    BEGIN {
+      for (i = 1; i < 32; i++) {
+        ESC[sprintf("%c", i)] = sprintf("\\u%04x", i)
+      }
+      ESC["\""] = "\\\""
+      ESC["\\"] = "\\\\"
+      ESC["\b"] = "\\b"
+      ESC["\f"] = "\\f"
+      ESC["\n"] = "\\n"
+      ESC["\r"] = "\\r"
+      ESC["\t"] = "\\t"
+      s = ENVIRON["_RNEX_JSON_IN"]
+      n = length(s)
+      out = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        out = out ((c in ESC) ? ESC[c] : c)
+      }
+      printf "%s", out
     }
   '
 }
@@ -696,10 +769,16 @@ rnex_sdk_map_hook_event() {
 # @param file (string) - Path to settings.json file
 # @sideEffects Modifies or deletes the target file on disk
 # ============================================================================
-# Pure POSIX directory-based mutex for serializing settings.json read-modify-write
+# Pure POSIX directory-based mutex for serializing settings.json read-modify-write.
+# Delegates to shared rnex_lock_acquire/rnex_lock_release in lib/core.sh when loaded.
 _sdk_lock_acquire() {
   _sla_dir="$1"
-  mkdir -p "$(dirname "$_sla_dir")"
+  if command -v rnex_lock_acquire >/dev/null 2>&1; then
+    rnex_lock_acquire "$_sla_dir" 30
+    return $?
+  fi
+  mkdir -p "$(dirname -- "$_sla_dir")" || return 1
+  _sla_start="$(date +%s 2>/dev/null || printf '0')"
   _sla_attempts=0
   _sla_empty_hits=0
   _sla_dead_pid=""
@@ -712,20 +791,33 @@ _sdk_lock_acquire() {
       case "$_sla_holder" in
         *[!0-9]*|'') ;;
         *)
-          if ! kill -0 "$_sla_holder" 2>/dev/null; then
-            if [ "$_sla_holder" = "$_sla_dead_pid" ]; then
-              _sla_dead_hits=$((_sla_dead_hits + 1))
-            else
-              _sla_dead_pid="$_sla_holder"
-              _sla_dead_hits=1
-            fi
-            if [ "$_sla_dead_hits" -ge 2 ]; then
-              rm -f "$_sla_dir/pid" 2>/dev/null || true
-              rmdir "$_sla_dir" 2>/dev/null || true
-              _sla_dead_pid=""
-              _sla_dead_hits=0
-              continue
-            fi
+          _sla_kill_err=""
+          if ! _sla_kill_err="$(kill -0 "$_sla_holder" 2>&1)"; then
+            case "$_sla_kill_err" in
+              *[Pp]erm*|*EPERM*) ;;
+              *)
+                if [ "$_sla_holder" = "$_sla_dead_pid" ]; then
+                  _sla_dead_hits=$((_sla_dead_hits + 1))
+                else
+                  _sla_dead_pid="$_sla_holder"
+                  _sla_dead_hits=1
+                fi
+                if [ "$_sla_dead_hits" -ge 2 ]; then
+                  _sla_claim="${_sla_dir}.reclaim.$$.${_sla_attempts}"
+                  if mv "$_sla_dir" "$_sla_claim" 2>/dev/null; then
+                    _sla_c_pid="$(cat "$_sla_claim/pid" 2>/dev/null || true)"
+                    if [ -n "$_sla_c_pid" ] && kill -0 "$_sla_c_pid" 2>/dev/null; then
+                      mv "$_sla_claim" "$_sla_dir" 2>/dev/null || true
+                    else
+                      rm -rf "${_sla_claim:?}"
+                    fi
+                  fi
+                  _sla_dead_pid=""
+                  _sla_dead_hits=0
+                  continue
+                fi
+                ;;
+            esac
           fi
           ;;
       esac
@@ -734,21 +826,34 @@ _sdk_lock_acquire() {
       _sla_dead_hits=0
       _sla_empty_hits=$((_sla_empty_hits + 1))
       if [ "$_sla_empty_hits" -ge 20 ]; then
-        rmdir "$_sla_dir" 2>/dev/null || true
+        _sla_claim="${_sla_dir}.reclaim.$$.${_sla_attempts}"
+        if mv "$_sla_dir" "$_sla_claim" 2>/dev/null; then
+          _sla_c_pid="$(cat "$_sla_claim/pid" 2>/dev/null || true)"
+          if [ -n "$_sla_c_pid" ] && kill -0 "$_sla_c_pid" 2>/dev/null; then
+            mv "$_sla_claim" "$_sla_dir" 2>/dev/null || true
+          else
+            rm -rf "${_sla_claim:?}"
+          fi
+        fi
         _sla_empty_hits=0
         continue
       fi
+    fi
+    _sla_now="$(date +%s 2>/dev/null || printf '0')"
+    if [ "$_sla_start" -gt 0 ] && [ "$_sla_now" -ge $((_sla_start + 30)) ]; then
+      return 1
     fi
     if [ "$_sla_attempts" -ge 600 ]; then
       return 1
     fi
     sleep 0.05 2>/dev/null || sleep 1
   done
-  # Direct redirect (no command substitution) captures true OS PID even inside POSIX subshells
-  if ! sh -c 'echo "$PPID"' > "$_sla_dir/pid"; then
-    rm -f "$_sla_dir/pid" 2>/dev/null || true
-    rmdir "$_sla_dir" 2>/dev/null || true
-    return 1
+  if ! sh -c 'echo "$PPID"' > "$_sla_dir/pid" 2>/dev/null || [ ! -s "$_sla_dir/pid" ]; then
+    if ! printf '%s\n' "$$" > "$_sla_dir/pid"; then
+      rm -f "$_sla_dir/pid" 2>/dev/null || true
+      rmdir "$_sla_dir" 2>/dev/null || true
+      return 1
+    fi
   fi
   _SDK_LOCK_OWNER="$(cat "$_sla_dir/pid" 2>/dev/null || true)"
   return 0
@@ -756,6 +861,10 @@ _sdk_lock_acquire() {
 
 _sdk_lock_release() {
   _slr_dir="$1"
+  if command -v rnex_lock_release >/dev/null 2>&1; then
+    rnex_lock_release "$_slr_dir"
+    return $?
+  fi
   [ -d "$_slr_dir" ] || return 0
   _slr_holder="$(cat "$_slr_dir/pid" 2>/dev/null || true)"
   if [ -n "${_SDK_LOCK_OWNER:-}" ] && [ "$_slr_holder" = "$_SDK_LOCK_OWNER" ]; then
@@ -784,7 +893,7 @@ _sdk_clean_json_hooks_unlocked() {
     fi
     if ! awk '
       BEGIN {
-        in_str = 0; esc = 0; obj_d = 0; arr_d = 0; skip_h = 0; h_state = ""; h_d = 0; skip_c = 0; buf = ""
+        in_str = 0; esc = 0; obj_d = 0; arr_d = 0; skip_h = 0; h_state = ""; h_d = 0; skip_c = 0; had_prev_comma = 0; buf = ""
       }
       {
         len = length($0)
@@ -810,7 +919,8 @@ _sdk_clean_json_hooks_unlocked() {
             if (skip_h && h_state == "str" && !in_str) {
               skip_h = 0
               h_state = ""
-              skip_c = 1
+              if (!had_prev_comma) skip_c = 1
+              had_prev_comma = 0
               continue
             }
             if (!skip_h) buf = buf c
@@ -843,7 +953,11 @@ _sdk_clean_json_hooks_unlocked() {
               else if (c == "}") {
                 obj_d--
                 h_d--
-                if (h_d == 0) { skip_h = 0; h_state = ""; skip_c = 1 }
+                if (h_d == 0) {
+                  skip_h = 0; h_state = ""
+                  if (!had_prev_comma) skip_c = 1
+                  had_prev_comma = 0
+                }
               } else if (c == "[") { arr_d++ }
               else if (c == "]") { arr_d-- }
               continue
@@ -852,21 +966,30 @@ _sdk_clean_json_hooks_unlocked() {
               else if (c == "]") {
                 arr_d--
                 h_d--
-                if (h_d == 0) { skip_h = 0; h_state = ""; skip_c = 1 }
+                if (h_d == 0) {
+                  skip_h = 0; h_state = ""
+                  if (!had_prev_comma) skip_c = 1
+                  had_prev_comma = 0
+                }
               } else if (c == "{") { obj_d++ }
               else if (c == "}") { obj_d-- }
               continue
             } else if (h_state == "prim") {
               if (c == ",") {
-                skip_h = 0; h_state = ""; skip_c = 0
+                skip_h = 0; h_state = ""
+                if (had_prev_comma) buf = buf c
+                had_prev_comma = 0
                 continue
               } else if (c == "}") {
-                skip_h = 0; h_state = ""; skip_c = 0
+                skip_h = 0; h_state = ""
+                had_prev_comma = 0
                 obj_d--
                 buf = buf c
                 continue
               } else if (c == " " || c == "\t" || c == "\n" || c == "\r") {
-                skip_h = 0; h_state = ""; skip_c = 1
+                skip_h = 0; h_state = ""
+                if (!had_prev_comma) skip_c = 1
+                had_prev_comma = 0
                 continue
               }
               continue
@@ -893,14 +1016,24 @@ _sdk_clean_json_hooks_unlocked() {
           }
 
           if (obj_d == 1 && c == ":") {
-            match(buf, /"hooks"[ \t\r\n]*$/)
-            if (RSTART > 0) {
-              buf = substr(buf, 1, RSTART - 1)
-              sub(/[ \t\r\n]*$/, "", buf)
-              skip_h = 1
-              h_state = "init"
-              h_d = 0
-              continue
+            if (match(buf, /"hooks"[ \t\r\n]*$/)) {
+              prefix = substr(buf, 1, RSTART - 1)
+              trimmed_p = prefix
+              sub(/[ \t\r\n]*$/, "", trimmed_p)
+              last_ch = (length(trimmed_p) > 0) ? substr(trimmed_p, length(trimmed_p), 1) : ""
+              if (last_ch == "{" || last_ch == ",") {
+                if (last_ch == ",") {
+                  had_prev_comma = 1
+                  buf = substr(trimmed_p, 1, length(trimmed_p) - 1)
+                } else {
+                  had_prev_comma = 0
+                  buf = trimmed_p
+                }
+                skip_h = 1
+                h_state = "init"
+                h_d = 0
+                continue
+              }
             }
           }
 
@@ -909,8 +1042,6 @@ _sdk_clean_json_hooks_unlocked() {
         buf = buf "\n"
       }
       END {
-        gsub(/\{[ \t\r\n]*,/, "{", buf)
-        gsub(/,[ \t\r\n]*\}/, "}", buf)
         printf "%s", buf
       }
     ' "$_scjh_file" > "$_scjh_tmp"; then
@@ -1083,7 +1214,8 @@ _sdk_render_hooks_property_block() {
   for _tev in $_srh_events; do
     [ "$_first_ev" -eq 0 ] && printf ',\n'
     _first_ev=0
-    printf '    "%s": [\n' "$_tev"
+    _esc_ev="$(rnex_sdk_escape_json_string "$_tev")"
+    printf '    "%s": [\n' "$_esc_ev"
     if [ "$_srh_style" = "envelope" ]; then
       printf '      {\n'
       printf '        "hooks": [\n'
@@ -1171,7 +1303,9 @@ rnex_sdk_sync_provider_hooks() {
   for _sph_raw_ev in $_sph_events; do
     [ -n "$_sph_raw_ev" ] || continue
     _sph_mapped_ev="$(rnex_sdk_map_hook_event "$_sph_provider" "$_sph_raw_ev")"
-    [ -n "$_sph_mapped_ev" ] || continue
+    case "$_sph_mapped_ev" in
+      ''|*[!a-zA-Z0-9_.-]*|.|..|*..*|-*) continue ;;
+    esac
 
     _sph_cmds=""
     if command -v rnex_yaml_get_plugin_hook_commands >/dev/null 2>&1; then
@@ -1760,32 +1894,44 @@ rnex_sdk_register_gitignore_entries() {
     _srge_pdir="$_sdk_ws/.rnex/plugins/$_srge_plugin"
     _srge_file="$_srge_pdir/.gitignore_entries"
 
+    _srge_lock="$_sdk_ws/.rnex/tmp/gitignore.lock"
+    _sdk_lock_acquire "$_srge_lock" || exit 1
+    _srge_rc=0
     if [ $# -eq 0 ]; then
       rm -f "$_srge_file"
     else
-      mkdir -p "$_srge_pdir" || exit 1
-      _srge_tmp="$_srge_pdir/.tmp.gitignore_entries.$$"
+      mkdir -p "$_srge_pdir" || { _sdk_lock_release "$_srge_lock"; exit 1; }
+      _srge_tmp="$(mktemp "$_srge_pdir/.tmp.gitignore_entries.XXXXXX")" || { _sdk_lock_release "$_srge_lock"; exit 1; }
       : > "$_srge_tmp"
       for _srge_item in "$@"; do
         [ -n "$_srge_item" ] || continue
         printf '%s\n' "$_srge_item" >> "$_srge_tmp"
       done
-      awk '!seen[$0]++' "$_srge_tmp" > "${_srge_tmp}.dedup" && mv "${_srge_tmp}.dedup" "$_srge_tmp"
-      if [ -f "$_srge_file" ] && cmp -s "$_srge_tmp" "$_srge_file"; then
-        rm -f "$_srge_tmp"
+      _srge_dedup="${_srge_tmp}.dedup"
+      if awk '!seen[$0]++' "$_srge_tmp" > "$_srge_dedup" && mv "$_srge_dedup" "$_srge_tmp"; then
+        if [ -f "$_srge_file" ] && cmp -s "$_srge_tmp" "$_srge_file"; then
+          rm -f "$_srge_tmp"
+        else
+          mv "$_srge_tmp" "$_srge_file" || { rm -f "$_srge_tmp"; _srge_rc=1; }
+        fi
       else
-        mv "$_srge_tmp" "$_srge_file"
+        rm -f "$_srge_tmp" "$_srge_dedup"
+        _srge_rc=1
       fi
     fi
 
-    if ! command -v reconcile_gitignore >/dev/null 2>&1 && [ -n "${RNEX_LIB_DIR:-}" ] && [ -f "$RNEX_LIB_DIR/ai.sh" ]; then
-      # shellcheck source=/dev/null
-      . "$RNEX_LIB_DIR/ai.sh" 2>/dev/null || true
+    if [ "$_srge_rc" -eq 0 ]; then
+      if ! command -v reconcile_gitignore >/dev/null 2>&1 && [ -n "${RNEX_LIB_DIR:-}" ] && [ -f "$RNEX_LIB_DIR/ai.sh" ]; then
+        # shellcheck source=/dev/null
+        . "$RNEX_LIB_DIR/ai.sh" 2>/dev/null || true
+      fi
+      if command -v reconcile_gitignore >/dev/null 2>&1; then
+        NEXUS_DIR="$_sdk_ws" WORKSPACE_YAML="$_sdk_wy" WORKSPACE_LOCAL_YAML="$_sdk_wly" \
+          _sync_quiet=1 reconcile_gitignore "$_sdk_ws" || _srge_rc=$?
+      fi
     fi
-    if command -v reconcile_gitignore >/dev/null 2>&1; then
-      NEXUS_DIR="$_sdk_ws" WORKSPACE_YAML="$_sdk_wy" WORKSPACE_LOCAL_YAML="$_sdk_wly" \
-        _sync_quiet=1 reconcile_gitignore "$_sdk_ws"
-    fi
+    _sdk_lock_release "$_srge_lock"
+    exit "$_srge_rc"
   )
 }
 

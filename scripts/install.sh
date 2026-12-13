@@ -21,17 +21,34 @@ TAR_URL="${RNEX_TAR_URL:-https://github.com/unoxen/repo-nexus/archive/refs/heads
 INSTALL_DIR="${RNEX_INSTALL_DIR:-$HOME/.local/share/repo-nexus}"
 BIN_DIR="${RNEX_BIN_DIR:-$HOME/.local/bin}"
 
+case "$INSTALL_DIR" in
+  ""|"/"|"$HOME")
+    printf 'Error: Refusing unsafe INSTALL_DIR "%s"\n' "$INSTALL_DIR" >&2
+    exit 1
+    ;;
+esac
+
 printf '\n%b==>%b Installing Repo Nexus (rnex)...\n' "$_C" "$_NC"
 
 mkdir -p "$INSTALL_DIR" "$BIN_DIR"
+INSTALL_DIR="$(cd -P -- "$INSTALL_DIR" 2>/dev/null && pwd -P)"
+BIN_DIR="$(cd -P -- "$BIN_DIR" 2>/dev/null && pwd -P)"
+case "$INSTALL_DIR" in
+  ""|"/"|"$HOME")
+    printf 'Error: Refusing unsafe canonical INSTALL_DIR "%s"\n' "$INSTALL_DIR" >&2
+    exit 1
+    ;;
+esac
 
 _tmp_dir="$(mktemp -d)"
-trap 'rm -rf "${_tmp_dir:?}"' EXIT INT TERM
+trap 'rm -rf "${_tmp_dir:?}"' EXIT
+trap 'rm -rf "${_tmp_dir:?}"; exit 130' INT
+trap 'rm -rf "${_tmp_dir:?}"; exit 143' TERM
 _src_dir="$_tmp_dir/src"
 
 _script_root=""
-if [ -z "${RNEX_REPO_URL:-}" ] && [ -z "${RNEX_TAR_URL:-}" ] && [ "${RNEX_FORCE_TAR:-0}" -ne 1 ]; then
-  _cand_root="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd -P || true)"
+if [ -z "${RNEX_REPO_URL:-}" ] && [ -z "${RNEX_TAR_URL:-}" ] && [ "${RNEX_FORCE_TAR:-0}" != "1" ] && [ -f "$0" ]; then
+  _cand_root="$(cd -P -- "$(dirname -- "$0")/.." 2>/dev/null && pwd -P || true)"
   if [ -n "$_cand_root" ] && [ -f "$_cand_root/rnex" ] && [ -f "$_cand_root/lib/core.sh" ]; then
     _script_root="$_cand_root"
   fi
@@ -39,16 +56,24 @@ fi
 
 _need_tar=0
 if [ -n "${RNEX_INSTALL_SRC_DIR:-}" ] && [ -d "$RNEX_INSTALL_SRC_DIR" ]; then
-  _src_dir="$RNEX_INSTALL_SRC_DIR"
+  _src_dir="$(cd -P -- "$RNEX_INSTALL_SRC_DIR" 2>/dev/null && pwd -P)"
 elif [ -d "$REPO_URL" ]; then
-  _src_dir="$REPO_URL"
+  _src_dir="$(cd -P -- "$REPO_URL" 2>/dev/null && pwd -P)"
 elif [ -n "$_script_root" ]; then
   _src_dir="$_script_root"
-elif [ "${RNEX_FORCE_TAR:-0}" -ne 1 ] && command -v git >/dev/null 2>&1; then
+elif [ "${RNEX_FORCE_TAR:-0}" != "1" ] && command -v git >/dev/null 2>&1; then
   printf '    %bFetching runtime assets via git...%b\n' "$_DIM" "$_NC"
-  _clone_url="${REPO_URL%.git}.git"
-  if ! git clone -c core.hooksPath=/dev/null --depth 1 --quiet "$_clone_url" "$_src_dir" 2>/dev/null; then
+  _clean_repo_url="${REPO_URL%/}"
+  case "$_clean_repo_url" in
+    -*) printf 'Error: Refusing unsafe REPO_URL "%s"\n' "$REPO_URL" >&2; exit 1 ;;
+  esac
+  _clone_url="${_clean_repo_url%.git}.git"
+  if ! git clone -c core.hooksPath=/dev/null --depth 1 --quiet -- "$_clone_url" "$_src_dir" 2>/dev/null; then
     rm -rf "${_src_dir:?}"
+    if [ -n "${RNEX_REPO_URL:-}" ] && [ -z "${RNEX_TAR_URL:-}" ]; then
+      printf 'Error: Failed to clone custom RNEX_REPO_URL "%s".\n' "$RNEX_REPO_URL" >&2
+      exit 1
+    fi
     _need_tar=1
   fi
 else
@@ -57,13 +82,16 @@ fi
 
 if [ "$_need_tar" -eq 1 ]; then
   printf '    %bDownloading latest archive via curl/wget...%b\n' "$_DIM" "$_NC"
+  case "$TAR_URL" in
+    -*) printf 'Error: Refusing unsafe TAR_URL "%s"\n' "$TAR_URL" >&2; exit 1 ;;
+  esac
   _tmp_tar="$_tmp_dir/repo.tar.gz"
   if [ -f "$TAR_URL" ]; then
-    cp "$TAR_URL" "$_tmp_tar"
+    cp -- "$TAR_URL" "$_tmp_tar"
   elif command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$TAR_URL" -o "$_tmp_tar"
+    curl -fsSL --connect-timeout 15 --max-time 120 -o "$_tmp_tar" -- "$TAR_URL"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$_tmp_tar" "$TAR_URL"
+    wget -T 30 -O "$_tmp_tar" -- "$TAR_URL"
   else
     printf 'Error: curl, wget, or git is required to install Repo Nexus.\n' >&2
     exit 1
@@ -72,17 +100,42 @@ if [ "$_need_tar" -eq 1 ]; then
   tar -xzf "$_tmp_tar" -C "$_src_dir" --strip-components=1
 fi
 
+if [ ! -f "$_src_dir/rnex" ] || [ ! -f "$_src_dir/lib/core.sh" ]; then
+  printf 'Error: Source directory "%s" is missing rnex or lib/core.sh.\n' "$_src_dir" >&2
+  exit 1
+fi
+
+case "$_src_dir" in
+  "$INSTALL_DIR"/*)
+    printf 'Error: Refusing INSTALL_DIR "%s" that is an ancestor of source "%s".\n' "$INSTALL_DIR" "$_src_dir" >&2
+    exit 1
+    ;;
+esac
+
 if [ "$_src_dir" != "$INSTALL_DIR" ]; then
-  rm -rf "${INSTALL_DIR:?}"
-  mkdir -p "$INSTALL_DIR"
-  cp "$_src_dir/rnex" "$INSTALL_DIR/rnex"
-  [ -f "$_src_dir/package.json" ] && cp "$_src_dir/package.json" "$INSTALL_DIR/package.json"
+  _stage_dir="$_tmp_dir/stage"
+  mkdir -p "$_stage_dir"
+  cp "$_src_dir/rnex" "$_stage_dir/rnex"
+  [ -f "$_src_dir/package.json" ] && cp "$_src_dir/package.json" "$_stage_dir/package.json"
   for _asset in lib templates plugins skills; do
     if [ -d "$_src_dir/$_asset" ]; then
-      cp -R "$_src_dir/$_asset" "$INSTALL_DIR/$_asset"
+      cp -R "$_src_dir/$_asset" "$_stage_dir/$_asset"
     fi
   done
-  rm -rf "${INSTALL_DIR:?}/plugins"/*/tests 2>/dev/null || true
+  rm -rf "${_stage_dir:?}/plugins"/*/tests 2>/dev/null || true
+
+  # Replace only managed runtime assets inside INSTALL_DIR after staging succeeds
+  rm -rf "${INSTALL_DIR:?}/docs" "${INSTALL_DIR:?}/editors" \
+         "${INSTALL_DIR:?}/lib" "${INSTALL_DIR:?}/templates" \
+         "${INSTALL_DIR:?}/plugins" "${INSTALL_DIR:?}/skills" \
+         "${INSTALL_DIR:?}/rnex" "${INSTALL_DIR:?}/package.json"
+  cp "$_stage_dir/rnex" "$INSTALL_DIR/rnex"
+  [ -f "$_stage_dir/package.json" ] && cp "$_stage_dir/package.json" "$INSTALL_DIR/package.json"
+  for _asset in lib templates plugins skills; do
+    if [ -d "$_stage_dir/$_asset" ]; then
+      cp -R "$_stage_dir/$_asset" "$INSTALL_DIR/$_asset"
+    fi
+  done
 fi
 rm -rf "${_tmp_dir:?}"
 

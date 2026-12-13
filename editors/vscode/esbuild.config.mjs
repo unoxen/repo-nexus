@@ -94,7 +94,7 @@ function createEsbuildOptions(config) {
     external: [...config.externalModules],
     minify: true,
     sourcemap: config.enableSourcemap,
-    legalComments: 'none',
+    legalComments: 'linked',
     logLevel: 'info',
   };
 }

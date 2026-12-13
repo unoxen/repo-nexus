@@ -124,9 +124,18 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Run ShellCheck
-        uses: ludeeus/action-shellcheck@master
-        with:
-          scandir: '.'
+        run: |
+          set -eu
+          shellcheck -s sh \
+            rnex \
+            lib/*.sh \
+            lib/commands/*.sh \
+            scripts/*.sh \
+            scripts/githooks/* \
+            plugins/*/*.sh \
+            plugins/*/*/*.sh \
+            tests/*.sh \
+            tests/suites/*.sh
 
   test:
     name: Automated Tests (${{ matrix.os }})
@@ -150,13 +159,15 @@ jobs:
   publish:
     name: Publish to npm & GitHub Packages
     needs: [changes, lint, test]
+    concurrency:
+      group: ci-publish
+      cancel-in-progress: false
     if: >-
       needs.changes.outputs.cli_changed == 'true' &&
       github.event_name == 'push' &&
       (
         github.ref == 'refs/heads/main' ||
-        github.ref == 'refs/heads/master' ||
-        (startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/vscode-'))
+        github.ref == 'refs/heads/master'
       )
     runs-on: ubuntu-latest
     permissions:
@@ -220,9 +231,9 @@ jobs:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Update npm CLI
+      - name: Update npm CLI (pinned for npm stage publish)
         if: steps.publish_guard.outputs.eligible == 'true'
-        run: npm install -g npm@latest
+        run: npm install -g npm@11.15.0
 
       - name: Check and Stage Publish to npm
         if: steps.publish_guard.outputs.eligible == 'true'
@@ -246,35 +257,13 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GPR_OWNER: ${{ github.repository_owner }}
         run: |
-          OWNER=$(echo "${GPR_OWNER:-unoxen}" | tr '[:upper:]' '[:lower:]')
+          set -eu
+          OWNER="$(printf '%s' "${GPR_OWNER:-unoxen}" | tr '[:upper:]' '[:lower:]')"
           echo "Configuring GitHub Packages registry for @${OWNER}..."
-          npm config set @${OWNER}:registry=https://npm.pkg.github.com
-          npm config set //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
-
-          CURRENT_COMMIT=$(git rev-parse HEAD)
-
-          # Backfill any missing CLI tagged versions (v[0-9]*; never vscode-v*) to GitHub Packages
-          for TAG in $(git tag -l "v[0-9]*" --sort=version:refname); do
-            printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$' || continue
-            TAG_VER="${TAG#v}"
-            echo "Checking if @${OWNER}/repo-nexus@${TAG_VER} is published on GitHub Packages..."
-            GPR_VER=$(npm view "@${OWNER}/repo-nexus@${TAG_VER}" version --registry=https://npm.pkg.github.com 2>/dev/null || true)
-            if [ "$GPR_VER" != "$TAG_VER" ]; then
-              echo "Publishing missing version ${TAG_VER} (${TAG}) to GitHub Packages..."
-              git checkout -f "$TAG" -q
-              node -e '
-                const pkg = require("./package.json");
-                const owner = (process.env.GPR_OWNER || "unoxen").toLowerCase();
-                pkg.name = `@${owner}/repo-nexus`;
-                pkg.publishConfig = { registry: "https://npm.pkg.github.com" };
-                require("fs").writeFileSync("./package.json", JSON.stringify(pkg, null, 2) + "\n");
-              '
-              npm publish --registry=https://npm.pkg.github.com --tag "v${TAG_VER}" || echo "Skipping ${TAG_VER}..."
-              git checkout -f "$CURRENT_COMMIT" -q
-            fi
-          done
-
-          git checkout -f "$CURRENT_COMMIT" -q
+          {
+            printf '@%s:registry=https://npm.pkg.github.com\n' "$OWNER"
+            printf '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n'
+          } > .npmrc
 
           # Scope and publish current HEAD version if not already published
           node -e '
@@ -285,13 +274,13 @@ jobs:
             require("fs").writeFileSync("./package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
 
-          PKG_VERSION=$(node -p "require('./package.json').version")
+          PKG_VERSION="$(node -p "require('./package.json').version")"
           echo "Checking if @${OWNER}/repo-nexus@${PKG_VERSION} is already published on GitHub Packages..."
-          GPR_VERSION=$(npm view "@${OWNER}/repo-nexus@${PKG_VERSION}" version --registry=https://npm.pkg.github.com 2>/dev/null || true)
+          GPR_VERSION="$(npm view "@${OWNER}/repo-nexus@${PKG_VERSION}" version --registry=https://npm.pkg.github.com 2>/dev/null || true)"
 
           if [ "$GPR_VERSION" = "$PKG_VERSION" ]; then
             echo "Version ${PKG_VERSION} of @${OWNER}/repo-nexus is already published on GitHub Packages. Skipping."
           else
             echo "Publishing @${OWNER}/repo-nexus@${PKG_VERSION} to GitHub Packages..."
-            npm publish --registry=https://npm.pkg.github.com
+            npm publish --registry=https://npm.pkg.github.com --ignore-scripts
           fi

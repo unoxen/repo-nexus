@@ -146,31 +146,36 @@ reconcile_gitignore() {
   [ -n "$_active_repos_dir" ] || _active_repos_dir="repos"
 
   if [ ! -f "$_gi" ]; then
-    mv "$_sec_tmp" "$_gi"
+    rnex_atomic_write_file "$_gi" "$_sec_tmp"
     log_ok "Created .gitignore (ignoring ${_active_repos_dir}/, recursive .rnex directories, and $RNEX_LOCAL_CONFIG_FILE)"
   else
-    # 1. If delimited section exists, replace it in-place with the newly synced section
+    # 1. If delimited section exists (with BOTH START and END markers), replace it in-place
     if grep -qFx -- "$GITIGNORE_MARKER_START" "$_gi" 2>/dev/null; then
-      _tmp="$(mktemp)"
-      awk -v s="$GITIGNORE_MARKER_START" -v e="$GITIGNORE_MARKER_END" -v src="$_sec_tmp" '
-        $0 == s {
-          in_b = 1
-          while ((getline line < src) > 0) print line
-          close(src)
-          next
-        }
-        $0 == e {
-          in_b = 0
-          next
-        }
-        !in_b { print }
-      ' "$_gi" > "$_tmp"
-      if cmp -s "$_tmp" "$_gi"; then
-        rm -f "$_tmp"
+      if ! grep -qFx -- "$GITIGNORE_MARKER_END" "$_gi" 2>/dev/null; then
+        log_warn "Found $GITIGNORE_MARKER_START without matching $GITIGNORE_MARKER_END in .gitignore; skipping overwrite to protect user rules"
+        rm -f "$_sec_tmp"
       else
-        mv "$_tmp" "$_gi"
+        _tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi")" || { rm -f "$_sec_tmp"; return 1; }
+        awk -v s="$GITIGNORE_MARKER_START" -v e="$GITIGNORE_MARKER_END" -v src="$_sec_tmp" '
+          $0 == s {
+            in_b = 1
+            while ((getline line < src) > 0) print line
+            close(src)
+            next
+          }
+          $0 == e {
+            in_b = 0
+            next
+          }
+          !in_b { print }
+        ' "$_gi" > "$_tmp"
+        if cmp -s "$_tmp" "$_gi"; then
+          rm -f "$_tmp"
+        else
+          rnex_atomic_write_file "$_gi" "$_tmp"
+        fi
+        rm -f "$_sec_tmp"
       fi
-      rm -f "$_sec_tmp"
     else
       # 2. Append managed section to existing user .gitignore
       _user_tmp="$(mktemp)"
@@ -372,10 +377,11 @@ EOF
     _rai_proj_ai="$_rai_dir/.rnex/plugins/$_rai_p/$_rai_plugin_ai_fn"
 
     _rai_pdir=""
-    if [ -d "$_rai_dir/plugins/$_rai_p" ]; then
-      _rai_pdir="$_rai_dir/plugins/$_rai_p"
-    elif command -v plugin_resolve_dir >/dev/null 2>&1; then
+    if command -v plugin_resolve_dir >/dev/null 2>&1; then
       _rai_pdir="$(plugin_resolve_dir "$_rai_p" 2>/dev/null || true)"
+    fi
+    if [ -z "$_rai_pdir" ] && [ -d "$_rai_dir/plugins/$_rai_p" ]; then
+      _rai_pdir="$_rai_dir/plugins/$_rai_p"
     fi
 
     if [ -n "$_rai_pdir" ] && [ -d "$_rai_pdir" ]; then
@@ -452,9 +458,11 @@ EOF
       continue
     fi
 
-    # Determine mode: read-only if explicitly truthy, otherwise read-write
+    # Determine mode: read-only if explicitly truthy or mode/access alias, otherwise read-write
     _mode="read-write"
-    if is_truthy "$(yaml_get_merged_repo_field "$_r" "readonly" "false")"; then
+    if command -v repo_is_readonly >/dev/null 2>&1; then
+      repo_is_readonly "$_r" && _mode="read-only"
+    elif is_truthy "$(yaml_get_merged_repo_field "$_r" "readonly" "false")"; then
       _mode="read-only"
     fi
 

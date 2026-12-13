@@ -12,7 +12,7 @@ cmd_repo() {
   case "$_subcmd" in
     add)
       _repo_add_cloned=0
-      run_hook "before_repo_add" "$@"
+      run_hook "before_repo_add" "$@" || return $?
       cmd_repo_add "$@"
       _rc=$?
       if [ "$_rc" -eq 0 ]; then
@@ -29,7 +29,7 @@ cmd_repo() {
           *) export RNEX_REPO_NAME="$_arg"; break ;;
         esac
       done
-      run_hook "before_repo_remove" "$@"
+      run_hook "before_repo_remove" "$@" || return $?
       cmd_repo_remove "$@"
       _rc=$?
       if [ "$_rc" -eq 0 ]; then
@@ -45,7 +45,7 @@ cmd_repo() {
           *) export RNEX_REPO_NAME="$_arg"; break ;;
         esac
       done
-      run_hook "before_repo_set" "$@"
+      run_hook "before_repo_set" "$@" || return $?
       cmd_repo_set "$@"
       _rc=$?
       if [ "$_rc" -eq 0 ]; then
@@ -56,7 +56,7 @@ cmd_repo() {
       ;;
     clone)
       [ $# -gt 0 ] && export RNEX_REPO_NAME="$1"
-      run_hook "before_clone" "$@"
+      run_hook "before_clone" "$@" || return $?
       cmd_repo_clone "$@"
       _rc=$?
       if [ "$_rc" -eq 0 ]; then
@@ -69,7 +69,7 @@ cmd_repo() {
       cmd_repo_status "$@"
       ;;
     exec)
-      run_hook "before_exec" "$@"
+      run_hook "before_exec" "$@" || return $?
       cmd_repo_exec "$@"
       _rc=$?
       run_hook "after_exec" "$@"
@@ -184,11 +184,21 @@ cmd_repo_add() {
   ensure_repos_dir
   _target_dir="$(resolve_repo_path "$_name")"
   validate_repo_target_path "$_target_dir" "$NEXUS_DIR" || die "Refusing to target repository path outside workspace: $_target_dir"
+  [ ! -L "$_target_dir" ] || die "Refusing to clone into symbolic link target: $_target_dir"
+
+  # Fail fast on duplicate team registration before cloning onto disk
+  if [ "$_is_local" -eq 0 ] && _yaml_list_repos_from_file "$WORKSPACE_YAML" | grep -Fxq -- "$_name" 2>/dev/null; then
+    _existing_url="$(_yaml_get_from_file "$WORKSPACE_YAML" "$_name" "url")"
+    [ -n "$_existing_url" ] || _existing_url="$(_yaml_get_from_file "$WORKSPACE_YAML" "$_name" "path")"
+    if [ -n "$_existing_url" ]; then
+      die "Repo '$_name' is already registered in $(basename "$WORKSPACE_YAML")"
+    fi
+  fi
 
   # Clone repo into destination if enabled and not already cloned
   _repo_add_cloned=0
   if [ "$_enabled" = "true" ] && [ ! -d "$_target_dir" ]; then
-    run_hook "before_clone" "$_name"
+    run_hook "before_clone" "$_name" || return $?
     if ! git_clone_member_repo "$_name" "$_url" "$_target_dir" "$_branch"; then
       if [ -n "$_branch" ]; then
         die "Failed to clone repository from $_url (branch: $_branch)"
@@ -264,7 +274,7 @@ cmd_repo_remove() {
   _target_dir="$(resolve_repo_path "$_name")"
   _ws_root="$(strip_trailing_slashes "${NEXUS_DIR:-${RNEX_ROOT:-.}}")"
   _clean_target="$(strip_trailing_slashes "$_target_dir")"
-  validate_repo_target_path "$_clean_target" "$_ws_root" || die "Refusing to remove repository path outside workspace: $_clean_target"
+  validate_repo_target_path "$_clean_target" "$_ws_root" 1 || die "Refusing to remove repository path outside workspace: $_clean_target"
 
   yaml_remove_repo "$_name"
 
@@ -316,6 +326,7 @@ cmd_repo_set() {
   done
 
   [ -n "$_name" ] || die "Usage: rnex repo set <name> [--enable|--disable] [--readonly|--readwrite] [--global|--local]"
+  validate_repo_name "$_name" || die "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
   yaml_has_repo "$_name" || die "Repo '$_name' is not registered"
   [ -n "$_enable_val" ] || [ -n "$_ro_val" ] || die "Specify at least one setting to change (--enable/--disable, --readonly/--readwrite)"
 
@@ -361,16 +372,15 @@ cmd_repo_clone() {
   yaml_has_repo "$_name" || die "Repo '$_name' is not registered in configuration"
 
   _url="$(yaml_get "$_name" "url")"
-  [ -n "$_url" ] || _url="$(yaml_get "$_name" "path")"
   [ -n "$_url" ] || die "Repo '$_name' has no Git URL declared in configuration"
 
   ensure_repos_dir
   _dest="$(resolve_repo_path "$_name")"
   validate_repo_target_path "$_dest" "$NEXUS_DIR" || die "Refusing to clone repository into path outside workspace: $_dest"
-  if [ -d "$_dest/.git" ]; then
+  if [ -e "$_dest/.git" ]; then
     log_ok "Repo '$_name' is already present at $_dest"
     return 0
-  elif [ -e "$_dest" ]; then
+  elif [ -e "$_dest" ] || [ -L "$_dest" ]; then
     die "Destination $_dest already exists but is not a Git repo"
   fi
 
@@ -390,11 +400,12 @@ cmd_repo_status() {
   require_workspace
   [ $# -gt 0 ] || die "Usage: rnex repo status <name>"
   _name="$1"
+  validate_repo_name "$_name" || die "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
   yaml_has_repo "$_name" || die "Repo '$_name' is not registered"
 
   _url="$(yaml_get "$_name" "url")"
-  [ -n "$_url" ] || _url="$(yaml_get "$_name" "path")"
   _dest="$(resolve_repo_path "$_name")"
+  validate_repo_target_path "$_dest" "$NEXUS_DIR" || die "Refusing to inspect repository path outside workspace: $_dest"
   _en="enabled"
   yaml_repo_enabled "$_name" || _en="disabled"
   _ro="false"
@@ -428,9 +439,13 @@ cmd_repo_exec() {
   [ $# -ge 2 ] || die "Usage: rnex repo exec <name> <command...>"
   _name="$1"
   shift
+  [ "${1:-}" = "--" ] && shift
+  [ $# -gt 0 ] || die "Usage: rnex repo exec <name> <command...>"
+  validate_repo_name "$_name" || die "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
   yaml_has_repo "$_name" || die "Repo '$_name' is not registered"
 
   _repo_dir="$(resolve_repo_path "$_name")"
+  validate_repo_target_path "$_repo_dir" "$NEXUS_DIR" || die "Refusing to execute command outside workspace: $_repo_dir"
   [ -d "$_repo_dir" ] || die "Repo '$_name' is not cloned yet at $_repo_dir"
 
   _b="$(get_repo_active_branch "$_repo_dir")"
@@ -442,7 +457,12 @@ cmd_repo_exec() {
     RNEX_REPO_PATH="$_repo_dir"
     RNEX_REPO_BRANCH="$_b"
     export RNEX_REPO_NAME RNEX_REPO_PATH RNEX_REPO_BRANCH
-    cd "$_repo_dir" && eval "$_cmd"
+    cd "$_repo_dir" || exit 1
+    if [ $# -eq 1 ]; then
+      eval "$1"
+    else
+      "$@"
+    fi
   )
 }
 
@@ -469,7 +489,6 @@ cmd_clone() {
     fi
 
     _url="$(yaml_get "$_name" "url")"
-    [ -n "$_url" ] || _url="$(yaml_get "$_name" "path")"
 
     if [ -z "$_url" ]; then
       log_warn "Repo '$_name' has no Git URL declared in configuration"
@@ -487,9 +506,9 @@ cmd_clone() {
       _clone_rc=1
       continue
     fi
-    if [ -d "$_dest/.git" ]; then
+    if [ -e "$_dest/.git" ]; then
       log_ok "Repo '$_name' is already present at $_dest"
-    elif [ -e "$_dest" ]; then
+    elif [ -e "$_dest" ] || [ -L "$_dest" ]; then
       log_warn "Destination $_dest already exists but is not a Git repo"
     else
       _branch="$(yaml_get_repo_branch "$_name")"
@@ -497,6 +516,7 @@ cmd_clone() {
         log_ok "Successfully cloned '$_name'"
       else
         log_err "Failed to clone '$_name' from $_url"
+        _clone_rc=1
       fi
     fi
   done <<EOF_CLONE_REPOS
@@ -511,6 +531,7 @@ EOF_CLONE_REPOS
 # Propagates non-zero exit codes if any repository command fails.
 cmd_exec() {
   require_workspace
+  [ "${1:-}" = "--" ] && shift
   [ $# -gt 0 ] || die "Usage: rnex exec <command...>"
 
   _cmd="$*"
@@ -519,13 +540,25 @@ cmd_exec() {
 
   _has_failure=0
   _last_rc=0
-  for _name in $_all_repos; do
+  while IFS= read -r _name || [ -n "$_name" ]; do
     [ -n "$_name" ] || continue
     if ! yaml_repo_enabled "$_name"; then
       continue
     fi
 
+    if ! validate_repo_name "$_name"; then
+      log_err "Invalid repository name '$_name' — skipping"
+      _has_failure=1
+      _last_rc=1
+      continue
+    fi
     _repo_dir="$(resolve_repo_path "$_name")"
+    if ! validate_repo_target_path "$_repo_dir" "$NEXUS_DIR"; then
+      log_err "Refusing to execute command outside workspace for '$_name': $_repo_dir"
+      _has_failure=1
+      _last_rc=1
+      continue
+    fi
     if [ ! -d "$_repo_dir" ]; then
       log_warn "Repo '$_name' is not cloned yet — skipping (run 'rnex clone' or 'rnex repo clone $_name')"
       continue
@@ -539,7 +572,12 @@ cmd_exec() {
       RNEX_REPO_PATH="$_repo_dir"
       RNEX_REPO_BRANCH="$_b"
       export RNEX_REPO_NAME RNEX_REPO_PATH RNEX_REPO_BRANCH
-      cd "$_repo_dir" && eval "$_cmd"
+      cd "$_repo_dir" || exit 1
+      if [ $# -eq 1 ]; then
+        eval "$1"
+      else
+        "$@"
+      fi
     ); then
       printf '%b[✓] %s succeeded%b\n' "$_G" "$_name" "$_NC"
     else
@@ -549,7 +587,9 @@ cmd_exec() {
       _last_rc=$_rc
       printf '%b[✗] %s failed (exit %s)%b\n' "$_R" "$_name" "$_rc" "$_NC"
     fi
-  done
+  done <<EOF_EXEC_REPOS
+$_all_repos
+EOF_EXEC_REPOS
   printf '\n'
   if [ "$_has_failure" -ne 0 ]; then
     return "$_last_rc"

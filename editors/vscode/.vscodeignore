@@ -7,4 +7,5 @@
 !README.md
 !CHANGELOG.md
 !LICENSE
-!dist/**
+!dist/extension.js
+dist/**/*.map

@@ -20,3 +20,6 @@ TODO.md
 
 # Product Requirements Document
 PRD.md
+
+# Exported AI prompt history files
+*.history.md

@@ -18,11 +18,9 @@ export default defineConfig({
     },
 
     head: [
-      ['link', { rel: 'canonical', href: 'https://unoxen.github.io/repo-nexus/' }],
       ['meta', { property: 'og:type', content: 'website' }],
       ['meta', { property: 'og:title', content: 'Repo Nexus (rnex) - Virtual Meta Repository & Nexus Repository (Meta Repo / Nexus Repo)' }],
       ['meta', { property: 'og:description', content: 'Lightweight Virtual Meta Repository (meta repo) and Nexus Repository (nexus repo) manager with auto-synced AI context (no git submodules)' }],
-      ['meta', { property: 'og:url', content: 'https://unoxen.github.io/repo-nexus/' }],
       ['meta', { name: 'keywords', content: 'nexus repository, meta repository, nexus repo, meta repo, virtual meta repository, virtual meta-repo, multi-repo workspace, repo nexus, rnex' }],
       [
         'script',
@@ -41,12 +39,23 @@ export default defineConfig({
         })
       ],
       ['meta', { name: 'theme-color', content: '#10b981' }],
-      ['meta', { name: 'og:site_name', content: 'Repo Nexus (rnex)' }],
+      ['meta', { property: 'og:site_name', content: 'Repo Nexus (rnex)' }],
       ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
       ['meta', { name: 'twitter:title', content: 'Repo Nexus (rnex) - Virtual Meta Repository & Nexus Repository (Meta Repo / Nexus Repo)' }],
       ['meta', { name: 'twitter:description', content: 'Lightweight Virtual Meta Repository (meta repo) and Nexus Repository (nexus repo) manager with auto-synced AI context (no git submodules)' }],
       ['link', { rel: 'icon', type: 'image/png', href: `${base}logo.png` }]
     ],
+
+    transformHead({ pageData }) {
+      const cleanPath = pageData.relativePath
+        .replace(/(^|\/)index\.md$/, '$1')
+        .replace(/\.md$/, '')
+      const canonicalUrl = `https://unoxen.github.io/repo-nexus/${cleanPath}`
+      return [
+        ['link', { rel: 'canonical', href: canonicalUrl }],
+        ['meta', { property: 'og:url', content: canonicalUrl }]
+      ]
+    },
 
     markdown: {
       lineNumbers: true

@@ -160,8 +160,21 @@ printf "\n# Custom Copilot Rules\n1. Do not hallucinate.\n" >> "$TEST_COPILOT_WS
 grep -q "# Custom Copilot Rules" "$TEST_COPILOT_WS/.github/copilot-instructions.md" || { fail "Custom rules lost on sync"; exit 1; }
 [ -f "$TEST_COPILOT_WS/.github/skills/user-authored-skill/SKILL.md" ] || { fail "User-authored skill lost on sync"; exit 1; }
 
+cat <<'EOF_CFG_DIS' > "$TEST_COPILOT_WS/rnex.yaml"
+plugins:
+  copilot:
+    skills: true
+    hooks:
+      SessionStart:
+        - "rnex sync --quiet"
+repos:
+EOF_CFG_DIS
+(cd "$TEST_COPILOT_WS" && ./rnex sync -y >/dev/null)
+assert_json_valid "$TEST_COPILOT_WS/.github/hooks/rnex.json" || exit 1
+
 # Disable copilot plugin
 (cd "$TEST_COPILOT_WS" && ./rnex plugin disable copilot >/dev/null)
+[ ! -f "$TEST_COPILOT_WS/.github/hooks/rnex.json" ] || { fail ".github/hooks/rnex.json was not cleaned on disable"; exit 1; }
 
 # Verify plugin-owned skills are removed but user skills remain
 [ ! -d "$TEST_COPILOT_WS/.github/skills/rnex-clone-sync" ] || { fail "rnex User Skills not cleaned on disable"; exit 1; }

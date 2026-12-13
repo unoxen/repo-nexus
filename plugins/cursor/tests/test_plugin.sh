@@ -136,8 +136,23 @@ grep -q "REPO-NEXUS:START" "$TEST_CURSOR_WS/.cursorrules" || { fail "REPO-NEXUS 
 grep -q "custom-cursor.log" "$TEST_CURSOR_WS/.cursorignore" || { fail "custom ignore lost on sync"; exit 1; }
 [ -f "$TEST_CURSOR_WS/.cursor/rules/my-user-rule.mdc" ] || { fail "Custom user rule lost on sync"; exit 1; }
 
+# Re-enable with live hooks so disable exercises rnex_sdk_clean_provider_hooks + .mdc cleanup
+cat <<'EOF_CFG_DIS' > "$TEST_CURSOR_WS/rnex.yaml"
+plugins:
+  cursor:
+    skills: true
+    hooks:
+      SessionStart:
+        - "rnex sync --quiet"
+repos:
+EOF_CFG_DIS
+(cd "$TEST_CURSOR_WS" && ./rnex sync -y >/dev/null)
+assert_json_valid "$TEST_CURSOR_WS/.cursor/hooks.json" || exit 1
+
 # Disable cursor plugin
 (cd "$TEST_CURSOR_WS" && ./rnex plugin disable cursor >/dev/null)
+[ ! -f "$TEST_CURSOR_WS/.cursor/hooks.json" ] || { fail ".cursor/hooks.json was not cleaned on disable"; exit 1; }
+[ ! -f "$TEST_CURSOR_WS/.cursor/rules/rnex-context.mdc" ] || { fail ".cursor/rules/rnex-context.mdc was not cleaned on disable"; exit 1; }
 [ -f "$TEST_CURSOR_WS/.cursorrules" ] || { fail ".cursorrules with custom content was deleted on disable"; exit 1; }
 ! grep -q "REPO-NEXUS:START" "$TEST_CURSOR_WS/.cursorrules" || { fail "REPO-NEXUS block was not removed from disabled .cursorrules"; exit 1; }
 grep -q "# Custom Cursor Rules" "$TEST_CURSOR_WS/.cursorrules" || { fail "Custom rules lost after disable"; exit 1; }

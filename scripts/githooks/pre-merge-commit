@@ -7,4 +7,7 @@
 # ============================================================================
 set -e
 
+GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || echo ".git")"
+rm -f "$GIT_DIR/PENDING_VERSION_TAG" "$GIT_DIR/PENDING_VERSION_AMEND" "$GIT_DIR/PENDING_VERSION_META"
+
 exit 0

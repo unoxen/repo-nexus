@@ -240,8 +240,9 @@ extract_markdown_title_and_summary() {
             ;;
     esac
 
-    LC_ALL=C tr '\000' '\001' < "$_file" | LC_ALL=C awk -v def_title="$_fallback" -v is_md="$_is_md" -v max_len="$_max_len" "
+    LC_ALL=C tr '\000' '\001' < "$_file" | LC_ALL=C _BWE_DEF_TITLE="$_fallback" awk -v is_md="$_is_md" -v max_len="$_max_len" "
         ${RNEX_WIKI_AWK_LIB}
+        BEGIN { def_title = ENVIRON[\"_BWE_DEF_TITLE\"] }
         function clean_line(s) {
             gsub(/\r/, \"\", s)
             gsub(/[\001-\037\177|]/, \" \", s)
@@ -389,8 +390,8 @@ build_wiki_entry_line() {
     _bwe_max_len="${4:-${RNEX_WIKI_RECORD_SUMMARY_MAX_LENGTH:-100}}"
     _bwe_abs="${RNEX_WORKSPACE_ROOT}/${_bwe_rel}"
 
-    # Only regular files can be indexed (symlinks/dirs are rejected upstream).
-    [ -f "$_bwe_abs" ] || return 1
+    # Only regular non-symlink files strictly inside canonical workspace root can be indexed.
+    _wiki_assert_contained_file "$RNEX_WORKSPACE_ROOT" "$_bwe_abs" || return 1
 
     # 1. Extract raw title and headers/comments summary from the source.
     _bwe_meta="$(extract_markdown_title_and_summary "$_bwe_abs" "$(basename "$_bwe_rel")" "$_bwe_max_len")"
@@ -705,15 +706,22 @@ rewrite_markdown_links_in_summary() {
             W)
                 _w_target="$_a"
                 _w_label="$_b"
-                if [ "$_mode" = "strip" ] || [ "$_mode" = "delete" ] || [ "$_mode" = "unlink" ]; then
-                    _out="${_out}${_w_label}"
-                elif [ -f "${_ws_root}/${RNEX_WIKI_REL_DIR:-.rnex/wiki}/${_w_target}.md" ]; then
-                    _out="${_out}[[${_w_target}|${_w_label}]]"
-                elif [ -f "${_ws_root}/${_w_target}.md" ]; then
-                    _out="${_out}[${_w_label}](${_up_prefix}${_w_target}.md)"
-                else
-                    _out="${_out}${_w_label}"
-                fi
+                case "$_w_target" in
+                    ''|*..*|/*|*\\*)
+                        _out="${_out}${_w_label}"
+                        ;;
+                    *)
+                        if [ "$_mode" = "strip" ] || [ "$_mode" = "delete" ] || [ "$_mode" = "unlink" ]; then
+                            _out="${_out}${_w_label}"
+                        elif [ -f "${_ws_root}/${RNEX_WIKI_REL_DIR:-.rnex/wiki}/${_w_target}.md" ]; then
+                            _out="${_out}[[${_w_target}|${_w_label}]]"
+                        elif _wiki_assert_contained_file "$_ws_root" "${_ws_root}/${_w_target}.md"; then
+                            _out="${_out}[${_w_label}](${_up_prefix}${_w_target}.md)"
+                        else
+                            _out="${_out}${_w_label}"
+                        fi
+                        ;;
+                esac
                 ;;
             L)
                 _text="$_a"
@@ -820,13 +828,15 @@ resolve_target_btree_shard_file() {
         return 0
     fi
 
-    printf '%s' "$_cand_files" | LC_ALL=C awk \
-        -v sid="$_s_id" \
-        -v title="$_doc_title" \
-        -v path="$_doc_path" \
-        -v def_file="$_base_file" "
+    printf '%s' "$_cand_files" | LC_ALL=C \
+        _RTBS_SID="$_s_id" _RTBS_TITLE="$_doc_title" _RTBS_PATH="$_doc_path" _RTBS_DEF="$_base_file" \
+        awk "
         ${RNEX_WIKI_AWK_LIB}
         BEGIN {
+            sid = ENVIRON[\"_RTBS_SID\"]
+            title = ENVIRON[\"_RTBS_TITLE\"]
+            path = ENVIRON[\"_RTBS_PATH\"]
+            def_file = ENVIRON[\"_RTBS_DEF\"]
             kt = clean_alpha_key(title)
             kp = clean_alpha_key(path)
             if (kt != \"\") t = kt kp
@@ -1546,12 +1556,16 @@ force_reingest_sources_into_btree() {
             _fr_exp_shard_file="$(resolve_target_btree_shard_file "$_fr_base_id" "$_fr_title" "$_fr_rel")"
             _fr_exp_sid="$(basename "$_fr_exp_shard_file" .md)"
 
-            # Check existing occurrences of $_fr_rel in $_fr_existing_map
-            _fr_status="$(LC_ALL=C awk -F '\t' \
-                -v rel="$_fr_rel" \
-                -v exp_sid="$_fr_exp_sid" \
-                -v new_line="$_fr_new_line" '
-                BEGIN { count = 0; exact = 0 }
+            # Check existing occurrences of $_fr_rel in $_fr_existing_map (ENVIRON avoids awk -v escape injection)
+            _fr_status="$(LC_ALL=C \
+                _FR_REL="$_fr_rel" _FR_EXP_SID="$_fr_exp_sid" _FR_NEW_LINE="$_fr_new_line" \
+                awk -F '\t' '
+                BEGIN {
+                    rel = ENVIRON["_FR_REL"]
+                    exp_sid = ENVIRON["_FR_EXP_SID"]
+                    new_line = ENVIRON["_FR_NEW_LINE"]
+                    count = 0; exact = 0
+                }
                 $1 == rel {
                     count++
                     line = substr($0, length($1) + length($2) + 3)

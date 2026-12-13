@@ -356,7 +356,7 @@ _scan_workspace_regular_files() {
     find "$_swr_root" -type f \
         ! -path "${RNEX_WIKI_ROOT}/*" ! -path '*/.rnex/*' ! -path '*/.git/*' ! -path '*/node_modules/*' -print \
     | while IFS= read -r _found_abs; do
-        [ -L "$_found_abs" ] && continue
+        _wiki_assert_contained_file "$RNEX_WORKSPACE_ROOT" "$_found_abs" || continue
         _rel="$(normalize_workspace_rel_path "$RNEX_WORKSPACE_ROOT" "$_found_abs")" || continue
         _is_workspace_source_enabled "$_rel" || continue
         if [ -z "$_swr_pat" ] || match_globstar_path "$_rel" "$_swr_pat" "$RNEX_WORKSPACE_ROOT"; then
@@ -396,7 +396,11 @@ expand_single_source_spec() {
     case "$_spec" in
         *\**|*\?*|*\[*)
             _prefix="${_spec%%[\*\?\[]*}"
-            _prefix="${_prefix%/}"
+            case "$_prefix" in
+                */) _prefix="${_prefix%/}" ;;
+                */*) _prefix="${_prefix%/*}" ;;
+                *)   _prefix="" ;;
+            esac
             _search_root="${RNEX_WORKSPACE_ROOT}"
             [ -n "$_prefix" ] && _search_root="${RNEX_WORKSPACE_ROOT}/${_prefix#./}"
             _scan_workspace_regular_files "$_search_root" "$_out_file" "$_spec"
@@ -410,9 +414,18 @@ expand_single_source_spec() {
         return 1
     fi
 
-    # Case 3: Exact regular file
+    # Case 3: Exact regular file (verify canonical containment & exclude .rnex/.git/wikiDir)
     if [ -f "$_abs_spec" ]; then
+        if ! _wiki_assert_contained_file "$RNEX_WORKSPACE_ROOT" "$_abs_spec"; then
+            printf 'Error [security]: Unsafe or symlinked source path "%s" rejected (OWASP A03).\n' "$_spec" >&2
+            return 1
+        fi
         _rel="$(normalize_workspace_rel_path "$RNEX_WORKSPACE_ROOT" "$_abs_spec")" || return 1
+        case "$_rel" in
+            .rnex/*|.git/*|"${RNEX_WIKI_REL_DIR}"/*)
+                return 0
+                ;;
+        esac
         _is_workspace_source_enabled "$_rel" || return 0
         printf '%s\n' "$_rel" >> "$_out_file"
         return 0

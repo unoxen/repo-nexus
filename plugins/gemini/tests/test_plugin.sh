@@ -144,8 +144,25 @@ grep -q "REPO-NEXUS:START" "$TEST_GEMINI_WS/GEMINI.md" || { fail "REPO-NEXUS blo
 grep -q "custom-gemini.log" "$TEST_GEMINI_WS/.geminiignore" || { fail "custom ignore lost on sync"; exit 1; }
 [ -f "$TEST_GEMINI_WS/.agents/skills/my-gemini-skill/SKILL.md" ] || { fail "Custom user skill lost on sync"; exit 1; }
 
+cat <<'EOF_CFG_DIS' > "$TEST_GEMINI_WS/rnex.yaml"
+plugins:
+  gemini:
+    skills: true
+    hooks:
+      SessionStart:
+        - "rnex sync --quiet"
+repos:
+EOF_CFG_DIS
+mkdir -p "$TEST_GEMINI_WS/.gemini"
+printf '{\n  "theme": "light"\n}\n' > "$TEST_GEMINI_WS/.gemini/settings.json"
+(cd "$TEST_GEMINI_WS" && ./rnex sync -y >/dev/null)
+assert_json_valid "$TEST_GEMINI_WS/.gemini/settings.json" || exit 1
+
 # Disable gemini plugin
 (cd "$TEST_GEMINI_WS" && ./rnex plugin disable gemini >/dev/null)
+assert_json_valid "$TEST_GEMINI_WS/.gemini/settings.json" || exit 1
+! grep -q '"hooks"' "$TEST_GEMINI_WS/.gemini/settings.json" || { fail "hooks block was not removed from .gemini/settings.json on disable"; exit 1; }
+grep -q '"theme": "light"' "$TEST_GEMINI_WS/.gemini/settings.json" || { fail "Sibling user setting lost from .gemini/settings.json on disable"; exit 1; }
 [ -f "$TEST_GEMINI_WS/GEMINI.md" ] || { fail "GEMINI.md with custom content was deleted on disable"; exit 1; }
 ! grep -q "REPO-NEXUS:START" "$TEST_GEMINI_WS/GEMINI.md" || { fail "REPO-NEXUS block was not removed from disabled GEMINI.md"; exit 1; }
 grep -q "# Custom Gemini Guidelines" "$TEST_GEMINI_WS/GEMINI.md" || { fail "Custom guidelines lost after disable"; exit 1; }

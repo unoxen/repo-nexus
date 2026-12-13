@@ -6,13 +6,22 @@
 # Single Responsibility: Clean up managed Cursor IDE artifacts on disable.
 # ============================================================================
 set -e
+[ -n "${RNEX_PLUGIN_NAME:-}" ] && [ "$RNEX_PLUGIN_NAME" != "cursor" ] && exit 0
 _root="${RNEX_ROOT:-${NEXUS_DIR:-$PWD}}"
 if ! command -v rnex_sdk_disable_provider >/dev/null 2>&1; then
-  for _env_cand in "$_root/.rnex/bin/rnex-env.sh" "$_root/.rnex/rnex-env.sh" "${RNEX_LIB_DIR:-}/sdk.sh" "$_root/lib/sdk.sh"; do
+  for _env_cand in "$_root/.rnex/bin/rnex-env.sh" "$_root/.rnex/rnex-env.sh" "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/sdk.sh}" "$_root/lib/sdk.sh"; do
     # shellcheck source=/dev/null
     [ -n "$_env_cand" ] && [ -f "$_env_cand" ] && { . "$_env_cand"; break; }
   done
 fi
 
-rm -f "$_root/.cursor/rules/rnex-context.mdc" 2>/dev/null || true
+_mdc="$_root/.cursor/rules/rnex-context.mdc"
+if [ -f "$_mdc" ] && [ ! -L "$_mdc" ]; then
+  clean_rnex_instructions "$_mdc"
+  # Remove file if only the generated YAML frontmatter remains
+  if [ -f "$_mdc" ]; then
+    _mdc_body="$(awk 'BEGIN{fm=0} NR==1 && /^---$/{fm=1; next} fm && /^---$/{fm=0; next} !fm && /[^[:space:]]/{print}' "$_mdc")"
+    [ -n "$_mdc_body" ] || rm -f "$_mdc"
+  fi
+fi
 rnex_sdk_disable_provider "$_root" "cursor"

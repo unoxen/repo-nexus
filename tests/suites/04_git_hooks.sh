@@ -734,10 +734,10 @@ done
 [ ! -f "$TEST_ZERO_HOOKS_WS/strict_hook_log" ] || { fail "Lifecycle command ran in zero-hooks workspace"; exit 1; }
 
 # 3. Verify rnex_yaml_get_plugin_hook_events and rnex_yaml_get_plugin_hook_commands zero manifest fallback
-_pevents="$(rnex_yaml_get_plugin_hook_events "$TEST_ZERO_HOOKS_WS" "claude" 2>/dev/null || true)"
+_pevents="$(rnex_yaml_get_plugin_hook_events "$TEST_ZERO_HOOKS_WS" "claude")" || { fail "rnex_yaml_get_plugin_hook_events errored"; exit 1; }
 [ -z "$_pevents" ] || { fail "rnex_yaml_get_plugin_hook_events returned manifest default hooks: $_pevents"; exit 1; }
 
-_pcmds="$(rnex_yaml_get_plugin_hook_commands "$TEST_ZERO_HOOKS_WS" "claude" "SessionStart" 2>/dev/null || true)"
+_pcmds="$(rnex_yaml_get_plugin_hook_commands "$TEST_ZERO_HOOKS_WS" "claude" "SessionStart")" || { fail "rnex_yaml_get_plugin_hook_commands errored"; exit 1; }
 [ -z "$_pcmds" ] || { fail "rnex_yaml_get_plugin_hook_commands returned manifest default commands: $_pcmds"; exit 1; }
 
 # 4. Verify explicit plugin hooks in rnex.yaml are correctly retrieved
@@ -1026,7 +1026,7 @@ grep -q "working-directory: editors/vscode" "$DIR/.github/workflows/vscode-relea
 grep -q "'vscode-v\\*'" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing 'vscode-v*' tag trigger"; exit 1; }
 grep -q "dry_run:" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing dry_run workflow_dispatch input"; exit 1; }
 grep -q "vsce publish" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing vsce publish step"; exit 1; }
-grep -q "ovsx@1 publish" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing ovsx publish step"; exit 1; }
+grep -q "ovsx publish" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing ovsx publish step"; exit 1; }
 grep -q "gh release create" "$DIR/.github/workflows/vscode-release.yml" || { fail "vscode-release.yml missing gh release create step"; exit 1; }
 ! grep -Ev '^[[:space:]]*#' "$DIR/.github/workflows/vscode-ci.yml" "$DIR/.github/workflows/vscode-release.yml" | grep -Eq 'set -[a-z]*x' || { fail "Shell xtrace (set -x) forbidden in VS Code workflows to prevent secret leakage"; exit 1; }
 pass

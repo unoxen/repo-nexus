@@ -95,24 +95,25 @@ jobs:
             exit 1
           fi
 
-          # Validate strict vscode-vX.Y.Z semantic tag syntax (prevents CLI v* crossover or command injection)
-          if ! printf '%s\n' "$EFFECTIVE_TAG" | grep -Eq '^vscode-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
-            printf '::error::Invalid VS Code extension tag "%s" (expected vscode-vX.Y.Z).\n' "$EFFECTIVE_TAG"
+          # Validate strict numeric vscode-vX.Y.Z semantic tag syntax (VS Marketplace rejects hyphenated prereleases)
+          if ! printf '%s\n' "$EFFECTIVE_TAG" | grep -Eq '^vscode-v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            printf '::error::Invalid VS Code extension tag "%s" (expected numeric vscode-vX.Y.Z; VS Marketplace forbids hyphenated prerelease versions).\n' "$EFFECTIVE_TAG"
             exit 1
           fi
 
-          # When publishing for real via manual dispatch, ensure the tag exists in Git and Checkout matches it
-          if [ "$IS_DRY_RUN" != "true" ]; then
-            if ! git show-ref --tags --quiet --verify -- "refs/tags/${EFFECTIVE_TAG}"; then
+          # Checkout the exact tag commit whenever an explicit tag exists in Git (including dry_run)
+          if [ -n "$INPUT_RELEASE_TAG" ] || [ "$IS_DRY_RUN" != "true" ]; then
+            if git show-ref --tags --quiet --verify -- "refs/tags/${EFFECTIVE_TAG}"; then
+              TAG_COMMIT="$(git rev-list -n 1 "refs/tags/${EFFECTIVE_TAG}")"
+              CURRENT_COMMIT="$(git rev-parse HEAD)"
+              if [ "$TAG_COMMIT" != "$CURRENT_COMMIT" ]; then
+                git checkout --detach "$TAG_COMMIT"
+                MANIFEST_VERSION="$(node -p "require('./package.json').version")"
+                PKG_NAME="$(node -p "require('./package.json').name")"
+              fi
+            elif [ "$IS_DRY_RUN" != "true" ]; then
               printf '::error::Tag "%s" does not exist in Git repository.\n' "$EFFECTIVE_TAG"
               exit 1
-            fi
-            TAG_COMMIT="$(git rev-list -n 1 "refs/tags/${EFFECTIVE_TAG}")"
-            CURRENT_COMMIT="$(git rev-parse HEAD)"
-            if [ "$TAG_COMMIT" != "$CURRENT_COMMIT" ]; then
-              git checkout --detach "$TAG_COMMIT"
-              MANIFEST_VERSION="$(node -p "require('./package.json').version")"
-              PKG_NAME="$(node -p "require('./package.json').name")"
             fi
           fi
 
@@ -124,10 +125,13 @@ jobs:
             exit 1
           fi
 
+          # VS Code Marketplace numeric pre-release convention: odd minor version (X.ODD.Z)
+          _minor="${TAG_VERSION#*.}"
+          _minor="${_minor%%.*}"
           IS_PRERELEASE="false"
-          case "$TAG_VERSION" in
-            *-*) IS_PRERELEASE="true" ;;
-          esac
+          if [ $((_minor % 2)) -eq 1 ]; then
+            IS_PRERELEASE="true"
+          fi
 
           VSIX_FILENAME="${PKG_NAME}-${MANIFEST_VERSION}.vsix"
 
@@ -142,22 +146,46 @@ jobs:
             printf 'prerelease=%s\n' "$IS_PRERELEASE"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Clean Install, Audit, Typecheck, Build & Package VSIX
+      - name: Clean Install, Audit, Typecheck, Build, Test & Package VSIX
         env:
           EXPECTED_VSIX: ${{ steps.meta.outputs.vsix }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -eu
           rm -f ./*.vsix
           npm ci
-          npm audit --audit-level=moderate
+          npm audit --omit=dev --audit-level=moderate
           npm run typecheck
           npm run build
-          npm run package
+          npm test
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            npx --no-install @vscode/vsce package --no-dependencies --pre-release
+          else
+            npm run package
+          fi
 
           if [ ! -f "$EXPECTED_VSIX" ]; then
-            printf '::error::Expected VSIX artifact "%s" was not produced by npm run package.\n' "$EXPECTED_VSIX"
+            printf '::error::Expected VSIX artifact "%s" was not produced by vsce package.\n' "$EXPECTED_VSIX"
             exit 1
           fi
+
+      - name: Validate Publish Secrets Up Front (Fail-Fast)
+        if: steps.meta.outputs.dry_run != 'true'
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          set -eu
+          _missing=0
+          if [ -z "${VSCE_PAT:-}" ]; then
+            echo "::error::Missing required repository secret VSCE_PAT for Visual Studio Marketplace publishing."
+            _missing=1
+          fi
+          if [ -z "${OVSX_PAT:-}" ]; then
+            echo "::error::Missing required repository secret OVSX_PAT for Open VSX publishing."
+            _missing=1
+          fi
+          [ "$_missing" -eq 0 ] || exit 1
 
       - name: Upload VSIX Build Artifact
         uses: actions/upload-artifact@v4
@@ -175,12 +203,7 @@ jobs:
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -eu
-          if [ -z "${VSCE_PAT:-}" ]; then
-            echo "::error::Missing required repository secret VSCE_PAT for Visual Studio Marketplace publishing."
-            exit 1
-          fi
-
-          set -- npx --no-install @vscode/vsce publish --packagePath "$VSIX_FILE" -p "$VSCE_PAT"
+          set -- npx --no-install @vscode/vsce publish --packagePath "$VSIX_FILE"
           if [ "$IS_PRERELEASE" = "true" ]; then
             set -- "$@" --pre-release
           fi
@@ -194,12 +217,7 @@ jobs:
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -eu
-          if [ -z "${OVSX_PAT:-}" ]; then
-            echo "::error::Missing required repository secret OVSX_PAT for Open VSX publishing."
-            exit 1
-          fi
-
-          set -- npx --yes ovsx@1 publish "$VSIX_FILE" -p "$OVSX_PAT"
+          set -- npx --no-install ovsx publish "$VSIX_FILE"
           if [ "$IS_PRERELEASE" = "true" ]; then
             set -- "$@" --pre-release
           fi

@@ -200,7 +200,7 @@ _yaml_section_keys() {
   _ysk_f="$1"; _ysk_sec="$2"
   [ -f "$_ysk_f" ] || return 0
   LC_ALL=C awk -v sec="$_ysk_sec" "${_RNEX_YAML_AWK_LEX}"'
-    $0 ~ ("^[ \t]*" sec ":[ \t]*(#.*)?$") { in_sec=1; sec_indent=-1; next }
+    $0 ~ ("^" sec ":[ \t]*(#.*)?$") { in_sec=1; sec_indent=-1; next }
     in_sec && /^[^ \t#]/ { in_sec=0 }
     !in_sec { next }
     {
@@ -248,7 +248,7 @@ _yaml_section_get() {
       item = ENVIRON["_YSG_ITEM"]
       key = ENVIRON["_YSG_KEY"]
     }
-    $0 ~ ("^[ \t]*" sec ":[ \t]*(#.*)?$") { in_sec=1; in_target=0; item_indent=-1; prop_indent=-1; next }
+    $0 ~ ("^" sec ":[ \t]*(#.*)?$") { in_sec=1; in_target=0; item_indent=-1; prop_indent=-1; next }
     in_sec && /^[^ \t#]/ { in_sec=0; in_target=0 }
     !in_sec { next }
     {
@@ -305,8 +305,40 @@ _yaml_section_get() {
 # Update or insert a key-value property ($field: $value) under a specific item ($item)
 # within a top-level section ($sec). Matches keys literally (safe for names containing '.')
 # and passes values via ENVIRON to preserve backslashes.
+# Validate that a YAML scalar contains no embedded newlines or CR characters.
+_yaml_validate_scalar() {
+  case "${1:-}" in
+    *"
+"*|*"$(printf '\r')"*) return 1 ;;
+  esac
+  return 0
+}
+
+# Format a scalar value safely for single-line YAML emission (quotes values with special chars).
+_yaml_format_scalar() {
+  _yfs_v="${1:-}"
+  case "$_yfs_v" in
+    true|false|yes|no|null|'{}'|'[]')
+      printf '%s' "$_yfs_v"
+      return 0
+      ;;
+  esac
+  case "$_yfs_v" in
+    ''|*'#'*|*': '*|*':'|*' '*|*'	'*|*'"'*|*"'"*|*'['*|*']'*|*'{'*|*'}'*|*'&'*|*'*'*|*'!'*|*'|'*|*'>'*|*'%'*|*'@'*|*'`'*)
+      LC_ALL=C _YFS_IN="$_yfs_v" awk 'BEGIN { s = ENVIRON["_YFS_IN"]; n = length(s); o = "\""; for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else o = o c } printf "%s\"", o }'
+      ;;
+    *)
+      printf '%s' "$_yfs_v"
+      ;;
+  esac
+}
+
 _yaml_section_set() {
   _yss_file="$1"; _yss_sec="$2"; _yss_item="$3"; _yss_field="$4"; _yss_value="$5"
+  _yaml_validate_scalar "$_yss_item" || { log_err "Unsafe newline in YAML key"; return 1; }
+  _yaml_validate_scalar "$_yss_field" || { log_err "Unsafe newline in YAML field"; return 1; }
+  _yaml_validate_scalar "$_yss_value" || { log_err "Unsafe newline in YAML value"; return 1; }
+  _yss_value="$(_yaml_format_scalar "$_yss_value")"
   if [ ! -f "$_yss_file" ]; then
     mkdir -p "$(dirname "$_yss_file")"
     printf '%s:\n' "$_yss_sec" > "$_yss_file"
@@ -327,18 +359,29 @@ _yaml_section_set() {
     }
     END { exit !found }
   ' "$_yss_file" 2>/dev/null; then
-    if _YSS_ITEM="$_yss_item" awk '
-      BEGIN { item = ENVIRON["_YSS_ITEM"] }
-      /^  [^ #]/ {
+    if _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" awk '
+      BEGIN { sec = ENVIRON["_YSS_SEC"]; item = ENVIRON["_YSS_ITEM"] }
+      /^[^ #]/ {
+        hdr = $0; sub(/:[ ]*(#.*)?$/, "", hdr)
+        in_s = (hdr == sec && $0 ~ /^[^:]+:[ ]*(\{\})?[ ]*(#.*)?$/)
+        next
+      }
+      in_s && /^  [^ #]/ {
         k = substr($0, 3); sub(/:.*/, "", k)
         if (k == item && $0 ~ /^  [^:]+:[ ]*(\{\}|\[\])?[ ]*(#.*)?$/) { found = 1; exit }
       }
       END { exit !found }
     ' "$_yss_file" 2>/dev/null; then
-      _tmp="$(mktemp)"
-      _YSS_ITEM="$_yss_item" _YSS_FIELD="$_yss_field" _YSS_VAL="$_yss_value" awk '
-        BEGIN { item = ENVIRON["_YSS_ITEM"]; field = ENVIRON["_YSS_FIELD"]; value = ENVIRON["_YSS_VAL"] }
-        /^  [^ #]/ {
+      _tmp="$(rnex_mktemp_in "$(dirname -- "$_yss_file")" ".rnex_yaml")" || return 1
+      _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" _YSS_FIELD="$_yss_field" _YSS_VAL="$_yss_value" awk '
+        BEGIN { sec = ENVIRON["_YSS_SEC"]; item = ENVIRON["_YSS_ITEM"]; field = ENVIRON["_YSS_FIELD"]; value = ENVIRON["_YSS_VAL"] }
+        /^[^ #]/ {
+          hdr = $0; sub(/:[ ]*(#.*)?$/, "", hdr)
+          in_s = (hdr == sec && $0 ~ /^[^:]+:[ ]*(\{\})?[ ]*(#.*)?$/)
+          print
+          next
+        }
+        in_s && /^  [^ #]/ {
           k = substr($0, 3); sub(/:.*/, "", k)
           if (k == item && $0 ~ /^  [^:]+:[ ]*(\{\}|\[\])?[ ]*(#.*)?$/) {
             printf "  %s:\n    %s: %s\n", item, field, value
@@ -346,16 +389,16 @@ _yaml_section_set() {
           }
         }
         { print }
-      ' "$_yss_file" > "$_tmp" && mv "$_tmp" "$_yss_file"
-      return 0
+      ' "$_yss_file" > "$_tmp" && rnex_atomic_write_file "$_yss_file" "$_tmp"
+      return $?
     fi
-    _tmp="$(mktemp)"
+    _tmp="$(rnex_mktemp_in "$(dirname -- "$_yss_file")" ".rnex_yaml")" || return 1
     _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" _YSS_FIELD="$_yss_field" _YSS_VAL="$_yss_value" awk '
       BEGIN { sec = ENVIRON["_YSS_SEC"]; item = ENVIRON["_YSS_ITEM"]; field = ENVIRON["_YSS_FIELD"]; value = ENVIRON["_YSS_VAL"] }
       !added && /^[^ #]/ {
-        hdr = $0; sub(/:[ ]*(#.*)?$/, "", hdr)
-        if (hdr == sec && $0 ~ /^[^:]+:[ ]*(#.*)?$/) {
-          print
+        hdr = $0; sub(/:[ ]*(\{\})?[ ]*(#.*)?$/, "", hdr)
+        if (hdr == sec && $0 ~ /^[^:]+:[ ]*(\{\})?[ ]*(#.*)?$/) {
+          printf "%s:\n", sec
           printf "  %s:\n    %s: %s\n", item, field, value
           added = 1
           next
@@ -367,8 +410,8 @@ _yaml_section_set() {
           printf "%s:\n  %s:\n    %s: %s\n", sec, item, field, value
         }
       }
-    ' "$_yss_file" > "$_tmp" && mv "$_tmp" "$_yss_file"
-    return 0
+    ' "$_yss_file" > "$_tmp" && rnex_atomic_write_file "$_yss_file" "$_tmp"
+    return $?
   fi
 
   _tmp="$(mktemp)"
@@ -448,7 +491,7 @@ _yaml_git_ignore_from_file() {
   _ygif_f="$1"
   [ -f "$_ygif_f" ] || return 0
   awk "${_YAML_AWK_UNQUOTE}"'
-    /^[ \t]*git:[ \t]*(#.*)?$/ { in_git=1; in_ignore=0; next }
+    /^git:[ \t]*(#.*)?$/ { in_git=1; in_ignore=0; next }
     in_git && /^[^ \t#]/ { exit }
     !in_git { next }
     {
@@ -518,7 +561,7 @@ _yaml_parse_git_hooks_by_state() {
   _ypghs_mode="${2:-enabled}"
   [ -f "$_ypghs_f" ] || return 0
   awk -v mode="$_ypghs_mode" "${_YAML_AWK_UNQUOTE}"'
-    /^[ \t]*git:[ \t]*(#.*)?$/ { in_git=1; next }
+    /^git:[ \t]*(#.*)?$/ { in_git=1; next }
     in_git && /^[^ \t#]/ { exit }
     !in_git { next }
 
@@ -667,7 +710,7 @@ _yaml_git_hook_commands_from_file() {
   _yghc_f="$1"; _yghc_hook="$2"
   [ -f "$_yghc_f" ] || return 0
   awk -v target_hook="$_yghc_hook" "${_YAML_AWK_UNQUOTE}"'
-    /^[ \t]*git:[ \t]*(#.*)?$/ { in_git=1; next }
+    /^git:[ \t]*(#.*)?$/ { in_git=1; next }
     in_git && /^[^ \t#]/ { exit }
     !in_git { next }
     {
@@ -1128,7 +1171,7 @@ _yaml_parse_plugin_list_from_file() {
   [ -f "$_yppl_file" ] || return 0
   awk -v plugin="$_yppl_plugin" -v key="$_yppl_key" "${_YAML_AWK_LIST_LIB}"'
     # Step 1: Detect top-level plugins: block
-    /^[ \t]*plugins:[ \t]*(#.*)?$/ {
+    /^plugins:[ \t]*(#.*)?$/ {
       in_plugins = 1
       in_target_plugin = 0
       in_list = 0
@@ -1601,7 +1644,7 @@ _yaml_plugin_hooks_defined_in_file() {
   [ -f "$_yphd_f" ] || return 1
   awk -v plugin="$_yphd_plugin" '
     BEGIN { found = 0 }
-    /^[ \t]*plugins:[ \t]*(#.*)?$/ {
+    /^plugins:[ \t]*(#.*)?$/ {
       in_plugins = 1
       in_plugin = 0
       match($0, /^[ \t]*/)
@@ -1647,7 +1690,7 @@ _yaml_plugin_hooks_list_from_file() {
   _yphl_f="$1"; _yphl_plugin="$2"
   [ -f "$_yphl_f" ] || return 0
   awk -v plugin="$_yphl_plugin" '
-    /^[ \t]*plugins:[ \t]*(#.*)?$/ {
+    /^plugins:[ \t]*(#.*)?$/ {
       in_plugins = 1
       in_plugin = 0
       in_hooks = 0
@@ -1705,7 +1748,7 @@ _yaml_plugin_hook_commands_from_file() {
   _yphc_f="$1"; _yphc_plugin="$2"; _yphc_event="$3"
   [ -f "$_yphc_f" ] || return 0
   awk -v plugin="$_yphc_plugin" -v target_event="$_yphc_event" "${_YAML_AWK_UNQUOTE}"'
-    /^[ \t]*plugins:[ \t]*(#.*)?$/ {
+    /^plugins:[ \t]*(#.*)?$/ {
       in_plugins = 1
       in_plugin = 0
       in_hooks = 0
@@ -2111,18 +2154,26 @@ _yaml_parse_plugin_default_from_manifest() {
 # Add a new repository entry under 'repos:' in the main workspace configuration (rnex.yaml).
 yaml_add_repo() {
   _name="$1"; _url="$2"; _enabled="${3:-true}"; _readonly="${4:-false}"; _branch="${5:-}"
-  case "$_name" in
-    ''|.|..|*..*|*/*|*\\*|-*|*"
-"*)
-      log_err "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
-      return 1
-      ;;
-  esac
+  if command -v rnex_validate_safe_identifier >/dev/null 2>&1; then
+    rnex_validate_safe_identifier "$_name" || { log_err "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"; return 1; }
+  else
+    case "$_name" in
+      ''|.|..|*..*|-*|*[!a-zA-Z0-9._-]*)
+        log_err "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
+        return 1
+        ;;
+    esac
+  fi
+  _yaml_validate_scalar "$_url" || { log_err "Unsafe newline in repository URL"; return 1; }
+  _yaml_validate_scalar "$_branch" || { log_err "Unsafe newline in repository branch"; return 1; }
+  _url_fmt="$(_yaml_format_scalar "$_url")"
+  _branch_fmt=""
+  [ -n "$_branch" ] && _branch_fmt="$(_yaml_format_scalar "$_branch")"
   if ! grep -q '^repos:' "$WORKSPACE_YAML" 2>/dev/null; then
     printf '\nrepos:\n' >> "$WORKSPACE_YAML"
   fi
-  _tmp="$(mktemp)"
-  _YAR_NAME="$_name" _YAR_URL="$_url" _YAR_EN="$_enabled" _YAR_RO="$_readonly" _YAR_BR="$_branch" awk '
+  _tmp="$(rnex_mktemp_in "$(dirname -- "$WORKSPACE_YAML")" ".rnex_yaml")" || return 1
+  _YAR_NAME="$_name" _YAR_URL="$_url_fmt" _YAR_EN="$_enabled" _YAR_RO="$_readonly" _YAR_BR="$_branch_fmt" awk '
     BEGIN {
       name = ENVIRON["_YAR_NAME"]
       url = ENVIRON["_YAR_URL"]
@@ -2130,8 +2181,8 @@ yaml_add_repo() {
       ro = ENVIRON["_YAR_RO"]
       br = ENVIRON["_YAR_BR"]
     }
-    !added && /^repos:/ {
-      print
+    !added && /^repos:[ ]*(\{\})?[ ]*(#.*)?$/ {
+      printf "repos:\n"
       printf "  %s:\n    url: %s\n", name, url
       if (en == "false") printf "    enabled: false\n"
       if (ro == "true") printf "    readonly: true\n"
@@ -2140,7 +2191,7 @@ yaml_add_repo() {
       next
     }
     { print }
-  ' "$WORKSPACE_YAML" > "$_tmp" && mv "$_tmp" "$WORKSPACE_YAML"
+  ' "$WORKSPACE_YAML" > "$_tmp" && rnex_atomic_write_file "$WORKSPACE_YAML" "$_tmp"
 }
 
 _yaml_remove_repo_from_file() {

@@ -133,7 +133,7 @@ _run_isolated_suite() {
     export TEST_TMP="$_iso_tmp"
     export TEST_METRICS_FILE="$_ris_metric"
     export _STANDALONE_RUN=1
-    trap 'rm -rf "$_iso_tmp"' EXIT INT TERM
+    trap 'rm -rf "${_iso_tmp:?}"' EXIT INT TERM
     sh "$_ris_suite"
   )
 }

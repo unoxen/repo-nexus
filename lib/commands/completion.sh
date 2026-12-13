@@ -44,13 +44,13 @@ _rnex_completions() {
       ;;
     plugin)
       local plugins
-      plugins=$(rnex plugin list 2>/dev/null | awk 'NR>3 && $2 ~ /^\[/ {print $3}')
+      plugins=$(rnex plugin list 2>/dev/null | awk '$1 ~ /^\[/ && $2 != "" {print $2}')
       COMPREPLY=( $(compgen -W "list info enable install update disable help $plugins" -- "$cur") )
       return 0
       ;;
     remove|clone|status|exec|set)
       local repos
-      repos=$(rnex list 2>/dev/null | awk 'NR>2 {print $1}')
+      repos=$(rnex list 2>/dev/null | awk '/^  [a-zA-Z0-9._-]/ && $1 != "NAME" && $1 !~ /^-+$/ {print $1}')
       COMPREPLY=( $(compgen -W "$repos" -- "$cur") )
       return 0
       ;;
@@ -65,14 +65,23 @@ complete -F _rnex_completions repo-nexus
 
 # Prompt hook for zero-fork auto-synchronization
 _rnex_auto_sync() {
-  [ -f rnex.yaml ] || return 0
-  _stamp=".rnex/sync_stamp"
-  if [ ! -f "$_stamp" ] || [ rnex.yaml -nt "$_stamp" ] || \
+  local _prev_rc=$?
+  [ -f rnex.yaml ] || [ -f .rnex.yaml ] || return "$_prev_rc"
+  local _cfg="rnex.yaml"
+  [ -f "$_cfg" ] || _cfg=".rnex.yaml"
+  local _stamp=".rnex/sync_stamp"
+  if [ ! -f "$_stamp" ] || [ "$_cfg" -nt "$_stamp" ] || \
      { [ -f .local.rnex.yaml ] && [ .local.rnex.yaml -nt "$_stamp" ]; }; then
-    rnex sync -y --quiet
+    rnex sync -y --quiet || true
   fi
+  return "$_prev_rc"
 }
-if [[ ! "$PROMPT_COMMAND" =~ "_rnex_auto_sync" ]]; then
+if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
+  case " ${PROMPT_COMMAND[*]} " in
+    *" _rnex_auto_sync "*) ;;
+    *) PROMPT_COMMAND=(_rnex_auto_sync "${PROMPT_COMMAND[@]}") ;;
+  esac
+elif [[ ! "$PROMPT_COMMAND" =~ _rnex_auto_sync ]]; then
   PROMPT_COMMAND="_rnex_auto_sync${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 fi
 EOF
@@ -123,7 +132,7 @@ _rnex() {
             _describe -t set_opts 'repo set option' set_opts
           else
             local -a repos
-            repos=($(rnex list 2>/dev/null | awk 'NR>2 {print $1}'))
+            repos=($(rnex list 2>/dev/null | awk '/^  [a-zA-Z0-9._-]/ && $1 != "NAME" && $1 !~ /^-+$/ {print $1}'))
             _describe -t repos 'repository' repos
           fi
           ;;
@@ -154,16 +163,24 @@ _rnex() {
   esac
 }
 
-_rnex "$@"
+if [ "${funcstack[1]:-}" = "_rnex" ]; then
+  _rnex "$@"
+elif command -v compdef >/dev/null 2>&1; then
+  compdef _rnex rnex repo-nexus
+fi
 
 # Prompt hook for zero-fork auto-synchronization
 _rnex_auto_sync() {
-  [ -f rnex.yaml ] || return 0
-  _stamp=".rnex/sync_stamp"
-  if [ ! -f "$_stamp" ] || [ rnex.yaml -nt "$_stamp" ] || \
+  local _prev_rc=$?
+  [ -f rnex.yaml ] || [ -f .rnex.yaml ] || return "$_prev_rc"
+  local _cfg="rnex.yaml"
+  [ -f "$_cfg" ] || _cfg=".rnex.yaml"
+  local _stamp=".rnex/sync_stamp"
+  if [ ! -f "$_stamp" ] || [ "$_cfg" -nt "$_stamp" ] || \
      { [ -f .local.rnex.yaml ] && [ .local.rnex.yaml -nt "$_stamp" ]; }; then
-    rnex sync -y --quiet
+    rnex sync -y --quiet || true
   fi
+  return "$_prev_rc"
 }
 autoload -Uz add-zsh-hook 2>/dev/null && add-zsh-hook precmd _rnex_auto_sync || precmd_functions+=(_rnex_auto_sync)
 EOF

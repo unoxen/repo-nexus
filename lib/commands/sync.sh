@@ -15,10 +15,17 @@ _write_auto_sync_script() {
 #!/bin/sh
 set -e
 _ws="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd -P)"
-[ -f "$_ws/rnex.yaml" ] || exit 0
+_cfg=""
+if [ -f "$_ws/rnex.yaml" ]; then
+  _cfg="rnex.yaml"
+elif [ -f "$_ws/.rnex.yaml" ]; then
+  _cfg=".rnex.yaml"
+else
+  exit 0
+fi
 
 _stamp="$_ws/.rnex/sync_stamp"
-_cur_sum="$(cd "$_ws" 2>/dev/null && cksum rnex.yaml .local.rnex.yaml 2>/dev/null | cksum | awk '{print $1, $2}')"
+_cur_sum="$(cd "$_ws" 2>/dev/null && cksum "$_cfg" .local.rnex.yaml 2>/dev/null | cksum | awk '{print $1, $2}')"
 _saved_sum=""
 [ -f "$_stamp" ] && _saved_sum="$(cat "$_stamp" 2>/dev/null)"
 
@@ -73,37 +80,31 @@ cmd_sync() {
   [ "$_sync_quiet" -eq 0 ] && log_info "Reconciling Repo Nexus workspace at $NEXUS_DIR..."
 
   # --------------------------------------------------------------------------
-  # Step 1: Sync hardcoded files & invoke commands that do not depend on config
+  # Step 1: Reconcile plugins first so disabled plugins clean up and enabled
+  #         plugins project their assets before AI instructions compilation
   # --------------------------------------------------------------------------
-  # 1.1. Ensure .gitignore ignores repos/, local configs; ensure .ignore has !repos/*
+  sync_plugins
+
+  # --------------------------------------------------------------------------
+  # Step 2: Reconcile routing, skills, AI instructions, Git hooks, and repos
+  # --------------------------------------------------------------------------
+  # 2.1. Ensure .gitignore ignores repos/, local configs; ensure .ignore has !repos/*
   reconcile_gitignore "$NEXUS_DIR"
 
-  # 1.2. Reconcile universal workspace instructions in AGENTS.md (permanent main context file)
+  # 2.2. Reconcile universal workspace instructions in AGENTS.md (permanent main context file)
   # and all existing permanent provider instructions files
   reconcile_ai_instructions_files "$NEXUS_DIR"
 
-  # 1.3. Generate auto-sync script (hardcoded harness)
+  # 2.3. Generate auto-sync script (hardcoded harness)
   _write_auto_sync_script "$NEXUS_DIR"
 
-  # 1.4. Sync core agentic skills into .rnex/skills/ and write rnex-env.sh
+  # 2.4. Sync core agentic skills into .rnex/skills/ and write rnex-env.sh
   sync_skills
 
-  # --------------------------------------------------------------------------
-  # Step 2: Generate .rnex/ai-instructions.md and .rnex/sync_stamp
-  # --------------------------------------------------------------------------
-  # 2.1. Compile .rnex/ai-instructions.md
+  # 2.5. Compile .rnex/ai-instructions.md
   build_ai_instructions "$NEXUS_DIR"
 
-  # 2.2. Update sync stamp (.rnex/sync_stamp)
-  update_sync_stamp "$NEXUS_DIR"
-
-  # --------------------------------------------------------------------------
-  # Step 3: The rest of synchronization
-  # --------------------------------------------------------------------------
-  # 3.1. Reconcile plugins (scopes, deterministic sync, lifecycle hooks copy, templates)
-  sync_plugins
-
-  # 3.2. Reconcile Git hooks
+  # 2.6. Reconcile Git hooks
   if [ -e "$NEXUS_DIR/.git" ]; then
     hooks_sync_all "$NEXUS_DIR"
     if [ "$_sync_quiet" -eq 0 ]; then
@@ -114,7 +115,7 @@ cmd_sync() {
     fi
   fi
 
-  # 3.3. Reconcile member repos (<reposDir> unlisted pruning & missing clone checks)
+  # 2.7. Reconcile member repos (<reposDir> unlisted pruning & missing clone checks)
   prune_unlisted_repos "$REPOS_DIR"
   yaml_list_repos | while read -r _name; do
     [ -n "$_name" ] || continue
@@ -125,6 +126,11 @@ cmd_sync() {
       fi
     fi
   done
+
+  # --------------------------------------------------------------------------
+  # Step 3: Update sync stamp last, only after all reconciliation succeeds
+  # --------------------------------------------------------------------------
+  update_sync_stamp "$NEXUS_DIR"
 
   if [ "$_sync_quiet" -eq 0 ]; then
     log_ok "Sync complete — workspace, plugins, skills, and member repositories reconciled"

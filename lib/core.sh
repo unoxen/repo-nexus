@@ -50,9 +50,15 @@ resolve_path() {
   esac
 
   if [ -d "$_input" ]; then
-    (cd "$_input" 2>/dev/null && pwd -P)
-  elif [ -d "$(dirname "$_input")" ]; then
-    printf '%s/%s' "$(cd "$(dirname "$_input")" 2>/dev/null && pwd -P)" "$(basename "$_input")"
+    (cd -- "$_input" 2>/dev/null && pwd -P)
+  elif [ -d "$(dirname -- "$_input")" ]; then
+    _rp_dir="$(cd -- "$(dirname -- "$_input")" 2>/dev/null && pwd -P)"
+    _rp_base="$(basename -- "$_input")"
+    if [ "$_rp_dir" = "/" ]; then
+      printf '/%s' "$_rp_base"
+    else
+      printf '%s/%s' "$_rp_dir" "$_rp_base"
+    fi
   else
     case "$_input" in
       /*) printf '%s' "$_input" ;;
@@ -108,7 +114,163 @@ is_truthy() {
 # Normalize a relative path string by stripping surrounding whitespace, quotes,
 # leading ./ or /, and trailing slashes.
 normalize_rel_path() {
-  printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr -d "'\"" | sed -e 's#^\./##' -e 's#^/##' -e 's#/$##'
+  _nrp="$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr -d "'\"")"
+  while :; do
+    case "$_nrp" in
+      ./*) _nrp="${_nrp#./}" ;;
+      /*)  _nrp="${_nrp#/}" ;;
+      */)  _nrp="${_nrp%/}" ;;
+      *)   break ;;
+    esac
+  done
+  printf '%s' "$_nrp"
+}
+
+# Validate a safe identifier (repo name, plugin name, command name, hook name).
+# Rejects empty values, '.', '..', '..' substrings, path separators, leading '-',
+# whitespace/newlines, and any character outside [a-zA-Z0-9._-].
+rnex_validate_safe_identifier() {
+  _rvsi_val="${1:-}"
+  case "$_rvsi_val" in
+    ''|.|..|*..*|-*|*[!a-zA-Z0-9._-]*)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# Create a unique temporary file inside a specific directory (same-filesystem staging).
+rnex_mktemp_in() {
+  _rmki_dir="$1"
+  _rmki_prefix="${2:-.rnex_tmp}"
+  mkdir -p "$_rmki_dir" || return 1
+  mktemp "$_rmki_dir/${_rmki_prefix}.XXXXXX"
+}
+
+# Atomically move a staged temporary file into place, preserving existing file permissions
+# (or applying an explicit chmod mode if provided). Removes the temp file on failure.
+rnex_atomic_write_file() {
+  _rawf_target="$1"
+  _rawf_tmp="$2"
+  _rawf_mode="${3:-}"
+  [ -n "$_rawf_target" ] && [ -n "$_rawf_tmp" ] && [ -f "$_rawf_tmp" ] || return 1
+
+  if [ -n "$_rawf_mode" ]; then
+    chmod "$_rawf_mode" "$_rawf_tmp" 2>/dev/null || true
+  elif [ -f "$_rawf_target" ]; then
+    if [ -x "$_rawf_target" ]; then
+      chmod 0755 "$_rawf_tmp" 2>/dev/null || true
+    else
+      chmod 0644 "$_rawf_tmp" 2>/dev/null || true
+    fi
+  else
+    chmod 0644 "$_rawf_tmp" 2>/dev/null || true
+  fi
+
+  if ! mv "$_rawf_tmp" "$_rawf_target"; then
+    rm -f "$_rawf_tmp"
+    return 1
+  fi
+  return 0
+}
+
+# Pure POSIX directory-based mutex with atomic stale-lock reclamation (eliminates
+# two-waiter lock-stealing TOCTOU races) and wall-clock timeout cap.
+rnex_lock_acquire() {
+  _rla_dir="$1"
+  _rla_timeout="${2:-30}"
+  mkdir -p "$(dirname -- "$_rla_dir")" || return 1
+  _rla_start="$(date +%s 2>/dev/null || printf '0')"
+  _rla_attempts=0
+  _rla_empty_hits=0
+  _rla_dead_pid=""
+  _rla_dead_hits=0
+  while ! mkdir "$_rla_dir" 2>/dev/null; do
+    _rla_attempts=$((_rla_attempts + 1))
+    if [ -f "$_rla_dir/pid" ]; then
+      _rla_empty_hits=0
+      _rla_holder="$(cat "$_rla_dir/pid" 2>/dev/null || true)"
+      case "$_rla_holder" in
+        *[!0-9]*|'') ;;
+        *)
+          _rla_kill_err=""
+          if ! _rla_kill_err="$(kill -0 "$_rla_holder" 2>&1)"; then
+            case "$_rla_kill_err" in
+              *[Pp]erm*|*EPERM*) ;;
+              *)
+                if [ "$_rla_holder" = "$_rla_dead_pid" ]; then
+                  _rla_dead_hits=$((_rla_dead_hits + 1))
+                else
+                  _rla_dead_pid="$_rla_holder"
+                  _rla_dead_hits=1
+                fi
+                if [ "$_rla_dead_hits" -ge 2 ]; then
+                  _rla_claim="${_rla_dir}.reclaim.$$.${_rla_attempts}"
+                  if mv "$_rla_dir" "$_rla_claim" 2>/dev/null; then
+                    _rla_c_pid="$(cat "$_rla_claim/pid" 2>/dev/null || true)"
+                    if [ -n "$_rla_c_pid" ] && kill -0 "$_rla_c_pid" 2>/dev/null; then
+                      mv "$_rla_claim" "$_rla_dir" 2>/dev/null || true
+                    else
+                      rm -rf "${_rla_claim:?}"
+                    fi
+                  fi
+                  _rla_dead_pid=""
+                  _rla_dead_hits=0
+                  continue
+                fi
+                ;;
+            esac
+          fi
+          ;;
+      esac
+    else
+      _rla_dead_pid=""
+      _rla_dead_hits=0
+      _rla_empty_hits=$((_rla_empty_hits + 1))
+      if [ "$_rla_empty_hits" -ge 20 ]; then
+        _rla_claim="${_rla_dir}.reclaim.$$.${_rla_attempts}"
+        if mv "$_rla_dir" "$_rla_claim" 2>/dev/null; then
+          _rla_c_pid="$(cat "$_rla_claim/pid" 2>/dev/null || true)"
+          if [ -n "$_rla_c_pid" ] && kill -0 "$_rla_c_pid" 2>/dev/null; then
+            mv "$_rla_claim" "$_rla_dir" 2>/dev/null || true
+          else
+            rm -rf "${_rla_claim:?}"
+          fi
+        fi
+        _rla_empty_hits=0
+        continue
+      fi
+    fi
+    _rla_now="$(date +%s 2>/dev/null || printf '0')"
+    if [ "$_rla_start" -gt 0 ] && [ "$_rla_now" -ge $((_rla_start + _rla_timeout)) ]; then
+      return 1
+    fi
+    if [ "$_rla_attempts" -ge 600 ]; then
+      return 1
+    fi
+    sleep 0.05 2>/dev/null || sleep 1
+  done
+  if ! sh -c 'echo "$PPID"' > "$_rla_dir/pid" 2>/dev/null || [ ! -s "$_rla_dir/pid" ]; then
+    if ! printf '%s\n' "$$" > "$_rla_dir/pid"; then
+      rm -f "$_rla_dir/pid" 2>/dev/null || true
+      rmdir "$_rla_dir" 2>/dev/null || true
+      return 1
+    fi
+  fi
+  _RNEX_LOCK_OWNER="$(cat "$_rla_dir/pid" 2>/dev/null || true)"
+  return 0
+}
+
+rnex_lock_release() {
+  _rlr_dir="$1"
+  [ -d "$_rlr_dir" ] || return 0
+  _rlr_holder="$(cat "$_rlr_dir/pid" 2>/dev/null || true)"
+  if [ -n "${_RNEX_LOCK_OWNER:-}" ] && [ "$_rlr_holder" = "$_RNEX_LOCK_OWNER" ]; then
+    rm -f "$_rlr_dir/pid" 2>/dev/null || true
+    rmdir "$_rlr_dir" 2>/dev/null || true
+  fi
+  _RNEX_LOCK_OWNER=""
+  return 0
 }
 
 
@@ -153,10 +315,10 @@ _find_asset_dir() {
   fi
   _sdir="$(dirname "$SCRIPT_LOCATION")"
   for _cand in \
-    "${RNEX_ROOT:+$RNEX_ROOT/$_fad_sub}" \
     "$SCRIPT_LOCATION/$_fad_sub" \
     "$_sdir/$_fad_sub" \
     "$_sdir/../$_fad_sub" \
+    "${RNEX_ROOT:+$RNEX_ROOT/$_fad_sub}" \
     "${NEXUS_DIR:+$NEXUS_DIR/$_fad_sub}"; do
     if [ -n "$_cand" ] && [ -d "$_cand" ]; then
       printf '%s' "$_cand"
@@ -197,8 +359,12 @@ RNEX_PLUGIN_AI_FILENAME="ai-instructions.md"
 #   2 if $1 < $2
 version_cmp() {
   [ "$1" = "$2" ] && return 0
-  _v1="$1"
-  _v2="$2"
+  _v1="${1%%-*}"
+  _v2="${2%%-*}"
+  _pre1=""
+  _pre2=""
+  case "$1" in *-*) _pre1="${1#*-}" ;; esac
+  case "$2" in *-*) _pre2="${2#*-}" ;; esac
   while [ -n "$_v1" ] || [ -n "$_v2" ]; do
     case "$_v1" in
       *.*) _p1="${_v1%%.*}"; _v1="${_v1#*.}" ;;
@@ -216,5 +382,10 @@ version_cmp() {
       return 2
     fi
   done
+  if [ -z "$_pre1" ] && [ -n "$_pre2" ]; then
+    return 1
+  elif [ -n "$_pre1" ] && [ -z "$_pre2" ]; then
+    return 2
+  fi
   return 0
 }

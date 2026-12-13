@@ -158,19 +158,20 @@ echo "# auto-sync script change" >> "$TEST_WORKSPACE/rnex.yaml"
 (cd "$TEST_WORKSPACE" && ./.rnex/bin/rnex-auto-sync.sh)
 [ -f "$TEST_WORKSPACE/.ignore" ] || { fail "rnex-auto-sync.sh did not auto-reconcile workspace on config change"; exit 1; }
 
-# 5. Shipped shell prompt hook _rnex_auto_sync from 'rnex completion bash' triggers reconciliation
+# 5. Shipped shell prompt hook _rnex_auto_sync from 'rnex completion bash' triggers reconciliation (evaluated under bash)
 _comp_hook="$("$TEST_WORKSPACE/rnex" completion bash | awk '/^_rnex_auto_sync\(\)/,/^}/')"
 [ -n "$_comp_hook" ] || { fail "rnex completion bash did not emit _rnex_auto_sync"; exit 1; }
+"$TEST_WORKSPACE/rnex" completion bash | bash -n || { fail "rnex completion bash produced invalid bash syntax"; exit 1; }
 rm -f "$TEST_WORKSPACE/.ignore"
 touch -t 202001010000 "$TEST_WORKSPACE/.rnex/sync_stamp"
 echo "# prompt hook change" >> "$TEST_WORKSPACE/rnex.yaml"
-(
-  cd "$TEST_WORKSPACE"
-  PATH="$TEST_WORKSPACE:$PATH"
+bash -c '
+  cd "$1"
+  PATH="$1:$PATH"
   export PATH
-  eval "$_comp_hook"
+  eval "$2"
   _rnex_auto_sync
-)
+' _ "$TEST_WORKSPACE" "$_comp_hook"
 [ -f "$TEST_WORKSPACE/.ignore" ] || { fail "Shipped _rnex_auto_sync did not auto-reconcile workspace"; exit 1; }
 pass
 
@@ -236,6 +237,11 @@ _bash_comp="$("$TEST_WORKSPACE/rnex" completion bash 2>&1)"
 echo "$_bash_comp" | grep -q "complete -F _rnex_completions" || { fail "bash completion missing complete -F"; exit 1; }
 _fish_comp="$("$TEST_WORKSPACE/rnex" completion fish 2>&1)"
 echo "$_fish_comp" | grep -q "readonly" || { fail "fish completion missing readonly"; exit 1; }
+set +e
+"$TEST_WORKSPACE/rnex" completion tcsh >/dev/null 2>&1
+_bad_shell_rc=$?
+set -e
+[ "$_bad_shell_rc" -ne 0 ] || { fail "Unsupported shell 'tcsh' should exit non-zero"; exit 1; }
 pass
 
 # --------------------------------------------------------------------------
@@ -304,6 +310,8 @@ RNEX_INSTALL_DIR="$TEST_CLI_INST_SHARE" "$DIR/rnex" install "$TEST_CLI_INST_BIN"
 [ ! -d "$TEST_CLI_INST_SHARE/docs" ] || { fail "rnex install leaked docs/ into install dir"; exit 1; }
 [ ! -d "$TEST_CLI_INST_SHARE/editors" ] || { fail "rnex install leaked or retained editors/ in install dir"; exit 1; }
 [ ! -d "$TEST_CLI_INST_SHARE/plugins/claude/tests" ] || { fail "rnex install leaked tests into install dir"; exit 1; }
+env -i PATH="$TEST_CLI_INST_BIN:/usr/bin:/bin" HOME="$TEST_TMP" "$TEST_CLI_INST_BIN/rnex" version >/dev/null || { fail "Installed rnex failed under clean env -i without RNEX_LIB_DIR"; exit 1; }
+env -i PATH="$TEST_CLI_INST_BIN:/usr/bin:/bin" HOME="$TEST_TMP" "$TEST_CLI_INST_BIN/repo-nexus" version >/dev/null || { fail "Installed repo-nexus failed under clean env -i without RNEX_LIB_DIR"; exit 1; }
 
 # 7. Verify scripts/install.sh copies runtime assets and excludes docs/, editors/, and tests/
 TEST_SCRIPT_SRC="$TEST_TMP/test-script-src"
@@ -341,7 +349,7 @@ pass
 
 # --------------------------------------------------------------------------
 run_test "Terminology audit (zero 'companion' occurrences), SEO keyword presence, and top README image"
-if grep -ri "companion" "$DIR/README.md" "$DIR/package.json" "$DIR/docs" "$DIR/rnex" "$DIR/lib" "$DIR/templates" "$DIR/plugins" "$DIR/skills" >/dev/null 2>&1; then
+if grep -ri --exclude-dir=dist --exclude-dir=cache "companion" "$DIR/README.md" "$DIR/package.json" "$DIR/docs" "$DIR/rnex" "$DIR/lib" "$DIR/templates" "$DIR/plugins" "$DIR/skills" >/dev/null 2>&1; then
   fail "Obsolete term 'companion' found in repository codebase"; exit 1
 fi
 

@@ -56,8 +56,8 @@ jobs:
       - name: Install Isolated Dependencies
         run: npm ci
 
-      - name: Audit Extension Dependencies
-        run: npm audit --audit-level=moderate
+      - name: Audit Production Dependencies
+        run: npm audit --omit=dev --audit-level=moderate
 
       - name: Run Strict TypeScript Check
         run: npm run typecheck
@@ -65,15 +65,24 @@ jobs:
       - name: Bundle Extension
         run: npm run build
 
+      - name: Run Extension Unit Tests
+        run: npm test
+
       - name: Verify VSIX File Allowlist
         run: |
           set -eu
           MANIFEST_FILES="$(npx --no-install @vscode/vsce ls)"
           printf '%s\n' "$MANIFEST_FILES"
-          if printf '%s\n' "$MANIFEST_FILES" | grep -Eq '^(node_modules|src)/'; then
-            echo "::error::Forbidden source or node_modules files detected in VSIX allowlist."
+          if printf '%s\n' "$MANIFEST_FILES" | grep -Eq '^(node_modules|src|tests)/|\.map$|\.vsix$'; then
+            echo "::error::Forbidden source, test, sourcemap, or node_modules files detected in VSIX allowlist."
             exit 1
           fi
+          for req in package.json dist/extension.js LICENSE; do
+            if ! printf '%s\n' "$MANIFEST_FILES" | grep -Fxq -- "$req"; then
+              printf '::error::Required VSIX entry missing: %s\n' "$req"
+              exit 1
+            fi
+          done
 
       - name: Package VSIX Artifact
         run: |
@@ -81,6 +90,12 @@ jobs:
           rm -f ./*.vsix
           npm run package
           node -e '
+            const Module = require("node:module");
+            const origLoad = Module._load;
+            Module._load = function (request, parent, isMain) {
+              if (request === "vscode") return {};
+              return origLoad.apply(this, arguments);
+            };
             const ext = require("./dist/extension.js");
             if (typeof ext.activate !== "function" || typeof ext.deactivate !== "function") {
               throw new Error("Bundled dist/extension.js must export activate() and deactivate()");

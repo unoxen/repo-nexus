@@ -1,5 +1,6 @@
 {
   "name": "repo-nexus-vscode",
+  "private": true,
   "displayName": "Repo Nexus (rnex)",
   "description": "Visual Studio Code integration for Repo Nexus (rnex) multi-repository workspaces and shared AI context.",
   "version": "0.0.1",
@@ -36,6 +37,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node esbuild.config.mjs",
+    "test": "node --test tests/*.test.mjs",
     "package": "vsce package --no-dependencies",
     "vscode:prepublish": "npm run build"
   },
@@ -44,6 +46,7 @@
     "@types/vscode": "1.90.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
+    "ovsx": "1.5.0",
     "typescript": "^5.9.3"
   },
   "overrides": {

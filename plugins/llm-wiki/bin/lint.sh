@@ -80,21 +80,34 @@ main_lint() {
                 exit 1
                 ;;
             *)
-                shift
+                printf 'Error [lint]: Unexpected argument "%s".\n' "$1" >&2
+                printf 'Usage: rnex plugin llm-wiki lint [--shallow] [--quiet|-q]\n' >&2
+                exit 1
                 ;;
         esac
     done
 
+    mkdir -p "${RNEX_WORKSPACE_ROOT}/.rnex/tmp"
     _lock_dir="${RNEX_WORKSPACE_ROOT}/.rnex/tmp/llm-wiki.lock"
+    _lock_held=0
+    _lint_cleanup() {
+        if [ "$_lock_held" -eq 1 ]; then
+            release_wiki_lock "$_lock_dir"
+            _lock_held=0
+        fi
+    }
+    trap '_lint_cleanup' EXIT
+    trap '_lint_cleanup; trap - INT; kill -INT $$' INT
+    trap '_lint_cleanup; trap - TERM; kill -TERM $$' TERM
+
     acquire_wiki_lock "$_lock_dir" || exit 1
-    trap 'release_wiki_lock "$_lock_dir"' EXIT INT TERM
+    _lock_held=1
     _rc=0
     if [ "$_quiet" -eq 1 ]; then
         lint_existing_wiki_directory "$_shallow" "$_quiet" >/dev/null || _rc=$?
     else
         lint_existing_wiki_directory "$_shallow" "$_quiet" || _rc=$?
     fi
-    release_wiki_lock "$_lock_dir"
     exit "$_rc"
 }
 

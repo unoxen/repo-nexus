@@ -132,8 +132,21 @@ grep -q "# Custom Codex Rules" "$TEST_CODEX_WS/CODEX.md" || { fail "Custom rules
 grep -q "REPO-NEXUS:START" "$TEST_CODEX_WS/CODEX.md" || { fail "REPO-NEXUS block missing on sync"; exit 1; }
 [ -f "$TEST_CODEX_WS/.codex/skills/custom-skill/SKILL.md" ] || { fail "Custom user skill lost on sync"; exit 1; }
 
+cat <<'EOF_CFG_DIS' > "$TEST_CODEX_WS/rnex.yaml"
+plugins:
+  codex:
+    skills: true
+    hooks:
+      SessionStart:
+        - "rnex sync --quiet"
+repos:
+EOF_CFG_DIS
+(cd "$TEST_CODEX_WS" && ./rnex sync -y >/dev/null)
+assert_json_valid "$TEST_CODEX_WS/.codex/hooks.json" || exit 1
+
 # Disable codex plugin
 (cd "$TEST_CODEX_WS" && ./rnex plugin disable codex >/dev/null)
+[ ! -f "$TEST_CODEX_WS/.codex/hooks.json" ] || { fail ".codex/hooks.json was not cleaned on disable"; exit 1; }
 [ -f "$TEST_CODEX_WS/CODEX.md" ] || { fail "CODEX.md with custom content was deleted on disable"; exit 1; }
 ! grep -q "REPO-NEXUS:START" "$TEST_CODEX_WS/CODEX.md" || { fail "REPO-NEXUS block was not removed from disabled CODEX.md"; exit 1; }
 grep -q "# Custom Codex Rules" "$TEST_CODEX_WS/CODEX.md" || { fail "Custom rules lost after disable"; exit 1; }

@@ -1066,6 +1066,66 @@ EOF_YP_PY
 ) || { fail "Core YAML primitives & decoupling tests failed (rc=$?)"; exit 1; }
 pass
 
+# --------------------------------------------------------------------------
+run_test "Security & resilience: git flag injection, exec external path guard, nested repo pruning, and clone failure propagation"
+TEST_SEC_RES_WS="$TEST_TMP/sec-resilience-ws"
+mkdir -p "$TEST_SEC_RES_WS"
+cp "$CLI" "$TEST_SEC_RES_WS/rnex"
+chmod +x "$TEST_SEC_RES_WS/rnex"
+cp "$DIR/package.json" "$TEST_SEC_RES_WS/package.json"
+cp -R "$DIR/lib" "$TEST_SEC_RES_WS/lib"
+cp -R "$DIR/templates" "$TEST_SEC_RES_WS/templates"
+cp -R "$DIR/skills" "$TEST_SEC_RES_WS/skills"
+cp -R "$DIR/plugins" "$TEST_SEC_RES_WS/plugins"
+(cd "$TEST_SEC_RES_WS" && ./rnex init -y >/dev/null)
+
+# 1. git clone flag injection rejected
+set +e
+(cd "$TEST_SEC_RES_WS" && ./rnex repo add --name badflag "--upload-pack=touch $TEST_TMP/pwn_flag" >/dev/null 2>&1)
+_sr_flag_rc=$?
+set -e
+[ "$_sr_flag_rc" -ne 0 ] && [ ! -e "$TEST_TMP/pwn_flag" ] || { fail "git clone flag injection was not blocked"; exit 1; }
+
+# 2. rnex repo exec rejects external path
+printf 'repos:\n  ext:\n    url: https://example.com/ext.git\n    path: %s\n' "$TEST_OUTSIDE" > "$TEST_SEC_RES_WS/.local.rnex.yaml"
+set +e
+(cd "$TEST_SEC_RES_WS" && ./rnex repo exec ext pwd >/dev/null 2>&1)
+_sr_exec_rc=$?
+set -e
+[ "$_sr_exec_rc" -ne 0 ] || { fail "rnex repo exec allowed external path"; exit 1; }
+rm -f "$TEST_SEC_RES_WS/.local.rnex.yaml"
+
+# 3. Nested repo path and ./repos/<name> preserved by prune_unlisted_repos
+mkdir -p "$TEST_SEC_RES_WS/repos/services/api" "$TEST_SEC_RES_WS/repos/dotrel" "$TEST_SEC_RES_WS/repos/stale-unlisted"
+cat <<'EOF_SR_NEST' > "$TEST_SEC_RES_WS/rnex.yaml"
+plugins: {}
+repos:
+  api:
+    url: https://example.com/a.git
+    path: repos/services/api
+  dotrel:
+    url: https://example.com/d.git
+    path: ./repos/dotrel
+EOF_SR_NEST
+(cd "$TEST_SEC_RES_WS" && ./rnex sync -y --quiet)
+[ -d "$TEST_SEC_RES_WS/repos/services/api" ] || { fail "prune_unlisted_repos deleted nested repo repos/services/api"; exit 1; }
+[ -d "$TEST_SEC_RES_WS/repos/dotrel" ] || { fail "prune_unlisted_repos deleted ./repos/dotrel"; exit 1; }
+[ ! -e "$TEST_SEC_RES_WS/repos/stale-unlisted" ] || { fail "prune_unlisted_repos failed to prune stale-unlisted"; exit 1; }
+
+# 4. rnex clone propagates non-zero exit code when a repo fails to clone
+cat <<'EOF_SR_CLONE' > "$TEST_SEC_RES_WS/rnex.yaml"
+plugins: {}
+repos:
+  broken:
+    url: /nonexistent/invalid/repo.git
+EOF_SR_CLONE
+set +e
+(cd "$TEST_SEC_RES_WS" && ./rnex clone >/dev/null 2>&1)
+_sr_clone_rc=$?
+set -e
+[ "$_sr_clone_rc" -ne 0 ] || { fail "rnex clone exited 0 despite failed git clone"; exit 1; }
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

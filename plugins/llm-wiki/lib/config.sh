@@ -136,17 +136,54 @@ load_wiki_config_contract() {
         [ -n "$_wiki_rel" ] || _wiki_rel=".rnex/wiki"
     fi
 
-    # Normalize relative path: strip leading "./" and trailing "/"
-    _wiki_rel="${_wiki_rel#./}"
-    _wiki_rel="${_wiki_rel%/}"
+    # Normalize relative path: loop-strip leading "./" and trailing "/"
+    while :; do
+        case "$_wiki_rel" in
+            ./*) _wiki_rel="${_wiki_rel#./}" ;;
+            */)  _wiki_rel="${_wiki_rel%/}" ;;
+            *)   break ;;
+        esac
+    done
 
-    # OWASP A03: Reject empty paths, path traversal (".."), or absolute paths
+    # OWASP A03: Reject empty paths, ".", path traversal (".."), absolute paths, or whitespace/control chars
     case "$_wiki_rel" in
-        ''|*..*|/*)
+        ''|.|*..*|/*|*\\*|*"
+"*)
             printf 'Error [security]: Unsafe wikiDir path "%s" rejected (OWASP A03).\n' "$_wiki_rel" >&2
             return 1
             ;;
     esac
+
+    _ws_canon="$(cd -P -- "$RNEX_WORKSPACE_ROOT" 2>/dev/null && pwd -P)" || {
+        printf 'Error [security]: Cannot canonicalize workspace root "%s".\n' "$RNEX_WORKSPACE_ROOT" >&2
+        return 1
+    }
+    _wiki_probe="${_ws_canon}/${_wiki_rel}"
+    # Reject any symlinked component along wikiDir
+    _chk_p="$_ws_canon"
+    _rem_p="$_wiki_rel"
+    while [ -n "$_rem_p" ]; do
+        case "$_rem_p" in
+            */*) _seg="${_rem_p%%/*}"; _rem_p="${_rem_p#*/}" ;;
+            *)   _seg="$_rem_p"; _rem_p="" ;;
+        esac
+        [ -n "$_seg" ] || continue
+        _chk_p="${_chk_p}/${_seg}"
+        if [ -L "$_chk_p" ]; then
+            printf 'Error [security]: Symlinked wikiDir component "%s" rejected (OWASP A03).\n' "$_wiki_rel" >&2
+            return 1
+        fi
+    done
+    if [ -d "$_wiki_probe" ]; then
+        _wiki_canon="$(cd -P -- "$_wiki_probe" 2>/dev/null && pwd -P)" || return 1
+        case "$_wiki_canon" in
+            "${_ws_canon}"/?*) ;;
+            *)
+                printf 'Error [security]: wikiDir "%s" resolves outside workspace root (OWASP A03).\n' "$_wiki_rel" >&2
+                return 1
+                ;;
+        esac
+    fi
 
     RNEX_WIKI_REL_DIR="$_wiki_rel"
     RNEX_WIKI_ROOT="${RNEX_WORKSPACE_ROOT}/${_wiki_rel}"
@@ -181,6 +218,10 @@ load_wiki_config_contract() {
             return 1
             ;;
     esac
+    if [ "$_log_name" = "$_idx_name" ]; then
+        printf 'Error [config]: indexFile and logFile must not be identical ("%s").\n' "$_idx_name" >&2
+        return 1
+    fi
     RNEX_WIKI_LOG_FILE="${RNEX_WIKI_ROOT}/${_log_name}"
 
     # Compute upward relative prefix from wiki directory to workspace root
@@ -217,10 +258,10 @@ load_wiki_config_contract() {
         [ -n "$RNEX_WIKI_RECORD_SUMMARY_MAX_LENGTH" ] || RNEX_WIKI_RECORD_SUMMARY_MAX_LENGTH=100
     fi
 
-    # Enforce strictly positive integers for capacity thresholds
+    # Enforce strictly positive integers (no leading-zero octal) for capacity thresholds
     for _num_val in "$RNEX_WIKI_BTREE_MAX_ROOT_LINES" "$RNEX_WIKI_BTREE_SHARD_MAX_ENTRIES" "$RNEX_WIKI_LOG_MAX_RECORDS" "$RNEX_WIKI_RECORD_SUMMARY_MAX_LENGTH"; do
         case "$_num_val" in
-            ''|*[!0-9]*|0)
+            ''|*[!0-9]*|0*)
                 printf 'Error [config]: Numeric threshold "%s" must be a positive integer.\n' "$_num_val" >&2
                 return 1
                 ;;

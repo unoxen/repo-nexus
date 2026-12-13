@@ -185,15 +185,18 @@ cmd_plugin_enable() {
     shift
   done
   [ -n "$_pname" ] || die "Usage: rnex plugin enable [--local] <name>"
+  rnex_validate_safe_identifier "$_pname" || die "Invalid plugin name: $_pname"
 
   _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
   [ -n "$_pdir" ] || die "Plugin '$_pname' not found."
 
   _name="$(plugin_get_field "$_pdir" "name")"
   [ -n "$_name" ] || _name="$_pname"
+  rnex_validate_safe_identifier "$_name" || die "Invalid plugin name in manifest: $_name"
 
   if [ "$_is_local" -eq 1 ]; then
     yaml_enable_plugin "$_name" "$WORKSPACE_LOCAL_YAML"
+    yaml_plugin_set_local "$_name" "enabled" "true"
     log_ok "Plugin '$_name' enabled locally in $(basename "$WORKSPACE_LOCAL_YAML")"
   else
     yaml_enable_plugin "$_name" "$WORKSPACE_YAML"
@@ -218,19 +221,26 @@ cmd_plugin_disable() {
     shift
   done
   [ -n "$_pname" ] || die "Usage: rnex plugin disable [--local] <name>"
+  rnex_validate_safe_identifier "$_pname" || die "Invalid plugin name: $_pname"
 
   _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
   _name="$_pname"
   if [ -n "$_pdir" ]; then
     _n="$(plugin_get_field "$_pdir" "name")"
-    [ -n "$_n" ] && _name="$_n"
+    [ -n "$_n" ] && rnex_validate_safe_identifier "$_n" && _name="$_n"
   fi
 
-  # Dispatch before_plugin_disable plugin lifecycle hook
-  run_plugin_hook "$_name" "before_plugin_disable"
+  # Dispatch before_plugin_disable strictly once for the target plugin only
+  _RNEX_DISABLE_HOOK_RAN=""
+  if [ -n "$_pdir" ] || [ -d "$NEXUS_DIR/.rnex/plugins/$_name" ] || yaml_has_plugin "$_name" 2>/dev/null; then
+    RNEX_PLUGIN_NAME="$_name"
+    export RNEX_PLUGIN_NAME
+    run_plugin_hook "$_name" "before_plugin_disable"
+    _RNEX_DISABLE_HOOK_RAN="$_name"
+  fi
 
   if [ "$_is_local" -eq 1 ]; then
-    if _yaml_list_plugins_from_file "$WORKSPACE_YAML" | grep -qx "$_name" 2>/dev/null; then
+    if _yaml_list_plugins_from_file "$WORKSPACE_YAML" | grep -Fxq -- "$_name" 2>/dev/null; then
       yaml_plugin_set_local "$_name" "enabled" "false"
       log_ok "Plugin '$_name' disabled locally in $(basename "$WORKSPACE_LOCAL_YAML")"
     else
@@ -242,14 +252,15 @@ cmd_plugin_disable() {
     log_ok "Plugin '$_name' disabled from workspace"
   fi
 
-  cmd_sync -q
+  _RNEX_DISABLE_HOOK_RAN="$_RNEX_DISABLE_HOOK_RAN" cmd_sync -q
 }
 
 cmd_plugin_update() {
   require_workspace
   _update_pname="$1"
   if [ -n "$_update_pname" ]; then
-    yaml_has_plugin "$_update_pname" || die "Plugin '$_update_pname' is not enabled in workspace"
+    rnex_validate_safe_identifier "$_update_pname" || die "Invalid plugin name: $_update_pname"
+    yaml_plugin_enabled "$_update_pname" || die "Plugin '$_update_pname' is not enabled in workspace"
     _pdir="$(plugin_resolve_dir "$_update_pname" 2>/dev/null || true)"
     [ -n "$_pdir" ] || die "Plugin '$_update_pname' not found."
     log_info "Updating plugin '$_update_pname'..."
@@ -300,10 +311,10 @@ cmd_plugin() {
       done
       RNEX_PLUGIN_NAME="$_h_pname"
       export RNEX_PLUGIN_NAME
-      run_hook "before_plugin_enable" "$@"
+      rnex_hooks_run_stage "$NEXUS_DIR" "before_plugin_enable" "$@" || return $?
       cmd_plugin_enable "$@"
       _rc=$?
-      [ "$_rc" -eq 0 ] && run_hook "after_plugin_enable" "$@"
+      [ "$_rc" -eq 0 ] && rnex_hooks_run_stage "$NEXUS_DIR" "after_plugin_enable" "$@"
       return "$_rc"
       ;;
     disable|uninstall|remove)
@@ -314,10 +325,10 @@ cmd_plugin() {
       done
       RNEX_PLUGIN_NAME="$_h_pname"
       export RNEX_PLUGIN_NAME
-      run_hook "before_plugin_disable" "$@"
+      rnex_hooks_run_stage "$NEXUS_DIR" "before_plugin_disable" "$@" || return $?
       cmd_plugin_disable "$@"
       _rc=$?
-      [ "$_rc" -eq 0 ] && run_hook "after_plugin_disable" "$@"
+      [ "$_rc" -eq 0 ] && rnex_hooks_run_stage "$NEXUS_DIR" "after_plugin_disable" "$@"
       return "$_rc"
       ;;
     update|upgrade)

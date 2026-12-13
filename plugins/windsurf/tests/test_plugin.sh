@@ -128,8 +128,21 @@ grep -q "# Custom Windsurf Rules" "$TEST_WINDSURF_WS/.windsurfrules" || { fail "
 grep -q "REPO-NEXUS:START" "$TEST_WINDSURF_WS/.windsurfrules" || { fail "REPO-NEXUS block missing on sync"; exit 1; }
 [ -f "$TEST_WINDSURF_WS/.windsurf/rules/my-user-rule.md" ] || { fail "Custom user rule lost on sync"; exit 1; }
 
+cat <<'EOF_CFG_DIS' > "$TEST_WINDSURF_WS/rnex.yaml"
+plugins:
+  windsurf:
+    skills: true
+    hooks:
+      SessionStart:
+        - "rnex sync --quiet"
+repos:
+EOF_CFG_DIS
+(cd "$TEST_WINDSURF_WS" && ./rnex sync -y >/dev/null)
+assert_json_valid "$TEST_WINDSURF_WS/.windsurf/hooks.json" || exit 1
+
 # Disable windsurf plugin
 (cd "$TEST_WINDSURF_WS" && ./rnex plugin disable windsurf >/dev/null)
+[ ! -f "$TEST_WINDSURF_WS/.windsurf/hooks.json" ] || { fail ".windsurf/hooks.json was not cleaned on disable"; exit 1; }
 [ -f "$TEST_WINDSURF_WS/.windsurfrules" ] || { fail ".windsurfrules with custom content was deleted on disable"; exit 1; }
 ! grep -q "REPO-NEXUS:START" "$TEST_WINDSURF_WS/.windsurfrules" || { fail "REPO-NEXUS block was not removed from disabled .windsurfrules"; exit 1; }
 grep -q "# Custom Windsurf Rules" "$TEST_WINDSURF_WS/.windsurfrules" || { fail "Custom rules lost after disable"; exit 1; }

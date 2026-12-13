@@ -10,28 +10,52 @@
 #   subshells, and background AI tasks, and locates and sources core SDK helpers.
 # ==============================================================================
 
-RNEX_ROOT="${RNEX_ROOT:-${NEXUS_DIR:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd -P)}}"
+if [ -z "${RNEX_ROOT:-}" ]; then
+  if [ -n "${NEXUS_DIR:-}" ]; then
+    RNEX_ROOT="$NEXUS_DIR"
+  else
+    _renv_curr="$(pwd -P 2>/dev/null || pwd)"
+    while [ -n "$_renv_curr" ] && [ "$_renv_curr" != "/" ]; do
+      if [ -f "$_renv_curr/rnex.yaml" ] || [ -f "$_renv_curr/.rnex.yaml" ]; then
+        RNEX_ROOT="$_renv_curr"
+        break
+      fi
+      _renv_curr="$(dirname -- "$_renv_curr")"
+    done
+    if [ -z "${RNEX_ROOT:-}" ]; then
+      case "$0" in
+        -*) RNEX_ROOT="$(pwd -P 2>/dev/null || pwd)" ;;
+        *)  RNEX_ROOT="$(cd -- "$(dirname -- "$0")/../.." 2>/dev/null && pwd -P || pwd)" ;;
+      esac
+    fi
+  fi
+fi
 export RNEX_ROOT
 
-# Resolve library directory
+# Resolve library directory (installed/CLI location takes precedence over workspace-local lib/)
 if [ -z "${RNEX_LIB_DIR:-}" ]; then
   _rnex_bin_cand=""
   if command -v rnex >/dev/null 2>&1; then
-    _rnex_bin_cand="$(dirname "$(command -v rnex)")"
+    _rnex_bin_cand="$(dirname -- "$(command -v rnex)")"
   fi
+  _renv_self_dir=""
+  case "$0" in
+    -*) ;;
+    *) _renv_self_dir="$(dirname -- "$0")" ;;
+  esac
   for _lib_cand in \
-    "$RNEX_ROOT/lib" \
-    "$(dirname "$0")/../lib" \
-    "$(dirname "$0")/../../lib" \
-    "$(dirname "$0")/../../../lib" \
-    "$(dirname "$0")/../../../../lib" \
-    "${RNEX_INSTALL_DIR:-}/lib" \
+    "${RNEX_INSTALL_DIR:+$RNEX_INSTALL_DIR/lib}" \
     "${_rnex_bin_cand:+$_rnex_bin_cand/lib}" \
     "${_rnex_bin_cand:+$_rnex_bin_cand/../lib}" \
     "${_rnex_bin_cand:+$_rnex_bin_cand/../share/repo-nexus/lib}" \
-    "$HOME/.local/share/repo-nexus/lib"; do
+    "$HOME/.local/share/repo-nexus/lib" \
+    "${_renv_self_dir:+$_renv_self_dir/../lib}" \
+    "${_renv_self_dir:+$_renv_self_dir/../../lib}" \
+    "${_renv_self_dir:+$_renv_self_dir/../../../lib}" \
+    "${_renv_self_dir:+$_renv_self_dir/../../../../lib}" \
+    "$RNEX_ROOT/lib"; do
     if [ -n "$_lib_cand" ] && [ -d "$_lib_cand" ] && [ -f "$_lib_cand/core.sh" ]; then
-      RNEX_LIB_DIR="$(cd "$_lib_cand" 2>/dev/null && pwd -P)"
+      RNEX_LIB_DIR="$(cd -- "$_lib_cand" 2>/dev/null && pwd -P)"
       break
     fi
   done

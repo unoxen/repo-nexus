@@ -42,15 +42,11 @@ _resolve_hook_workspace() {
 _resolve_plugin_hook_script() {
   _rphs_root="$1"; _rphs_plugin="$2"
   shift 2
+  if command -v rnex_validate_safe_identifier >/dev/null 2>&1; then
+    rnex_validate_safe_identifier "$_rphs_plugin" || return 1
+  fi
   _rphs_scoped="$_rphs_root/.rnex/plugins/$_rphs_plugin/hooks"
   _rphs_src=""
-
-  for _cand_name in "$@"; do
-    if [ -f "$_rphs_scoped/$_cand_name" ]; then
-      printf '%s' "$_rphs_scoped/$_cand_name"
-      return 0
-    fi
-  done
 
   _rphs_src="$(plugin_resolve_dir "$_rphs_plugin" 2>/dev/null || true)"
   [ -n "$_rphs_src" ] || _rphs_src="$(find_plugin_dir "$_rphs_plugin" 2>/dev/null || true)"
@@ -62,6 +58,13 @@ _resolve_plugin_hook_script() {
       fi
     done
   fi
+
+  for _cand_name in "$@"; do
+    if [ -f "$_rphs_scoped/$_cand_name" ]; then
+      printf '%s' "$_rphs_scoped/$_cand_name"
+      return 0
+    fi
+  done
   return 1
 }
 
@@ -70,10 +73,10 @@ _resolve_plugin_hook_script() {
 # Inject --ignore-hooks into rnex invocations in a hook command string so
 # triggered commands and consequential rnex invocations receive --ignore-hooks.
 _inject_ignore_hooks_flag() {
-  printf '%s\n' "$1" | sed -e 's|^\([ \t]*\)\./rnex\([ \t]\)|\1./rnex --ignore-hooks\2|g' \
-                           -e 's|^\([ \t]*\)rnex\([ \t]\)|\1rnex --ignore-hooks\2|g' \
-                           -e 's|\([;&|][ \t]*\)\./rnex\([ \t]\)|\1./rnex --ignore-hooks\2|g' \
-                           -e 's|\([;&|][ \t]*\)rnex\([ \t]\)|\1rnex --ignore-hooks\2|g'
+  printf '%s\n' "$1" | sed -e 's|^\([[:blank:]]*\)\./rnex\([[:blank:]]\)|\1./rnex --ignore-hooks\2|g' \
+                           -e 's|^\([[:blank:]]*\)rnex\([[:blank:]]\)|\1rnex --ignore-hooks\2|g' \
+                           -e 's|\([;&|][[:blank:]]*\)\./rnex\([[:blank:]]\)|\1./rnex --ignore-hooks\2|g' \
+                           -e 's|\([;&|][[:blank:]]*\)rnex\([[:blank:]]\)|\1rnex --ignore-hooks\2|g'
 }
 
 # Execute a hook command in a workspace subshell with PATH resolution,
@@ -107,6 +110,7 @@ _run_hook_internal() {
   _hook_file="${_hook_phase_cmd}.sh"
   _hook_args="$*"
   _hook_quiet="${_sync_quiet:-0}"
+  [ "${RNEX_QUIET:-0}" -eq 1 ] && _hook_quiet=1
   # shellcheck disable=SC2031
   _ignore_hooks="${RNEX_IGNORE_HOOKS:-0}"
 
@@ -323,12 +327,14 @@ run_plugin_hook() {
 run_plugin_git_hooks() {
   _hook_name="$1"
   shift 2>/dev/null || true
+  hooks_validate_name "$_hook_name" || return 1
 
   _ws="${NEXUS_DIR:-}"
-  [ -n "$_ws" ] && [ -f "$_ws/rnex.yaml" ] || return 0
+  _wy="${WORKSPACE_YAML:-$_ws/rnex.yaml}"
+  [ -n "$_ws" ] && [ -f "$_wy" ] || return 0
 
   RNEX_ROOT="$(cd "$_ws" 2>/dev/null && pwd -P)"
-  RNEX_CONFIG_MERGED="$RNEX_ROOT/rnex.yaml"
+  RNEX_CONFIG_MERGED="$_wy"
   RNEX_CMD="hooks"
   RNEX_ARGS="$*"
   RNEX_QUIET="${_sync_quiet:-0}"
@@ -447,9 +453,11 @@ hooks_install_wrapper() {
        ! grep -q "Managed automatically by rnex" "$_hiw_dst" 2>/dev/null; then
       _hook_cmds="$(yaml_get_git_hook_commands "$_hiw_hook" 2>/dev/null || true)"
       if [ -n "$_hook_cmds" ]; then
-        # Hook has configured rnex commands: preserve user hook as .user and chain
-        mv "$_hiw_dst" "${_hiw_dst}.user"
-        chmod +x "${_hiw_dst}.user" 2>/dev/null || true
+        # Hook has configured rnex commands: preserve user hook as .user and chain (never clobber existing .user)
+        if [ ! -e "${_hiw_dst}.user" ]; then
+          mv "$_hiw_dst" "${_hiw_dst}.user"
+          chmod +x "${_hiw_dst}.user" 2>/dev/null || true
+        fi
       else
         # Hook has no custom rnex commands: preserve custom wrapper untouched in place
         return 0
@@ -466,17 +474,36 @@ hooks_install_wrapper() {
 
 _dir="\$(git rev-parse --show-toplevel 2>/dev/null)"
 [ -n "\$_dir" ] || _dir="\$(cd "\$(dirname "\$0")/../.." 2>/dev/null && pwd -P)"
+_hooks_dir="\$(dirname "\$0")"
+_stdin_tmp=""
+if [ ! -t 0 ] && [ -x "\$_hooks_dir/${_hiw_hook}.user" ]; then
+  _stdin_tmp="\$(mktemp)"
+  cat > "\$_stdin_tmp"
+  trap 'rm -f "\$_stdin_tmp"' EXIT
+fi
+
 if [ -x "\$_dir/rnex" ]; then
-  "\$_dir/rnex" _hook $_hiw_hook "\$@"
+  if [ -n "\$_stdin_tmp" ]; then
+    "\$_dir/rnex" _hook $_hiw_hook "\$@" < "\$_stdin_tmp"
+  else
+    "\$_dir/rnex" _hook $_hiw_hook "\$@"
+  fi
 elif command -v rnex >/dev/null 2>&1; then
-  rnex _hook $_hiw_hook "\$@"
+  if [ -n "\$_stdin_tmp" ]; then
+    rnex _hook $_hiw_hook "\$@" < "\$_stdin_tmp"
+  else
+    rnex _hook $_hiw_hook "\$@"
+  fi
 fi
 _rnex_rc=\$?
 
 # Chain preserved user hook if present
-_hooks_dir="\$(dirname "\$0")"
 if [ -x "\$_hooks_dir/${_hiw_hook}.user" ]; then
-  "\$_hooks_dir/${_hiw_hook}.user" "\$@" || exit \$?
+  if [ -n "\$_stdin_tmp" ]; then
+    "\$_hooks_dir/${_hiw_hook}.user" "\$@" < "\$_stdin_tmp" || exit \$?
+  else
+    "\$_hooks_dir/${_hiw_hook}.user" "\$@" || exit \$?
+  fi
 fi
 
 exit \$_rnex_rc
@@ -490,10 +517,8 @@ HOOK_EOF
     return 0
   fi
 
-  cp "$_sub_tmp" "$_hiw_dst" 2>/dev/null || mv "$_sub_tmp" "$_hiw_dst" 2>/dev/null || true
-  rm -f "$_sub_tmp" 2>/dev/null || true
-  chmod +x "$_hiw_dst" 2>/dev/null || true
-  return 0
+  rnex_atomic_write_file "$_hiw_dst" "$_sub_tmp" 0755
+  return $?
 }
 
 # Synchronize all configured Git hooks into .git/hooks wrappers.
@@ -645,14 +670,15 @@ _delegate_repo_githook() {
 run_git_hook() {
   _hook_name="$1"
   shift 2>/dev/null || true
+  hooks_validate_name "$_hook_name" || die "Invalid Git hook name: $_hook_name"
   # shellcheck disable=SC2031
   [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && return 0
   export _RNEX_INSIDE_HOOK=1
   require_workspace
 
-  _is_blocking=0
+  _is_blocking=1
   case "$_hook_name" in
-    pre-commit|pre-push) _is_blocking=1 ;;
+    post-*) _is_blocking=0 ;;
   esac
 
   _stdin_data=""
@@ -663,28 +689,29 @@ run_git_hook() {
   # 1. Execute configured commands from git.hooks.<hook_name>
   _cmds="$(yaml_get_git_hook_commands "$_hook_name" 2>/dev/null || true)"
   if [ -n "$_cmds" ]; then
-    _old_ifs="$IFS"
-    IFS='
-'
-    for _c in $_cmds; do
-      IFS="$_old_ifs"
+    while IFS= read -r _c || [ -n "$_c" ]; do
       [ -n "$_c" ] || continue
       if [ "$_is_blocking" -eq 1 ]; then
         _exec_hook_cmd "$NEXUS_DIR" "$_c" || return $?
       else
         _exec_hook_cmd "$NEXUS_DIR" "$_c" || true
       fi
-    done
-    IFS="$_old_ifs"
+    done <<EOF_GH_CMDS
+$_cmds
+EOF_GH_CMDS
   fi
 
   # 2. Plugin git hooks (only if hook is configured in workspace git.hooks)
   _configured_git_hooks="$(yaml_get_git_hooks 2>/dev/null || true)"
-  if [ -n "$_configured_git_hooks" ] && printf '%s\n' "$_configured_git_hooks" | grep -qx "$_hook_name"; then
+  if [ -n "$_configured_git_hooks" ] && printf '%s\n' "$_configured_git_hooks" | grep -Fxq -- "$_hook_name"; then
+    _pgh_rc=0
     if [ -n "$_stdin_data" ]; then
-      printf '%s\n' "$_stdin_data" | run_plugin_git_hooks "$_hook_name" "$@"
+      printf '%s\n' "$_stdin_data" | run_plugin_git_hooks "$_hook_name" "$@" || _pgh_rc=$?
     else
-      run_plugin_git_hooks "$_hook_name" "$@"
+      run_plugin_git_hooks "$_hook_name" "$@" || _pgh_rc=$?
+    fi
+    if [ "$_is_blocking" -eq 1 ] && [ "$_pgh_rc" -ne 0 ]; then
+      return "$_pgh_rc"
     fi
   fi
 

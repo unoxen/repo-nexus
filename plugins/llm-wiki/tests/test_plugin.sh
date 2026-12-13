@@ -140,9 +140,11 @@ _symlinks="$(find "$TEST_LLM_WIKI_WS/.rnex/wiki" -type l 2>/dev/null || true)"
 [ -z "$_symlinks" ] || { fail "Forbidden symlinks found in wiki: $_symlinks"; exit 1; }
 [ ! -d "$TEST_LLM_WIKI_WS/wiki" ] || { fail "Legacy ./wiki directory must not be created"; exit 1; }
 
-# Assert no symlink creation in any operational plugin shell script
+# Assert no symlink creation in any operational plugin shell script (verify >0 files scanned)
 _ln_pat="ln ""-s"
-_ln_matches="$(find "$_kl_pdir" -type f -name "*.sh" ! -path "*/tests/*" -exec grep -Hn "$_ln_pat" {} + 2>/dev/null || true)"
+_sh_count="$(find "$DIR/plugins/llm-wiki" -type f -name "*.sh" ! -path "*/tests/*" | wc -l | tr -d ' ')"
+[ "$_sh_count" -gt 0 ] || { fail "Test 3 scanned 0 shell scripts in plugins/llm-wiki"; exit 1; }
+_ln_matches="$(find "$DIR/plugins/llm-wiki" -type f -name "*.sh" ! -path "*/tests/*" -exec grep -Hn "$_ln_pat" {} + 2>/dev/null || true)"
 if [ -n "$_ln_matches" ]; then
   fail "Found forbidden symlink command in plugin implementation: $_ln_matches"; exit 1;
 fi
@@ -1149,11 +1151,13 @@ done
   fail "repos-test-repo-packages-t-z.md missing after recursive split"; exit 1;
 }
 
-# Assert that every sub-shard has <= 100 records
-_ns_count="$(LC_ALL=C grep -c '^- \*\*' "$TEST_RECURSE_WS/wiki/repos-test-repo-packages-n-s.md" 2>/dev/null || true)"
-_tz_count="$(LC_ALL=C grep -c '^- \*\*' "$TEST_RECURSE_WS/wiki/repos-test-repo-packages-t-z.md" 2>/dev/null || true)"
-[ "$_ns_count" -le 100 ] || { fail "Sub-shard n-s has $_ns_count records (> 100)"; exit 1; }
-[ "$_tz_count" -le 100 ] || { fail "Sub-shard t-z has $_tz_count records (> 100)"; exit 1; }
+# Assert that every sub-shard has > 0 and <= 100 records and total conservation holds
+_ns_count="$(LC_ALL=C grep -c '^- \*\*' "$TEST_RECURSE_WS/wiki/repos-test-repo-packages-n-s.md")"
+_tz_count="$(LC_ALL=C grep -c '^- \*\*' "$TEST_RECURSE_WS/wiki/repos-test-repo-packages-t-z.md")"
+[ "$_ns_count" -gt 0 ] && [ "$_ns_count" -le 100 ] || { fail "Sub-shard n-s has $_ns_count records (expected 1..100)"; exit 1; }
+[ "$_tz_count" -gt 0 ] && [ "$_tz_count" -le 100 ] || { fail "Sub-shard t-z has $_tz_count records (expected 1..100)"; exit 1; }
+_tot_rec=$((_ns_count + _tz_count))
+[ "$_tot_rec" -eq 175 ] || { fail "Expected total 175 records conserved across n-s + t-z, got $_tot_rec"; exit 1; }
 
 # Assert index.md references n-s and t-z sub-shards and not n-z
 grep -q 'repos-test-repo-packages-n-s.md' "$TEST_RECURSE_WS/wiki/index.md" || {
@@ -2338,6 +2342,11 @@ echo "$_utf8_shard" | LC_ALL=C grep -q '^\- \*\*\[binary-nul\.dat\](\.\./\.\./do
   fail "NUL-prefixed binary file should emit title-only entry without summary: $_utf8_shard"; exit 1;
 }
 
+# Verify title of unicode.md (4-byte emoji + accented UTF-8) was preserved intact
+echo "$_utf8_shard" | LC_ALL=C grep -q 'docs/unicode\.md' || {
+  fail "unicode.md entry missing from shard: $_utf8_shard"; exit 1;
+}
+
 # Verify Latin-1 file was indexed cleanly with invalid bytes stripped
 echo "$_utf8_shard" | LC_ALL=C grep -q '^\- \*\*\[latin1\.sh\](\.\./\.\./docs/latin1\.sh)\*\* (`docs/latin1\.sh`) — Latin-1 comment with raw high bytes in header$' || {
   fail "Latin-1 script summary did not strip invalid bytes cleanly: $_utf8_shard"; exit 1;
@@ -2378,8 +2387,12 @@ done
 
 _conc_shard="$TEST_CONC_WS/.rnex/wiki/repo-nexus-docs.md"
 [ -f "$_conc_shard" ] || { fail "Expected shard $_conc_shard missing after concurrent ingest"; exit 1; }
-_conc_found="$(LC_ALL=C grep -c 'docs/d[1-6]\.md' "$_conc_shard" 2>/dev/null || true)"
+_conc_found="$(LC_ALL=C grep -c 'docs/d[1-6]\.md' "$_conc_shard")"
 [ "$_conc_found" -eq 6 ] || { fail "Expected all 6 concurrently ingested docs in shard, found $_conc_found: $(cat "$_conc_shard")"; exit 1; }
+for _ci in 1 2 3 4 5 6; do
+  _ci_cnt="$(LC_ALL=C grep -c "docs/d${_ci}\\.md" "$_conc_shard")"
+  [ "$_ci_cnt" -eq 1 ] || { fail "Expected docs/d${_ci}.md exactly once, found $_ci_cnt"; exit 1; }
+done
 (cd "$TEST_CONC_WS" && ./rnex plugin llm-wiki lint --quiet) || { fail "lint failed after concurrent ingest"; exit 1; }
 [ ! -d "$TEST_CONC_WS/.rnex/tmp/llm-wiki.lock" ] || { fail "Leftover llm-wiki.lock directory after concurrent ingest"; exit 1; }
 pass

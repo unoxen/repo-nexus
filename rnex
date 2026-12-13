@@ -93,15 +93,27 @@ while [ "$i" -lt "$ORIG_COUNT" ]; do
       set -- "$@" "$_arg"
       ;;
     --config=*)
-      CUSTOM_CONFIG="${1#*=}"
-      [ -n "$CUSTOM_CONFIG" ] || die "Option --config requires a file path argument"
-      shift
+      if [ "$_in_exec_cmd" -eq 0 ]; then
+        CUSTOM_CONFIG="${1#*=}"
+        [ -n "$CUSTOM_CONFIG" ] || die "Option --config requires a file path argument"
+        shift
+      else
+        _arg="$1"
+        shift
+        set -- "$@" "$_arg"
+      fi
       ;;
     --config|-c)
-      [ -n "${2:-}" ] || die "Option $1 requires a file path argument"
-      CUSTOM_CONFIG="$2"
-      shift 2
-      i=$((i + 1))
+      if [ "$_in_exec_cmd" -eq 0 ]; then
+        [ -n "${2:-}" ] || die "Option $1 requires a file path argument"
+        CUSTOM_CONFIG="$2"
+        shift 2
+        i=$((i + 1))
+      else
+        _arg="$1"
+        shift
+        set -- "$@" "$_arg"
+      fi
       ;;
     --ignore-hooks)
       RNEX_IGNORE_HOOKS=1
@@ -155,10 +167,24 @@ if [ -n "$_ws_cand" ]; then
   export REPOS_DIR_REL REPOS_DIR
 fi
 
-# Pre-flight auto-sync: reconcile workspace if configuration changed on disk
+# Pre-flight auto-sync: reconcile workspace if configuration changed on disk.
+# Recovery, help, and read-only inspection subcommands are exempted so users
+# can always repair invalid configs via CLI (e.g. rnex plugin disable <bad>).
 case "${1:-help}" in
-  list|exec|clone|repo|plugin)
+  list|exec|clone)
     auto_sync_if_needed
+    ;;
+  repo)
+    case "${2:-help}" in
+      remove|rm|status|help|-h|--help) ;;
+      *) auto_sync_if_needed ;;
+    esac
+    ;;
+  plugin)
+    case "${2:-list}" in
+      disable|uninstall|remove|list|info|help|-h|--help) ;;
+      *) auto_sync_if_needed ;;
+    esac
     ;;
 esac
 
@@ -166,27 +192,41 @@ esac
 dispatch_action() {
   _action="$1"
   shift
-  run_hook "before_$_action" "$@"
-  set +e
-  case "$_action" in
-    init)        cmd_init "$@" ;;
-    install)     cmd_install "$@" ;;
-    repo)        cmd_repo "$@" ;;
-    clone)       cmd_clone "$@" ;;
-    exec)        cmd_exec "$@" ;;
-    sync)        cmd_sync "$@" ;;
-    plugin)      cmd_plugin "$@" ;;
-    *)           die "Unknown action: $_action" ;;
-  esac
-  _rc=$?
-  set -e
+  _da_old_quiet="${RNEX_QUIET:-0}"
+  if [ "$_action" = "sync" ]; then
+    for _da_arg in "$@"; do
+      case "$_da_arg" in
+        -q|--quiet) RNEX_QUIET=1; export RNEX_QUIET; break ;;
+      esac
+    done
+  fi
+  run_hook "before_$_action" "$@" || { _rc=$?; RNEX_QUIET="$_da_old_quiet"; export RNEX_QUIET; return "$_rc"; }
+  _rc=0
+  if [ "$_action" = "exec" ]; then
+    (
+      set -e
+      cmd_exec "$@"
+    ) || _rc=$?
+  else
+    case "$_action" in
+      init)        cmd_init "$@" ;;
+      install)     cmd_install "$@" ;;
+      repo)        cmd_repo "$@" ;;
+      clone)       cmd_clone "$@" ;;
+      sync)        cmd_sync "$@" ;;
+      plugin)      cmd_plugin "$@" ;;
+      *)           die "Unknown action: $_action" ;;
+    esac
+  fi
   if [ "$_rc" -eq 0 ] || [ "$_action" = "exec" ]; then
     run_hook "after_$_action" "$@"
   fi
   if [ "$_action" = "clone" ] && [ "$_rc" -eq 0 ]; then
     run_internal_plugin_hooks "after_sync" "$@"
   fi
-  return $_rc
+  RNEX_QUIET="$_da_old_quiet"
+  export RNEX_QUIET
+  return "$_rc"
 }
 
 # Subcommand routing table

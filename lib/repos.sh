@@ -43,12 +43,26 @@ get_repo_active_branch() {
 # @sideEffects Clones git repository into $3 and logs progress.
 git_clone_member_repo() {
   _gcm_name="$1"; _gcm_url="$2"; _gcm_dest="$3"; _gcm_branch="${4:-}"
+  case "$_gcm_url" in
+    ''|-*|ext::*|*"
+"*)
+      log_err "Unsafe Git URL rejected for '$_gcm_name': $_gcm_url"
+      return 1
+      ;;
+  esac
+  case "$_gcm_branch" in
+    -*|*"
+"*)
+      log_err "Unsafe Git branch name rejected for '$_gcm_name': $_gcm_branch"
+      return 1
+      ;;
+  esac
   if [ -n "$_gcm_branch" ]; then
     log_info "Cloning $_gcm_name (branch: $_gcm_branch) from $_gcm_url into $_gcm_dest..."
-    git clone -b "$_gcm_branch" "$_gcm_url" "$_gcm_dest"
+    git clone --branch "$_gcm_branch" -- "$_gcm_url" "$_gcm_dest"
   else
     log_info "Cloning $_gcm_name from $_gcm_url into $_gcm_dest..."
-    git clone "$_gcm_url" "$_gcm_dest"
+    git clone -- "$_gcm_url" "$_gcm_dest"
   fi
 }
 
@@ -59,9 +73,12 @@ git_clone_member_repo() {
 # @pure
 validate_repo_name() {
   _vrn_name="${1:-}"
+  if command -v rnex_validate_safe_identifier >/dev/null 2>&1; then
+    rnex_validate_safe_identifier "$_vrn_name"
+    return $?
+  fi
   case "$_vrn_name" in
-    ''|.|..|*..*|*/*|*\\*|-*|*"
-"*)
+    ''|.|..|*..*|-*|*[!a-zA-Z0-9._-]*)
       return 1
       ;;
   esac
@@ -79,6 +96,7 @@ validate_repo_name() {
 validate_repo_target_path() {
   _vrt_raw="${1:-}"
   _vrt_ws="${2:-${NEXUS_DIR:-${RNEX_ROOT:-.}}}"
+  _vrt_allow_leaf_sym="${3:-0}"
   [ -n "$_vrt_raw" ] || return 1
 
   # Reject any '..' path segments up front
@@ -86,28 +104,31 @@ validate_repo_target_path() {
     */../*) return 1 ;;
   esac
 
-  _vrt_ws_canon="$(cd -P "$_vrt_ws" 2>/dev/null && pwd -P)" || return 1
+  _vrt_ws_canon="$(cd -P -- "$_vrt_ws" 2>/dev/null && pwd -P)" || return 1
   _vrt_clean="$(strip_trailing_slashes "$_vrt_raw")"
   [ -n "$_vrt_clean" ] || return 1
 
-  # For an existing symlink, validate its parent directory (never dereference the link target)
+  # Leaf symlink handling: allowed ONLY when caller explicitly passes allow_leaf_symlink=1
+  # (e.g. deletion paths cmd_repo_remove / prune_unlisted_repos). All other callers reject symlinks.
   if [ -L "$_vrt_clean" ]; then
-    _vrt_parent="$(dirname "$_vrt_clean")"
-    _vrt_base="$(basename "$_vrt_clean")"
-    _vrt_parent_canon="$(cd -P "$_vrt_parent" 2>/dev/null && pwd -P)" || return 1
+    [ "$_vrt_allow_leaf_sym" -eq 1 ] || return 1
+    _vrt_parent="$(dirname -- "$_vrt_clean")"
+    _vrt_base="$(basename -- "$_vrt_clean")"
+    _vrt_parent_canon="$(cd -P -- "$_vrt_parent" 2>/dev/null && pwd -P)" || return 1
     _vrt_resolved="$_vrt_parent_canon/$_vrt_base"
   else
     # Walk up until we find an existing ancestor directory and canonicalize it
     _vrt_probe="$_vrt_clean"
     _vrt_tail=""
     while [ ! -d "$_vrt_probe" ]; do
-      _vrt_b="$(basename "$_vrt_probe")"
-      _vrt_p="$(dirname "$_vrt_probe")"
+      [ ! -L "$_vrt_probe" ] || return 1
+      _vrt_b="$(basename -- "$_vrt_probe")"
+      _vrt_p="$(dirname -- "$_vrt_probe")"
       [ "$_vrt_p" != "$_vrt_probe" ] || return 1
       _vrt_tail="${_vrt_b}${_vrt_tail:+/$_vrt_tail}"
       _vrt_probe="$_vrt_p"
     done
-    _vrt_anc_canon="$(cd -P "$_vrt_probe" 2>/dev/null && pwd -P)" || return 1
+    _vrt_anc_canon="$(cd -P -- "$_vrt_probe" 2>/dev/null && pwd -P)" || return 1
     _vrt_resolved="${_vrt_anc_canon}${_vrt_tail:+/$_vrt_tail}"
   fi
 
@@ -214,39 +235,65 @@ prune_unlisted_repos() {
   [ -n "$_pur_rd" ] || _pur_rd="$(get_repos_root)"
   _pur_rd="$(strip_trailing_slashes "$_pur_rd")"
   [ -d "$_pur_rd" ] || return 0
+  _pur_rd_canon="$(cd -P -- "$_pur_rd" 2>/dev/null && pwd -P)" || return 0
 
-  # Collect all resolved filesystem paths for currently listed repositories
-  _pur_listed_paths="$(yaml_list_repos 2>/dev/null | while read -r _pur_name; do
+  # Abort pruning if repository listing fails so transient errors never delete active repos
+  _pur_repo_names="$(yaml_list_repos)" || return 1
+
+  # Collect canonical resolved filesystem paths for all currently listed repositories
+  _pur_listed_paths=""
+  while IFS= read -r _pur_name || [ -n "$_pur_name" ]; do
     [ -n "$_pur_name" ] || continue
-    strip_trailing_slashes "$(resolve_repo_path "$_pur_name")"
-    printf '\n'
-  done)"
+    _pur_rp="$(strip_trailing_slashes "$(resolve_repo_path "$_pur_name")")"
+    if [ -d "$_pur_rp" ] && [ ! -L "$_pur_rp" ]; then
+      _pur_rp="$(cd -P -- "$_pur_rp" 2>/dev/null && pwd -P || printf '%s' "$_pur_rp")"
+    else
+      _pur_rp="$(resolve_path "$_pur_rp" 2>/dev/null || printf '%s' "$_pur_rp")"
+    fi
+    _pur_rp="$(strip_trailing_slashes "$_pur_rp")"
+    _pur_listed_paths="${_pur_listed_paths}${_pur_listed_paths:+
+}${_pur_rp}"
+  done <<EOF_PUR_NAMES
+$_pur_repo_names
+EOF_PUR_NAMES
 
   _pur_ws_root="$(strip_trailing_slashes "${NEXUS_DIR:-${RNEX_ROOT:-.}}")"
 
   # Inspect every non-hidden entry in the repos directory
-  for _pur_entry in "$_pur_rd"/*; do
+  for _pur_entry in "$_pur_rd_canon"/*; do
     [ -e "$_pur_entry" ] || [ -L "$_pur_entry" ] || continue
-    _pur_base="$(basename "$_pur_entry")"
+    _pur_base="$(basename -- "$_pur_entry")"
     case "$_pur_base" in
       .*|"*") continue ;;
     esac
 
     _pur_clean_entry="$(strip_trailing_slashes "$_pur_entry")"
 
-    # If the entry matches the resolved path of a registered repository, keep it
-    if [ -n "$_pur_listed_paths" ] && printf '%s\n' "$_pur_listed_paths" | grep -F -x "$_pur_clean_entry" >/dev/null 2>&1; then
-      continue
+    # Keep entry if it matches a registered repo path OR is an ancestor of a nested repo path
+    _pur_keep=0
+    if [ -n "$_pur_listed_paths" ]; then
+      while IFS= read -r _pur_lp || [ -n "$_pur_lp" ]; do
+        [ -n "$_pur_lp" ] || continue
+        case "$_pur_lp" in
+          "$_pur_clean_entry"|"$_pur_clean_entry"/*)
+            _pur_keep=1
+            break
+            ;;
+        esac
+      done <<EOF_PUR_LISTED
+$_pur_listed_paths
+EOF_PUR_LISTED
     fi
+    [ "$_pur_keep" -eq 0 ] || continue
 
     # Security check: guard against accidental deletion outside workspace or of root/repos dir
     if [ -n "$_pur_clean_entry" ] && \
        [ "$_pur_clean_entry" != "/" ] && \
        [ "$_pur_clean_entry" != "$_pur_ws_root" ] && \
-       [ "$_pur_clean_entry" != "$_pur_rd" ] && \
-       validate_repo_target_path "$_pur_clean_entry" "$_pur_ws_root"; then
+       [ "$_pur_clean_entry" != "$_pur_rd_canon" ] && \
+       validate_repo_target_path "$_pur_clean_entry" "$_pur_ws_root" 1; then
       rm -rf "${_pur_clean_entry:?}"
-      log_ok "Removed deleted repo directory '$_pur_base' from $(basename "$_pur_rd")"
+      log_ok "Removed deleted repo directory '$_pur_base' from $(basename -- "$_pur_rd_canon")"
     fi
   done
   return 0

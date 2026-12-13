@@ -45,9 +45,11 @@ get_config_sum() {
   _dir="${1:-${NEXUS_DIR:-.}}"
   _yaml="rnex.yaml"
   if [ -n "$CUSTOM_CONFIG" ]; then
-    _yaml="$(basename "$CUSTOM_CONFIG")"
+    _yaml="$(basename -- "$CUSTOM_CONFIG")"
   elif [ -n "$WORKSPACE_YAML" ]; then
-    _yaml="$(basename "$WORKSPACE_YAML")"
+    _yaml="$(basename -- "$WORKSPACE_YAML")"
+  elif [ ! -f "$_dir/rnex.yaml" ] && [ -f "$_dir/.rnex.yaml" ]; then
+    _yaml=".rnex.yaml"
   fi
   ( cd "$_dir" 2>/dev/null && cksum "$_yaml" .local.rnex.yaml 2>/dev/null | cksum | awk '{print $1, $2}' )
 }
@@ -69,6 +71,12 @@ update_sync_stamp() {
     printf "sync_stamp\n" >> "$_dir/.rnex/.gitignore"
   fi
   _csum="$(get_config_sum "$_dir")"
+  if command -v rnex_mktemp_in >/dev/null 2>&1; then
+    _st_tmp="$(rnex_mktemp_in "$_dir/.rnex" ".sync_stamp")" && {
+      printf '%s\n' "$_csum" > "$_st_tmp" && rnex_atomic_write_file "$_dir/.rnex/sync_stamp" "$_st_tmp"
+      return $?
+    }
+  fi
   printf '%s\n' "$_csum" > "$_dir/.rnex/sync_stamp"
 }
 
@@ -80,18 +88,18 @@ update_sync_stamp() {
 # @pure (Read-only filesystem inspection)
 # ----------------------------------------------------------------------------
 try_find_workspace() {
-  _tfw_ws="${NEXUS_DIR:-}"
-  if [ -z "$_tfw_ws" ]; then
-    if [ -n "${CUSTOM_CONFIG:-}" ]; then
-      _tfw_cfg="$(resolve_path "$CUSTOM_CONFIG" 2>/dev/null || true)"
-      if [ -f "$_tfw_cfg" ]; then
-        _tfw_ws="$(cd -P "$(dirname "$_tfw_cfg")" 2>/dev/null && pwd -P)"
-      fi
-    elif [ -f "$RNEX_CONFIG_FILE" ] || [ -f ".rnex.yaml" ]; then
-      _tfw_ws="$(pwd -P 2>/dev/null || pwd)"
-    else
-      _tfw_ws="$(find_workspace_dir 2>/dev/null || true)"
+  _tfw_ws=""
+  if [ -n "${CUSTOM_CONFIG:-}" ]; then
+    _tfw_cfg="$(resolve_path "$CUSTOM_CONFIG" 2>/dev/null || true)"
+    if [ -f "$_tfw_cfg" ]; then
+      _tfw_ws="$(cd -P -- "$(dirname -- "$_tfw_cfg")" 2>/dev/null && pwd -P)"
     fi
+  elif [ -n "${NEXUS_DIR:-}" ]; then
+    _tfw_ws="$NEXUS_DIR"
+  elif [ -f "$RNEX_CONFIG_FILE" ] || [ -f ".rnex.yaml" ]; then
+    _tfw_ws="$(pwd -P 2>/dev/null || pwd)"
+  else
+    _tfw_ws="$(find_workspace_dir 2>/dev/null || true)"
   fi
   [ -n "$_tfw_ws" ] || return 1
   _tfw_ws="$(cd "$_tfw_ws" 2>/dev/null && pwd -P)" || return 1
@@ -157,7 +165,9 @@ require_workspace() {
     export NEXUS_DIR RNEX_ROOT WORKSPACE_YAML
     _init_local_yaml
     _load_repos_dir
-    [ "${_sync_quiet:-0}" -eq 0 ] && log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}(via config: $WORKSPACE_YAML)${_NC}"
+    if [ "${_sync_quiet:-0}" -eq 0 ]; then
+      log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}(via config: $WORKSPACE_YAML)${_NC}"
+    fi
     return 0
   fi
 
@@ -186,7 +196,10 @@ require_workspace() {
   _init_local_yaml
   _load_repos_dir
 
-  [ "${_sync_quiet:-0}" -eq 0 ] && log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}($(basename "$WORKSPACE_YAML") found)${_NC}"
+  if [ "${_sync_quiet:-0}" -eq 0 ]; then
+    log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}($(basename "$WORKSPACE_YAML") found)${_NC}"
+  fi
+  return 0
 }
 
 _init_local_yaml() {

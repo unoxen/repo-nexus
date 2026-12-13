@@ -928,6 +928,48 @@ EOF_UNK_CLEAN
 (cd "$TEST_UNK_PLUG_WS" && ./rnex sync --quiet)
 pass
 
+# --------------------------------------------------------------------------
+run_test "Plugin engine: multi-plugin disable isolation, local re-enable over team disable, and command traversal guard"
+TEST_ISO_DIS_WS="$TEST_TMP/multi-plugin-disable-ws"
+mkdir -p "$TEST_ISO_DIS_WS"
+cp "$CLI" "$TEST_ISO_DIS_WS/rnex"
+chmod +x "$TEST_ISO_DIS_WS/rnex"
+cp "$DIR/package.json" "$TEST_ISO_DIS_WS/package.json"
+cp -R "$DIR/lib" "$TEST_ISO_DIS_WS/lib"
+cp -R "$DIR/templates" "$TEST_ISO_DIS_WS/templates"
+cp -R "$DIR/skills" "$TEST_ISO_DIS_WS/skills"
+cp -R "$DIR/plugins" "$TEST_ISO_DIS_WS/plugins"
+
+(cd "$TEST_ISO_DIS_WS" && ./rnex init -y --claude --cursor --vscode >/dev/null)
+[ -f "$TEST_ISO_DIS_WS/rnex.code-workspace" ] || { fail "rnex.code-workspace missing before disable"; exit 1; }
+[ -f "$TEST_ISO_DIS_WS/.cursor/rules/rnex-context.mdc" ] || { fail "rnex-context.mdc missing before disable"; exit 1; }
+
+# Disabling claude must NOT destroy cursor or vscode artifacts
+(cd "$TEST_ISO_DIS_WS" && ./rnex plugin disable claude >/dev/null)
+[ -f "$TEST_ISO_DIS_WS/rnex.code-workspace" ] || { fail "Disabling claude wiped rnex.code-workspace"; exit 1; }
+[ -f "$TEST_ISO_DIS_WS/.cursor/rules/rnex-context.mdc" ] || { fail "Disabling claude wiped .cursor/rules/rnex-context.mdc"; exit 1; }
+[ -f "$TEST_ISO_DIS_WS/.cursorignore" ] || { fail "Disabling claude wiped .cursorignore"; exit 1; }
+
+# Local enable overrides team enabled: false
+cat <<'EOF_TEAM_DIS' > "$TEST_ISO_DIS_WS/rnex.yaml"
+plugins:
+  claude:
+    enabled: false
+repos:
+EOF_TEAM_DIS
+(cd "$TEST_ISO_DIS_WS" && ./rnex plugin enable --local claude >/dev/null)
+[ -f "$TEST_ISO_DIS_WS/CLAUDE.md" ] || { fail "plugin enable --local failed to re-enable team-disabled claude"; exit 1; }
+(cd "$TEST_ISO_DIS_WS" && ./rnex sync -y --quiet)
+[ -f "$TEST_ISO_DIS_WS/CLAUDE.md" ] || { fail "CLAUDE.md disappeared on subsequent sync after local enable"; exit 1; }
+
+# Plugin command traversal rejected
+set +e
+(cd "$TEST_ISO_DIS_WS" && ./rnex plugin claude "../../../rnex" >/dev/null 2>&1)
+_trav_cmd_rc=$?
+set -e
+[ "$_trav_cmd_rc" -ne 0 ] || { fail "Plugin command traversal unexpectedly succeeded"; exit 1; }
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

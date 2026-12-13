@@ -23,30 +23,46 @@ for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.nvm/current/bin" "$HOME/.volt
 done
 export PATH
 
-# Skip version bump if explicitly disabled via environment variable
-if [ -n "$SKIP_VERSION_BUMP" ]; then
-  exit 0
-fi
-
 # Find package.json in the repository root
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 PKG_JSON="$REPO_ROOT/package.json"
+GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || echo "$REPO_ROOT/.git")"
 
-if [ ! -f "$PKG_JSON" ]; then
+clear_pending_tag_state() {
+  rm -f "$GIT_DIR/PENDING_VERSION_TAG" "$GIT_DIR/PENDING_VERSION_AMEND" "$GIT_DIR/PENDING_VERSION_META"
+}
+
+write_pending_tag_state() {
+  _pts_tag="$1"
+  _pts_amend="$2"
+  _pts_tree="$(git write-tree 2>/dev/null || true)"
+  _pts_head="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+  _pts_parent="$(git rev-parse --verify HEAD^ 2>/dev/null || true)"
+  printf '%s\n' "$_pts_tag" > "$GIT_DIR/PENDING_VERSION_TAG"
+  if [ "$_pts_amend" -eq 1 ]; then
+    printf '1\n' > "$GIT_DIR/PENDING_VERSION_AMEND"
+  else
+    rm -f "$GIT_DIR/PENDING_VERSION_AMEND"
+  fi
+  printf '%s|%s|%s\n' "$_pts_tree" "$_pts_head" "$_pts_parent" > "$GIT_DIR/PENDING_VERSION_META"
+}
+
+# Skip version bump if explicitly disabled via environment variable
+if [ -n "$SKIP_VERSION_BUMP" ]; then
+  clear_pending_tag_state
   exit 0
 fi
 
-GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || echo "$REPO_ROOT/.git")"
+if [ ! -f "$PKG_JSON" ]; then
+  clear_pending_tag_state
+  exit 0
+fi
 
 # Never bump version during a merge, rebase, cherry-pick, or revert operation
 if [ -f "$GIT_DIR/MERGE_HEAD" ] || [ -f "$GIT_DIR/MERGE_MSG" ] || \
    [ -d "$GIT_DIR/rebase-merge" ] || [ -d "$GIT_DIR/rebase-apply" ] || \
    [ -f "$GIT_DIR/CHERRY_PICK_HEAD" ] || [ -f "$GIT_DIR/REVERT_HEAD" ]; then
-  exit 0
-fi
-
-# Do not bump if nothing is staged in git
-if git diff --cached --quiet; then
+  clear_pending_tag_state
   exit 0
 fi
 
@@ -85,9 +101,13 @@ has_cli_changes() {
   )
 }
 
-# Extract top-level semver version from package.json
+# Extract top-level semver version from staged package.json (falling back to working tree)
 read_pkg_version() {
-  awk '/^[ \t]*"version"[ \t]*:[ \t]*"[0-9]/ { sub(/.*"version"[ \t]*:[ \t]*"/, ""); sub(/".*/, ""); print; exit }' "$PKG_JSON"
+  if git show :package.json >/dev/null 2>&1; then
+    git show :package.json | awk '/^[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]/ { sub(/.*"version"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }'
+  else
+    awk '/^[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]/ { sub(/.*"version"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }' "$PKG_JSON"
+  fi
 }
 
 # Synchronize version across all built-in plugin manifests
@@ -101,23 +121,31 @@ sync_plugin_versions() {
   fi
   for _manifest in "$REPO_ROOT"/plugins/*/plugin.yaml; do
     [ -f "$_manifest" ] || continue
-    _tmp_m="$_manifest.tmp.$$"
-    sed "s/^version:[ ].*/version: $_target_ver/" "$_manifest" > "$_tmp_m" && mv "$_tmp_m" "$_manifest"
+    _tmp_m="$(mktemp "${_manifest}.tmp.XXXXXX")"
+    _SPV_VER="$_target_ver" awk 'BEGIN { v = ENVIRON["_SPV_VER"] } /^version:[[:blank:]]*/ { printf "version: %s\n", v; next } { print }' "$_manifest" > "$_tmp_m" && mv "$_tmp_m" "$_manifest"
     git add "$_manifest"
   done
 }
 
-# Detect git commit --amend across Linux /proc, POSIX ps, and Git author date invariance
+# Detect git commit --amend safely without matching -m message payloads
 _is_amend=0
 if [ -f "/proc/$PPID/cmdline" ]; then
-  case "$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null)" in
-    *--amend*) _is_amend=1 ;;
-  esac
+  if tr '\0' '\n' < "/proc/$PPID/cmdline" 2>/dev/null | awk '
+    $0 == "--" { exit 1 }
+    skip_next { skip_next = 0; next }
+    $0 == "-m" || $0 == "--message" || $0 == "-F" || $0 == "--file" { skip_next = 1; next }
+    $0 == "--amend" { found = 1; exit 0 }
+    END { exit (found ? 0 : 1) }
+  '; then
+    _is_amend=1
+  fi
 fi
 if [ "$_is_amend" -eq 0 ] && command -v ps >/dev/null 2>&1; then
   _parent_cmd="$(ps -o args= -p "$PPID" 2>/dev/null || ps -o command= -p "$PPID" 2>/dev/null || true)"
-  case "$_parent_cmd" in
-    *--amend*) _is_amend=1 ;;
+  # Only check tokens before -m / --message / -- so commit message text cannot false-trigger amend
+  _pre_msg="$(printf '%s' "$_parent_cmd" | sed -e 's/[[:blank:]]-m[[:blank:]].*$//' -e 's/[[:blank:]]--message[=[:blank:]].*$//' -e 's/[[:blank:]]--[[:blank:]].*$//')"
+  case " $_pre_msg " in
+    *" --amend "*) _is_amend=1 ;;
   esac
 fi
 if [ "$_is_amend" -eq 0 ] && [ -n "$GIT_AUTHOR_DATE" ] && git rev-parse --verify HEAD >/dev/null 2>&1; then
@@ -125,6 +153,12 @@ if [ "$_is_amend" -eq 0 ] && [ -n "$GIT_AUTHOR_DATE" ] && git rev-parse --verify
   if [ -n "$_head_raw" ] && [ "$GIT_AUTHOR_DATE" = "@$_head_raw" ]; then
     _is_amend=1
   fi
+fi
+
+# Non-amend commits with nothing staged do not bump version
+if [ "$_is_amend" -eq 0 ] && git diff --cached --quiet; then
+  clear_pending_tag_state
+  exit 0
 fi
 
 # Compute diff baseline (HEAD^ when amending a non-root commit, empty tree on root amend, Index vs HEAD otherwise)
@@ -139,23 +173,27 @@ fi
 
 # Exit early without bumping root package.json or queueing CLI tags when only docs/ or editors/ changed
 if ! has_cli_changes "$_diff_base"; then
-  rm -f "$GIT_DIR/PENDING_VERSION_TAG" "$GIT_DIR/PENDING_VERSION_AMEND"
+  clear_pending_tag_state
   exit 0
 fi
 
 # If package.json top-level semver version was already explicitly bumped in the staged diff,
 # ensure all plugin manifests match and do not bump again.
-# Matches: '+' followed by whitespace, '"version"', ':', and a semver starting with a digit.
-# This prevents falsely matching script keys (e.g. "version": "./scripts/...") or dependency changes.
-if git diff --cached "$PKG_JSON" 2>/dev/null | grep -q '^[+][ ]*"version"[ ]*:[ ]*"[0-9]'; then
+if git diff --cached "$PKG_JSON" 2>/dev/null | grep -Eq '^\+[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]'; then
   CUR_VERSION="$(read_pkg_version)"
   if [ -n "$CUR_VERSION" ]; then
     sync_plugin_versions "$CUR_VERSION"
-    printf 'v%s\n' "$CUR_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
+    _cur_head="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+    _cur_tag_sha="$(git rev-parse -q --verify "refs/tags/v${CUR_VERSION}^{commit}" 2>/dev/null || true)"
     if [ "$_is_amend" -eq 1 ]; then
-      printf '1\n' > "$GIT_DIR/PENDING_VERSION_AMEND"
+      # Only re-point v<CUR_VERSION> when it does not exist or HEAD already owns it
+      if [ -z "$_cur_tag_sha" ] || [ "$_cur_tag_sha" = "$_cur_head" ]; then
+        write_pending_tag_state "v$CUR_VERSION" 1
+      else
+        clear_pending_tag_state
+      fi
     else
-      rm -f "$GIT_DIR/PENDING_VERSION_AMEND"
+      write_pending_tag_state "v$CUR_VERSION" 0
     fi
   fi
   exit 0
@@ -169,40 +207,39 @@ if [ "$_is_amend" -eq 1 ]; then
     _cur_tag_sha="$(git rev-parse -q --verify "refs/tags/v${CUR_VERSION}^{commit}" 2>/dev/null || true)"
     # Only re-point v<CUR_VERSION> when HEAD actually owns that release tag (never hijack an older CLI tag)
     if [ -z "$_cur_tag_sha" ] || [ "$_cur_tag_sha" = "$_cur_head" ]; then
-      printf 'v%s\n' "$CUR_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
-      printf '1\n' > "$GIT_DIR/PENDING_VERSION_AMEND"
+      write_pending_tag_state "v$CUR_VERSION" 1
     else
-      rm -f "$GIT_DIR/PENDING_VERSION_TAG" "$GIT_DIR/PENDING_VERSION_AMEND"
+      clear_pending_tag_state
     fi
   fi
   exit 0
 fi
 
 if ! command -v npm >/dev/null 2>&1; then
+  clear_pending_tag_state
   exit 0
 fi
 
-# Increment patch version without creating a git tag in pre-commit
-npm version patch --no-git-tag-version >/dev/null 2>&1 || npm version patch --no-git-tag-version
+# Increment patch version without creating a git tag or invoking npm lifecycle scripts
+(cd "$REPO_ROOT" && npm version patch --no-git-tag-version --ignore-scripts >/dev/null)
 
-# Read the newly bumped version directly from package.json (single source of truth)
+# Stage the updated package.json before reading staged version
+git add "$PKG_JSON"
+if [ -f "$REPO_ROOT/package-lock.json" ]; then
+  git add "$REPO_ROOT/package-lock.json"
+fi
+
+# Read the newly bumped version directly from staged package.json (single source of truth)
 NEW_VERSION="$(read_pkg_version)"
 if [ -z "$NEW_VERSION" ]; then
   printf 'Error: Unable to extract bumped version from %s\n' "$PKG_JSON" >&2
   exit 1
 fi
 
-# Stage the updated package.json
-git add "$PKG_JSON"
-if [ -f "$REPO_ROOT/package-lock.json" ]; then
-  git add "$REPO_ROOT/package-lock.json"
-fi
-
 # Synchronize and stage all built-in plugin manifests to match package.json version
 sync_plugin_versions "$NEW_VERSION"
 
-# Queue version git tag to be created on the commit by post-commit hook
-printf 'v%s\n' "$NEW_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
-rm -f "$GIT_DIR/PENDING_VERSION_AMEND"
+# Queue version git tag to be created on the commit by post-commit hook (bound to staged tree)
+write_pending_tag_state "v$NEW_VERSION" 0
 
 printf '[repo-nexus] Auto-bumped patch version to %s (tag v%s queued)\n' "$NEW_VERSION" "$NEW_VERSION"

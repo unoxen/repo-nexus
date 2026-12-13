@@ -9,24 +9,39 @@ cmd_install() {
   _target_bin="${1:-${RNEX_BIN_DIR:-$HOME/.local/bin}}"
   _target_bin="$(resolve_path "$_target_bin")"
   mkdir -p "$_target_bin"
+  _target_bin="$(cd -P -- "$_target_bin" 2>/dev/null && pwd -P)" || die "Cannot resolve target bin directory: $_target_bin"
 
   _src_root="$SCRIPT_LOCATION"
-  [ -f "$_src_root/rnex" ] || _src_root="$(dirname "$SCRIPT_LOCATION")"
+  [ -f "$_src_root/rnex" ] || _src_root="$(dirname -- "$SCRIPT_LOCATION")"
+  _src_root="$(cd -P -- "$_src_root" 2>/dev/null && pwd -P)" || die "Could not resolve source root directory"
   _source_cli="$_src_root/rnex"
-  [ -f "$_source_cli" ] || die "Could not locate source CLI executable to install"
+  [ -f "$_source_cli" ] && [ -f "$_src_root/lib/core.sh" ] || die "Could not locate source CLI executable and lib/ to install"
 
   if [ -n "${RNEX_INSTALL_DIR:-}" ]; then
     _install_dir="$(resolve_path "$RNEX_INSTALL_DIR")"
   elif [ -n "${1:-}" ]; then
-    case "$(basename "$_target_bin")" in
-      bin) _install_dir="$(dirname "$_target_bin")/share/repo-nexus" ;;
-      *)   _install_dir="$_target_bin" ;;
+    case "$(basename -- "$_target_bin")" in
+      bin) _install_dir="$(dirname -- "$_target_bin")/share/repo-nexus" ;;
+      *)   _install_dir="$_target_bin/repo-nexus" ;;
     esac
   else
     _install_dir="$HOME/.local/share/repo-nexus"
   fi
 
+  case "$_install_dir" in
+    ""|"/"|"$HOME"|".")
+      die "Refusing unsafe install directory: $_install_dir"
+      ;;
+  esac
+
   mkdir -p "$_install_dir"
+  _install_dir="$(cd -P -- "$_install_dir" 2>/dev/null && pwd -P)" || die "Cannot resolve install directory: $_install_dir"
+  case "$_src_root" in
+    "$_install_dir"/*)
+      die "Refusing install directory that is an ancestor of source checkout: $_install_dir"
+      ;;
+  esac
+
   if [ "$_src_root" != "$_install_dir" ]; then
     # Purge non-runtime directories (docs/, editors/) if left over from an older install
     rm -rf "${_install_dir:?}/docs" "${_install_dir:?}/editors"

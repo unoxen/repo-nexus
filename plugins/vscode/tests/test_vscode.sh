@@ -24,12 +24,7 @@ _vscode_assert_valid_json() {
   if grep -qE ',[[:space:]]*[}\]]' "$_vaj_file"; then
     return 1
   fi
-  if command -v node >/dev/null 2>&1; then
-    node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));' "$_vaj_file" || return 1
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import json, sys; json.load(open(sys.argv[1], "r", encoding="utf-8"))' "$_vaj_file" || return 1
-  fi
-  return 0
+  assert_json_valid "$_vaj_file"
 }
 
 # Helper: check nested YAML key path in an isolated subshell using lib/yaml.sh

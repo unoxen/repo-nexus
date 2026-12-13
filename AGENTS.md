@@ -18,7 +18,7 @@ Instructions and operational constraints for AI agents working within the `repo-
 Before proposing or committing changes:
 - **Linting**: Ensure shell scripts comply with ShellCheck:
   ```sh
-  shellcheck -s sh rnex lib/*.sh lib/commands/*.sh scripts/*.sh tests/*.sh tests/suites/*.sh plugins/*/*/*.sh
+  shellcheck -s sh rnex lib/*.sh lib/commands/*.sh scripts/*.sh scripts/githooks/* tests/*.sh tests/suites/*.sh plugins/*/*.sh plugins/*/*/*.sh
   ```
 - **CLI Test Suite**: Run the automated test suite to ensure tests pass:
   ```sh

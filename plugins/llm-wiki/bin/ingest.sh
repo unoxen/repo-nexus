@@ -94,16 +94,27 @@ main_ingest() {
         esac
     done
 
-    mkdir -p "$RNEX_WIKI_ROOT"
+    mkdir -p "$RNEX_WIKI_ROOT" "${RNEX_WORKSPACE_ROOT}/.rnex/tmp"
     _lock_dir="${RNEX_WORKSPACE_ROOT}/.rnex/tmp/llm-wiki.lock"
-    _manifest="${RNEX_WIKI_ROOT}/.ingest_sources.$$"
+    _work_tmp="$(mktemp -d "${RNEX_WORKSPACE_ROOT}/.rnex/tmp/llm-wiki-ingest.XXXXXX")" || exit 1
+    _manifest="${_work_tmp}/ingest_sources"
+    _lock_held=0
+    _ingest_cleanup() {
+        rm -rf "${_work_tmp:?}" 2>/dev/null || true
+        if [ "$_lock_held" -eq 1 ]; then
+            release_wiki_lock "$_lock_dir"
+            _lock_held=0
+        fi
+    }
+    trap '_ingest_cleanup' EXIT
+    trap '_ingest_cleanup; trap - INT; kill -INT $$' INT
+    trap '_ingest_cleanup; trap - TERM; kill -TERM $$' TERM
+
     acquire_wiki_lock "$_lock_dir" || exit 1
-    trap 'rm -f "$_manifest"; release_wiki_lock "$_lock_dir"' EXIT INT TERM
+    _lock_held=1
     _rc=0
     if [ "$_force" -eq 1 ]; then
         if ! resolve_candidate_sources "$_source_arg" "$_manifest"; then
-            rm -f "$_manifest"
-            release_wiki_lock "$_lock_dir"
             exit 1
         fi
         if [ "$_quiet" -eq 1 ]; then
@@ -113,8 +124,6 @@ main_ingest() {
         fi
     else
         if ! resolve_missing_sources_to_ingest "$_source_arg" "$_manifest"; then
-            rm -f "$_manifest"
-            release_wiki_lock "$_lock_dir"
             exit 1
         fi
         if [ "$_quiet" -eq 1 ]; then
@@ -123,8 +132,6 @@ main_ingest() {
             ingest_missing_sources_into_btree "$_manifest" "$_source_arg" || _rc=$?
         fi
     fi
-    rm -f "$_manifest"
-    release_wiki_lock "$_lock_dir"
     exit "$_rc"
 }
 
