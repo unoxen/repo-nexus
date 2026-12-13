@@ -153,7 +153,7 @@ require_workspace() {
     export NEXUS_DIR RNEX_ROOT WORKSPACE_YAML
     _init_local_yaml
     _load_repos_dir
-    log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}(via config: $WORKSPACE_YAML)${_NC}"
+    [ "${_sync_quiet:-0}" -eq 0 ] && log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}(via config: $WORKSPACE_YAML)${_NC}"
     return 0
   fi
 
@@ -182,7 +182,7 @@ require_workspace() {
   _init_local_yaml
   _load_repos_dir
 
-  log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}($(basename "$WORKSPACE_YAML") found)${_NC}"
+  [ "${_sync_quiet:-0}" -eq 0 ] && log_info "Using workspace at ${_BOLD}$NEXUS_DIR${_NC} ${_DIM}($(basename "$WORKSPACE_YAML") found)${_NC}"
 }
 
 _init_local_yaml() {

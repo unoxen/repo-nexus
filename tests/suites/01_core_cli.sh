@@ -82,11 +82,19 @@ pass
 # --------------------------------------------------------------------------
 run_test "Idempotent rnex sync, read-only status, rejection of status --fix, and removal of fix"
 # Assert that running rnex fix exits with non-zero status and unknown command error
-_fix_err="$("$TEST_WORKSPACE/rnex" fix 2>&1 || true)"
+set +e
+_fix_err="$("$TEST_WORKSPACE/rnex" fix 2>&1)"
+_fix_rc=$?
+set -e
+[ "$_fix_rc" -ne 0 ] || { fail "rnex fix unexpectedly exited 0"; exit 1; }
 echo "$_fix_err" | grep -q "Unknown command: fix" || { fail "rnex fix did not fail with Unknown command"; exit 1; }
 
 # Assert that status --fix is rejected with error pointing to rnex sync
-_status_fix_err="$("$TEST_WORKSPACE/rnex" status --fix 2>&1 || true)"
+set +e
+_status_fix_err="$("$TEST_WORKSPACE/rnex" status --fix 2>&1)"
+_status_fix_rc=$?
+set -e
+[ "$_status_fix_rc" -ne 0 ] || { fail "rnex status --fix unexpectedly exited 0"; exit 1; }
 echo "$_status_fix_err" | grep -q "Use 'rnex sync'" || { fail "rnex status --fix did not fail with migration message"; exit 1; }
 
 # Read-only status reports out of sync when sync stamp is missing
@@ -116,7 +124,7 @@ _stamp_after_edit="$(cat "$TEST_WORKSPACE/.rnex/sync_stamp" 2>/dev/null)"
 
 # 2. Create .local.rnex.yaml: invalidate stamp
 rm -f "$TEST_WORKSPACE/.ignore"
-echo "git_hooks: false" > "$TEST_WORKSPACE/.local.rnex.yaml"
+printf 'repos: {}\n' > "$TEST_WORKSPACE/.local.rnex.yaml"
 "$TEST_WORKSPACE/rnex" list >/dev/null
 [ -f "$TEST_WORKSPACE/.ignore" ] || { fail "rnex list did not auto-sync when .local.rnex.yaml created"; exit 1; }
 _stamp_after_local="$(cat "$TEST_WORKSPACE/.rnex/sync_stamp" 2>/dev/null)"
@@ -130,23 +138,29 @@ rm -f "$TEST_WORKSPACE/.local.rnex.yaml"
 _stamp_after_del="$(cat "$TEST_WORKSPACE/.rnex/sync_stamp" 2>/dev/null)"
 [ "$_stamp_after_del" != "$_stamp_after_local" ] || { fail "sync stamp was not updated after .local.rnex.yaml deleted"; exit 1; }
 
-# 4. Shell prompt hook _rnex_auto_sync triggers reconciliation
+# 4. Generated .rnex/bin/rnex-auto-sync.sh triggers on config change and no-ops when up-to-date
+[ -x "$TEST_WORKSPACE/.rnex/bin/rnex-auto-sync.sh" ] || { fail "rnex-auto-sync.sh missing or not executable"; exit 1; }
 rm -f "$TEST_WORKSPACE/.ignore"
-sleep 1
+(cd "$TEST_WORKSPACE" && ./.rnex/bin/rnex-auto-sync.sh)
+[ ! -f "$TEST_WORKSPACE/.ignore" ] || { fail "rnex-auto-sync.sh synced unnecessarily when stamp matched"; exit 1; }
+echo "# auto-sync script change" >> "$TEST_WORKSPACE/rnex.yaml"
+(cd "$TEST_WORKSPACE" && ./.rnex/bin/rnex-auto-sync.sh)
+[ -f "$TEST_WORKSPACE/.ignore" ] || { fail "rnex-auto-sync.sh did not auto-reconcile workspace on config change"; exit 1; }
+
+# 5. Shipped shell prompt hook _rnex_auto_sync from 'rnex completion bash' triggers reconciliation
+_comp_hook="$("$TEST_WORKSPACE/rnex" completion bash | awk '/^_rnex_auto_sync\(\)/,/^}/')"
+[ -n "$_comp_hook" ] || { fail "rnex completion bash did not emit _rnex_auto_sync"; exit 1; }
+rm -f "$TEST_WORKSPACE/.ignore"
+touch -t 202001010000 "$TEST_WORKSPACE/.rnex/sync_stamp"
 echo "# prompt hook change" >> "$TEST_WORKSPACE/rnex.yaml"
 (
   cd "$TEST_WORKSPACE"
-  _rnex_auto_sync() {
-    [ -f rnex.yaml ] || return 0
-    # shellcheck disable=SC3013
-    if [ ! -f .rnex/sync_stamp ] || [ rnex.yaml -nt .rnex/sync_stamp ] || \
-       { [ -f .local.rnex.yaml ] && [ .local.rnex.yaml -nt .rnex/sync_stamp ]; }; then
-      ./rnex sync -y --quiet
-    fi
-  }
+  PATH="$TEST_WORKSPACE:$PATH"
+  export PATH
+  eval "$_comp_hook"
   _rnex_auto_sync
 )
-[ -f "$TEST_WORKSPACE/.ignore" ] || { fail "_rnex_auto_sync did not auto-reconcile workspace"; exit 1; }
+[ -f "$TEST_WORKSPACE/.ignore" ] || { fail "Shipped _rnex_auto_sync did not auto-reconcile workspace"; exit 1; }
 pass
 
 # --------------------------------------------------------------------------
@@ -168,7 +182,11 @@ pass
 # --------------------------------------------------------------------------
 run_test "Legacy top-level single-repo and deleted commands fail with unknown command"
 for _bad_cmd in add remove enable disable readonly update upgrade hooks rnex-dir; do
-  _err_out="$("$TEST_WORKSPACE/rnex" "$_bad_cmd" 2>&1 || true)"
+  set +e
+  _err_out="$("$TEST_WORKSPACE/rnex" "$_bad_cmd" 2>&1)"
+  _bad_rc=$?
+  set -e
+  [ "$_bad_rc" -ne 0 ] || { fail "Command 'rnex $_bad_cmd' unexpectedly exited 0"; exit 1; }
   echo "$_err_out" | grep -qi "Unknown command" || { fail "Command 'rnex $_bad_cmd' did not fail with Unknown command: got '$_err_out'"; exit 1; }
 done
 pass

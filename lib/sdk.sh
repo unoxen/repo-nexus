@@ -708,7 +708,7 @@ _sdk_clean_json_hooks() {
     _scjh_tmp="$(mktemp)"
     awk '
       BEGIN {
-        in_str = 0; esc = 0; obj_d = 0; arr_d = 0; skip_h = 0; h_d = 0; skip_c = 0; buf = ""
+        in_str = 0; esc = 0; obj_d = 0; arr_d = 0; skip_h = 0; h_state = ""; h_d = 0; skip_c = 0; buf = ""
       }
       {
         len = length($0)
@@ -725,7 +725,18 @@ _sdk_clean_json_hooks() {
             continue
           }
           if (c == "\"") {
+            if (skip_h && h_state == "init") {
+              in_str = 1
+              h_state = "str"
+              continue
+            }
             in_str = !in_str
+            if (skip_h && h_state == "str" && !in_str) {
+              skip_h = 0
+              h_state = ""
+              skip_c = 1
+              continue
+            }
             if (!skip_h) buf = buf c
             continue
           }
@@ -734,25 +745,66 @@ _sdk_clean_json_hooks() {
             continue
           }
 
-          if (c == "{") {
-            obj_d++
-            if (skip_h) { h_d++; continue }
-          } else if (c == "}") {
-            if (skip_h) {
-              h_d--
-              if (h_d == 0) {
-                skip_h = 0
-                skip_c = 1
+          if (skip_h) {
+            if (h_state == "init") {
+              if (c == " " || c == "\t" || c == "\n" || c == "\r") continue
+              if (c == "{") {
+                obj_d++
+                h_state = "obj"
+                h_d = 1
+                continue
+              } else if (c == "[") {
+                arr_d++
+                h_state = "arr"
+                h_d = 1
+                continue
+              } else {
+                h_state = "prim"
+                continue
+              }
+            } else if (h_state == "obj") {
+              if (c == "{") { obj_d++; h_d++ }
+              else if (c == "}") {
+                obj_d--
+                h_d--
+                if (h_d == 0) { skip_h = 0; h_state = ""; skip_c = 1 }
+              } else if (c == "[") { arr_d++ }
+              else if (c == "]") { arr_d-- }
+              continue
+            } else if (h_state == "arr") {
+              if (c == "[") { arr_d++; h_d++ }
+              else if (c == "]") {
+                arr_d--
+                h_d--
+                if (h_d == 0) { skip_h = 0; h_state = ""; skip_c = 1 }
+              } else if (c == "{") { obj_d++ }
+              else if (c == "}") { obj_d-- }
+              continue
+            } else if (h_state == "prim") {
+              if (c == ",") {
+                skip_h = 0; h_state = ""; skip_c = 0
+                continue
+              } else if (c == "}") {
+                skip_h = 0; h_state = ""; skip_c = 0
+                obj_d--
+                buf = buf c
+                continue
+              } else if (c == " " || c == "\t" || c == "\n" || c == "\r") {
+                skip_h = 0; h_state = ""; skip_c = 1
+                continue
               }
               continue
             }
+          }
+
+          if (c == "{") {
+            obj_d++
+          } else if (c == "}") {
             obj_d--
           } else if (c == "[") {
             arr_d++
-            if (skip_h) continue
           } else if (c == "]") {
             arr_d--
-            if (skip_h) continue
           }
 
           if (skip_c) {
@@ -764,14 +816,13 @@ _sdk_clean_json_hooks() {
             skip_c = 0
           }
 
-          if (skip_h) continue
-
           if (obj_d == 1 && c == ":") {
             match(buf, /"hooks"[ \t\r\n]*$/)
             if (RSTART > 0) {
               buf = substr(buf, 1, RSTART - 1)
               sub(/[ \t\r\n]*$/, "", buf)
               skip_h = 1
+              h_state = "init"
               h_d = 0
               continue
             }

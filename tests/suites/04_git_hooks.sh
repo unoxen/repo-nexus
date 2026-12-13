@@ -181,6 +181,7 @@ git -C "$TEST_RNEX_HOOKS_WS" init -q
 TEST_DUMMY_REMOTE="$TEST_TMP/dummy-remote-repo.git"
 mkdir -p "$TEST_TMP/dummy-src"
 git -C "$TEST_TMP/dummy-src" init -q
+git -C "$TEST_TMP/dummy-src" symbolic-ref HEAD refs/heads/master
 git -C "$TEST_TMP/dummy-src" config user.email "test@example.com"
 git -C "$TEST_TMP/dummy-src" config user.name "Test"
 echo "# Dummy" > "$TEST_TMP/dummy-src/README.md"
@@ -902,6 +903,7 @@ mkdir -p "$TEST_MAINT_WS/scripts/githooks"
 cp "$DIR/scripts/githooks"/* "$TEST_MAINT_WS/scripts/githooks/"
 chmod +x "$TEST_MAINT_WS/scripts/githooks"/*
 git -C "$TEST_MAINT_WS" init -q
+git -C "$TEST_MAINT_WS" symbolic-ref HEAD refs/heads/master
 git -C "$TEST_MAINT_WS" config core.hooksPath scripts/githooks
 
 cat << 'EOF_PKG' > "$TEST_MAINT_WS/package.json"
@@ -911,13 +913,12 @@ cat << 'EOF_PKG' > "$TEST_MAINT_WS/package.json"
 }
 EOF_PKG
 git -C "$TEST_MAINT_WS" add package.json
-git -C "$TEST_MAINT_WS" commit -m "initial commit" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" git -C "$TEST_MAINT_WS" commit -m "initial commit" >/dev/null
 
 # 1. Normal commit must auto-bump patch version and create git tag
-sleep 1
 echo "feat 1" > "$TEST_MAINT_WS/f1.txt"
 git -C "$TEST_MAINT_WS" add f1.txt
-git -C "$TEST_MAINT_WS" commit -m "feat: file 1" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:01:00Z" GIT_COMMITTER_DATE="2026-01-01T00:01:00Z" git -C "$TEST_MAINT_WS" commit -m "feat: file 1" >/dev/null
 _v1="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
 [ "$_v1" = "1.0.1" ] || { fail "Expected version 1.0.1 after normal commit, got: $_v1"; exit 1; }
 git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.1" >/dev/null || { fail "Git tag v1.0.1 missing after normal commit"; exit 1; }
@@ -934,21 +935,19 @@ _tag_sha="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.1^{com
 
 # 3. Merge commit must NEVER auto-bump version or create spurious release tags
 git -C "$TEST_MAINT_WS" branch feature-branch
-sleep 1
 echo "master update" > "$TEST_MAINT_WS/master.txt"
 git -C "$TEST_MAINT_WS" add master.txt
-git -C "$TEST_MAINT_WS" commit -m "feat: master update" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:02:00Z" GIT_COMMITTER_DATE="2026-01-01T00:02:00Z" git -C "$TEST_MAINT_WS" commit -m "feat: master update" >/dev/null
 _v_master="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
 [ "$_v_master" = "1.0.2" ] || { fail "Expected version 1.0.2 on master commit, got: $_v_master"; exit 1; }
 
 git -C "$TEST_MAINT_WS" checkout feature-branch >/dev/null 2>&1
-sleep 1
 echo "feature update" > "$TEST_MAINT_WS/feat.txt"
 git -C "$TEST_MAINT_WS" add feat.txt
-git -C "$TEST_MAINT_WS" commit -m "feat: feature update" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:03:00Z" GIT_COMMITTER_DATE="2026-01-01T00:03:00Z" git -C "$TEST_MAINT_WS" commit -m "feat: feature update" >/dev/null
 git -C "$TEST_MAINT_WS" checkout master >/dev/null 2>&1
 
-git -C "$TEST_MAINT_WS" merge feature-branch -m "Merge feature branch" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:04:00Z" GIT_COMMITTER_DATE="2026-01-01T00:04:00Z" git -C "$TEST_MAINT_WS" merge feature-branch -m "Merge feature branch" >/dev/null
 _v_merge="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
 [ "$_v_merge" = "1.0.2" ] || { fail "Merge incorrectly bumped version to: $_v_merge"; exit 1; }
 ! git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.3" >/dev/null 2>&1 || { fail "Merge created spurious tag v1.0.3"; exit 1; }
@@ -960,17 +959,15 @@ run_test "Maintainer git hooks & CI workflows: skip CLI bumps/publishes for docs
 _v102_sha="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.2^{commit}")"
 
 # 1. docs/-only commit must NOT bump root package.json or create a CLI tag
-sleep 1
 mkdir -p "$TEST_MAINT_WS/docs"
 echo "# Documentation update" > "$TEST_MAINT_WS/docs/guide.md"
 git -C "$TEST_MAINT_WS" add docs/guide.md
-git -C "$TEST_MAINT_WS" commit -m "docs: update guide" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:05:00Z" GIT_COMMITTER_DATE="2026-01-01T00:05:00Z" git -C "$TEST_MAINT_WS" commit -m "docs: update guide" >/dev/null
 _v_docs="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
 [ "$_v_docs" = "1.0.2" ] || { fail "docs/-only commit bumped root package.json to $_v_docs"; exit 1; }
 ! git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.3" >/dev/null 2>&1 || { fail "docs/-only commit created tag v1.0.3"; exit 1; }
 
 # 2. editors/-only commit (including editors/vscode/package.json & .gitattributes) must NOT bump root package.json
-sleep 1
 mkdir -p "$TEST_MAINT_WS/editors/vscode"
 cat << 'EOF_EXT_PKG' > "$TEST_MAINT_WS/editors/vscode/package.json"
 {
@@ -980,7 +977,7 @@ cat << 'EOF_EXT_PKG' > "$TEST_MAINT_WS/editors/vscode/package.json"
 EOF_EXT_PKG
 echo "editors/** -linguist-detectable" > "$TEST_MAINT_WS/.gitattributes"
 git -C "$TEST_MAINT_WS" add editors/vscode/package.json .gitattributes
-git -C "$TEST_MAINT_WS" commit -m "feat(vscode): bump extension to 0.1.0" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:06:00Z" GIT_COMMITTER_DATE="2026-01-01T00:06:00Z" git -C "$TEST_MAINT_WS" commit -m "feat(vscode): bump extension to 0.1.0" >/dev/null
 _v_editors="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
 [ "$_v_editors" = "1.0.2" ] || { fail "editors/-only commit bumped root package.json to $_v_editors"; exit 1; }
 ! git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.3" >/dev/null 2>&1 || { fail "editors/-only commit created tag v1.0.3"; exit 1; }
@@ -998,15 +995,14 @@ _vscode_tag_sha="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/vsco
 printf 'vscode-v0.1.0\n' > "$TEST_MAINT_WS/.git/PENDING_VERSION_TAG"
 echo "# More docs" >> "$TEST_MAINT_WS/docs/guide.md"
 git -C "$TEST_MAINT_WS" add docs/guide.md
-git -C "$TEST_MAINT_WS" commit -m "docs: more docs" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:07:00Z" GIT_COMMITTER_DATE="2026-01-01T00:07:00Z" git -C "$TEST_MAINT_WS" commit -m "docs: more docs" >/dev/null
 _vscode_tag_after="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/vscode-v0.1.0^{commit}")"
 [ "$_vscode_tag_sha" = "$_vscode_tag_after" ] || { fail "post-commit altered vscode-v0.1.0 tag"; exit 1; }
 
 # 5. Mixed or CLI commit still bumps root package.json to 1.0.3 and creates v1.0.3 while preserving vscode-v0.1.0
-sleep 1
 echo "cli change" > "$TEST_MAINT_WS/cli_feature.sh"
 git -C "$TEST_MAINT_WS" add cli_feature.sh
-git -C "$TEST_MAINT_WS" commit -m "feat(cli): add cli_feature" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:08:00Z" GIT_COMMITTER_DATE="2026-01-01T00:08:00Z" git -C "$TEST_MAINT_WS" commit -m "feat(cli): add cli_feature" >/dev/null
 _v_cli="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
 [ "$_v_cli" = "1.0.3" ] || { fail "Expected CLI commit to bump root version to 1.0.3, got: $_v_cli"; exit 1; }
 git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.3" >/dev/null || { fail "CLI commit did not create tag v1.0.3"; exit 1; }

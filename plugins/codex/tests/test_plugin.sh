@@ -45,7 +45,7 @@ grep -q "No plugin AI instructions registered." "$TEST_CODEX_WS/.rnex/ai-instruc
 _status_out="$(cd "$TEST_CODEX_WS" && ./rnex status 2>&1)"
 echo "$_status_out" | grep -q "CODEX.md" || { fail "Status did not report CODEX.md: $_status_out"; exit 1; }
 echo "$_status_out" | grep -q "\.codex/skills/" || { fail "Status did not report .codex/skills/: $_status_out"; exit 1; }
-echo "$_status_out" | grep "codex" -A 2 | grep -q "Options: skills=" || { fail "Status did not report codex plugin options: $_status_out"; exit 1; }
+echo "$_status_out" | awk '/codex/{c=3} c&&c--' | grep -q "Options: skills=" || { fail "Status did not report codex plugin options: $_status_out"; exit 1; }
 pass
 
 # --------------------------------------------------------------------------

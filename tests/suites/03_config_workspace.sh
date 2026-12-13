@@ -610,7 +610,7 @@ repos:
   repo-beta:
     enabled: false
 MERGE_LOCAL_EOF
-(cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1) || true
+(cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1)
 _merge_ai="$TEST_MERGE_WS/.rnex/ai-instructions.md"
 _merge_repos="$TEST_MERGE_WS/.rnex/repos-instructions.md"
 [ -f "$_merge_ai" ] || { fail "ai-instructions.md missing after sync"; exit 1; }
@@ -625,9 +625,9 @@ pass
 
 # --------------------------------------------------------------------------
 run_test "Compiled ai-instructions.md is byte-for-byte deterministic across runs and repo declaration order"
-(cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1) || true
+(cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1)
 _det_1="$(cksum < "$_merge_ai")"
-(cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1) || true
+(cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1)
 _det_2="$(cksum < "$_merge_ai")"
 cat <<'MERGE_REV_EOF' > "$TEST_MERGE_WS/rnex.yaml"
 name: merge-ws
@@ -640,7 +640,7 @@ repos:
     url: "https://example.invalid/beta.git"
     enabled: true
 MERGE_REV_EOF
-(cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1) || true
+(cd "$TEST_MERGE_WS" && ./rnex sync -y >/dev/null 2>&1)
 _det_3="$(cksum < "$_merge_ai")"
 [ "$_det_1" = "$_det_2" ] || { fail "ai-instructions.md changed between identical syncs"; exit 1; }
 [ "$_det_1" = "$_det_3" ] || { fail "ai-instructions.md depends on repo declaration order"; exit 1; }
@@ -943,6 +943,22 @@ assert.deepStrictEqual(obj["eslint.workingDirectories"], ["repos/api", "repos/we
 assert.deepStrictEqual(obj["block.items"], ["alpha", "beta"]);
 assert.strictEqual(obj['key"quoted:colon'], "val's");
 EOF_YP_NODE
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$_ser_mix" <<'EOF_YP_PY' || exit 25
+import json, sys
+obj = json.loads(sys.argv[1])
+assert obj["editor.tabSize"] == 2
+assert obj["editor.formatOnSave"] is True
+assert obj["files.eol"] == "\n"
+assert obj["custom.null"] is None
+assert obj["custom.tilde"] is None
+assert obj["workbench.colorCustomizations"]["editor.background"] == "#ff0000"
+assert obj["eslint.workingDirectories"] == ["repos/api", "repos/web"]
+assert obj["block.items"] == ["alpha", "beta"]
+assert obj['key"quoted:colon'] == "val's"
+EOF_YP_PY
+  else
+    exit 25
   fi
 
   # 3. Malformed YAML blocks fail fast

@@ -49,7 +49,7 @@ grep -q "\.github/skills/rnex-\*/SKILL\.md" "$_copilot_pdir/instructions/rnex-co
 
 _status_out="$(cd "$TEST_COPILOT_WS" && ./rnex status 2>&1)"
 echo "$_status_out" | grep -q "\.github/copilot-instructions.md" || { fail "Status did not report copilot-instructions.md: $_status_out"; exit 1; }
-echo "$_status_out" | grep "copilot" -A 2 | grep -q "Options: skills=" || { fail "Status did not report copilot options: $_status_out"; exit 1; }
+echo "$_status_out" | awk '/copilot/{c=3} c&&c--' | grep -q "Options: skills=" || { fail "Status did not report copilot options: $_status_out"; exit 1; }
 pass
 
 # --------------------------------------------------------------------------

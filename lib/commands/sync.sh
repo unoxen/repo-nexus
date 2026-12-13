@@ -40,9 +40,6 @@ EOF
 # Usage:
 #   rnex sync [-y|--yes] [-q|--quiet]
 cmd_sync() {
-  require_workspace
-  ensure_repos_dir
-
   _old_sync_quiet="${_sync_quiet:-0}"
   _sync_auto_yes=0
   _sync_quiet=0
@@ -55,6 +52,23 @@ cmd_sync() {
     esac
     shift
   done
+
+  require_workspace
+
+  # Step 0: Validate configuration schema, deprecated keys, and declared plugins (Fail-Fast)
+  _sync_validation_failed=0
+  if command -v validate_workspace_config >/dev/null 2>&1; then
+    validate_workspace_config || _sync_validation_failed=1
+  fi
+  if command -v validate_configured_plugins >/dev/null 2>&1; then
+    validate_configured_plugins || _sync_validation_failed=1
+  fi
+  if [ "$_sync_validation_failed" -ne 0 ]; then
+    _sync_quiet="$_old_sync_quiet"
+    return 1
+  fi
+
+  ensure_repos_dir
 
   [ "$_sync_quiet" -eq 0 ] && log_info "Reconciling Repo Nexus workspace at $NEXUS_DIR..."
 
@@ -112,23 +126,9 @@ cmd_sync() {
     fi
   done
 
-  # 3.4. Validate configuration schema, deprecated keys, and declared plugins (Fail-Fast)
-  _sync_validation_failed=0
-  if command -v validate_workspace_config >/dev/null 2>&1; then
-    validate_workspace_config || _sync_validation_failed=1
-  fi
-  if command -v validate_configured_plugins >/dev/null 2>&1; then
-    validate_configured_plugins || _sync_validation_failed=1
-  fi
-
-  if [ "$_sync_validation_failed" -ne 0 ]; then
-    _sync_quiet="$_old_sync_quiet"
-    return 1
-  fi
-
-  _sync_quiet="$_old_sync_quiet"
   if [ "$_sync_quiet" -eq 0 ]; then
     log_ok "Sync complete — workspace, plugins, skills, and member repositories reconciled"
   fi
+  _sync_quiet="$_old_sync_quiet"
   return 0
 }

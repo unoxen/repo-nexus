@@ -477,7 +477,7 @@ _bound_err=0
 (cd "$TEST_STRICT_WS" && ./rnex plugin llm-wiki lint >/dev/null 2>&1) || _bound_err=1
 [ "$_bound_err" -eq 1 ] || { fail "lint did not exit non-zero when index.md exceeded btreeRootMaxLines"; exit 1; }
 
-# Restore proper line bounds and verify lint passes
+# Restore proper line bounds, plant a symlink in .rnex/wiki/, and verify lint removes it
 cat <<'EOF_STRICT_CFG2' > "$TEST_STRICT_WS/rnex.yaml"
 plugins:
   llm-wiki:
@@ -485,9 +485,51 @@ plugins:
 repos:
 EOF_STRICT_CFG2
 
+ln -s "$TEST_STRICT_WS/rnex.yaml" "$TEST_STRICT_WS/.rnex/wiki/prohibited-symlink.md"
+[ -L "$TEST_STRICT_WS/.rnex/wiki/prohibited-symlink.md" ] || { fail "Failed to plant test symlink"; exit 1; }
 (cd "$TEST_STRICT_WS" && ./rnex plugin llm-wiki lint >/dev/null) || {
-  fail "lint failed after restoring valid btreeRootMaxLines"; exit 1;
+  fail "lint failed after restoring valid btreeRootMaxLines and planting symlink"; exit 1;
 }
+[ ! -L "$TEST_STRICT_WS/.rnex/wiki/prohibited-symlink.md" ] && [ ! -e "$TEST_STRICT_WS/.rnex/wiki/prohibited-symlink.md" ] || {
+  fail "lint did not remove prohibited symlink from .rnex/wiki/"; exit 1;
+}
+
+# Security & fail-fast boundaries: unsafe wikiDir, invalid numeric threshold, and traversal ingest arg
+cat <<'EOF_UNSAFE_WIKI' > "$TEST_STRICT_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    wikiDir: "../evil-wiki"
+repos:
+EOF_UNSAFE_WIKI
+set +e
+(cd "$TEST_STRICT_WS" && ./rnex plugin llm-wiki lint >/dev/null 2>&1)
+_unsafe_wiki_rc=$?
+set -e
+[ "$_unsafe_wiki_rc" -ne 0 ] || { fail "lint unexpectedly succeeded with traversal wikiDir '../evil-wiki'"; exit 1; }
+
+cat <<'EOF_BAD_NUM' > "$TEST_STRICT_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    btreeRootMaxLines: 0
+repos:
+EOF_BAD_NUM
+set +e
+(cd "$TEST_STRICT_WS" && ./rnex plugin llm-wiki lint >/dev/null 2>&1)
+_bad_num_rc=$?
+set -e
+[ "$_bad_num_rc" -ne 0 ] || { fail "lint unexpectedly succeeded with btreeRootMaxLines: 0"; exit 1; }
+
+cat <<'EOF_STRICT_RESTORE' > "$TEST_STRICT_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    btreeRootMaxLines: 80
+repos:
+EOF_STRICT_RESTORE
+set +e
+(cd "$TEST_STRICT_WS" && ./rnex plugin llm-wiki ingest "../outside-secret.md" >/dev/null 2>&1)
+_trav_ing_rc=$?
+set -e
+[ "$_trav_ing_rc" -ne 0 ] || { fail "ingest unexpectedly succeeded with traversal path '../outside-secret.md'"; exit 1; }
 pass
 
 # --------------------------------------------------------------------------
@@ -1710,6 +1752,26 @@ for _proj_f in "$_proj_ai" "$_proj_arch" "$_proj_rules" "$_proj_ingest" "$_proj_
     fail "Disallowed rnex config reference detected in $_proj_f: $(cat "$_proj_f")"; exit 1;
   fi
 done
+
+# 2b. Verify ingest and lint work end-to-end with custom wikiDir/indexFile/logFile (HOME.md & HISTORY.md)
+mkdir -p "$TEST_AI_INSTR_WS/guides"
+printf '# Custom Guide\n\nArchitecture overview for custom wiki filenames.\n' > "$TEST_AI_INSTR_WS/guides/intro.md"
+(cd "$TEST_AI_INSTR_WS" && ./rnex plugin llm-wiki ingest >/dev/null) || {
+  fail "ingest failed with custom wikiDir/indexFile/logFile"; exit 1;
+}
+[ -f "$TEST_AI_INSTR_WS/knowledge/wiki/HOME.md" ] || { fail "Custom indexFile HOME.md not created by ingest"; exit 1; }
+[ -f "$TEST_AI_INSTR_WS/knowledge/wiki/HISTORY.md" ] || { fail "Custom logFile HISTORY.md not created by ingest"; exit 1; }
+grep -q "guides/intro.md" "$TEST_AI_INSTR_WS/knowledge/wiki/HISTORY.md" || {
+  fail "HISTORY.md missing ingest entry before lint"; exit 1;
+}
+_hist_before="$(cat "$TEST_AI_INSTR_WS/knowledge/wiki/HISTORY.md")"
+(cd "$TEST_AI_INSTR_WS" && ./rnex plugin llm-wiki lint >/dev/null) || {
+  fail "lint failed with custom indexFile HOME.md and logFile HISTORY.md"; exit 1;
+}
+_hist_after="$(cat "$TEST_AI_INSTR_WS/knowledge/wiki/HISTORY.md")"
+[ "$_hist_before" = "$_hist_after" ] || {
+  fail "lint unexpectedly mutated or wiped custom logFile HISTORY.md: before='$_hist_before' after='$_hist_after'"; exit 1;
+}
 
 # 3. Verify Section 2 in .rnex/ai-instructions.md contains mandatory reference and Execution Gate respects conditional triggers
 _ai_instr="$TEST_AI_INSTR_WS/.rnex/ai-instructions.md"

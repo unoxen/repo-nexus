@@ -489,6 +489,19 @@ EOF
 }
 
 # -----------------------------------------------------------------------------
+# is_wiki_meta_file
+# Summary: Returns 0 if the given filename basename is the configured wiki root
+#          router (indexFile) or audit log (logFile), or default index.md/log.md.
+# -----------------------------------------------------------------------------
+is_wiki_meta_file() {
+    _iwmf_base="$1"
+    _iwmf_idx="$(basename "${RNEX_WIKI_INDEX_FILE:-index.md}")"
+    _iwmf_log="$(basename "${RNEX_WIKI_LOG_FILE:-log.md}")"
+    [ "$_iwmf_base" = "$_iwmf_idx" ] || [ "$_iwmf_base" = "$_iwmf_log" ] || \
+    [ "$_iwmf_base" = "index.md" ] || [ "$_iwmf_base" = "log.md" ]
+}
+
+# -----------------------------------------------------------------------------
 # compile_root_index_router
 # Summary: Deterministically compiles .rnex/wiki/index.md from all existing
 #          leaf shards (repo-nexus*.md and repos-*.md) inside $RNEX_WIKI_ROOT.
@@ -1011,9 +1024,7 @@ split_oversized_btree_shards() {
         for _shard_cand in "${RNEX_WIKI_ROOT}"/repo-nexus*.md "${RNEX_WIKI_ROOT}"/repos-*.md; do
             [ -f "$_shard_cand" ] || continue
             _s_bname="$(basename "$_shard_cand")"
-            case "$_s_bname" in
-                index.md|log.md) continue ;;
-            esac
+            is_wiki_meta_file "$_s_bname" && continue
 
             _cnt="$(LC_ALL=C grep -c '^- \*\*' "$_shard_cand" 2>/dev/null || true)"
             [ -n "$_cnt" ] || _cnt=0
@@ -1331,9 +1342,7 @@ consolidate_gapped_sub_shards() {
     for _cg_sub in "${RNEX_WIKI_ROOT}"/repo-nexus*.md "${RNEX_WIKI_ROOT}"/repos-*.md; do
         [ -f "$_cg_sub" ] || continue
         _cg_bname="$(basename "$_cg_sub")"
-        case "$_cg_bname" in
-            index.md|log.md) continue ;;
-        esac
+        is_wiki_meta_file "$_cg_bname" && continue
         _cg_sid="${_cg_bname%.md}"
         _cg_base="$(derive_base_id_for_shard "$_cg_sid")"
         [ "$_cg_sid" != "$_cg_base" ] || continue
@@ -1369,9 +1378,7 @@ remove_wiki_entries_for_paths() {
     for _rwe_shard in "${RNEX_WIKI_ROOT}"/repo-nexus*.md "${RNEX_WIKI_ROOT}"/repos-*.md; do
         [ -f "$_rwe_shard" ] || continue
         _rwe_bname="$(basename "$_rwe_shard")"
-        case "$_rwe_bname" in
-            index.md|log.md) continue ;;
-        esac
+        is_wiki_meta_file "$_rwe_bname" && continue
 
         _rwe_tmp="${_rwe_shard}.rm.$$"
         _rwe_removed="$(LC_ALL=C awk \
@@ -1451,9 +1458,9 @@ prune_empty_btree_shards() {
     for _pes_shard in "${RNEX_WIKI_ROOT}"/repo-nexus*.md "${RNEX_WIKI_ROOT}"/repos-*.md; do
         [ -f "$_pes_shard" ] || continue
         _pes_bname="$(basename "$_pes_shard")"
-        case "$_pes_bname" in
-            index.md|log.md|repo-nexus.md) continue ;;
-        esac
+        if is_wiki_meta_file "$_pes_bname" || [ "$_pes_bname" = "repo-nexus.md" ]; then
+            continue
+        fi
 
         _pes_cnt="$(LC_ALL=C grep -c '^- \*\*' "$_pes_shard" 2>/dev/null || true)"
         [ -n "$_pes_cnt" ] || _pes_cnt=0
@@ -1510,9 +1517,7 @@ force_reingest_sources_into_btree() {
     for _fr_shard in "${RNEX_WIKI_ROOT}"/repo-nexus*.md "${RNEX_WIKI_ROOT}"/repos-*.md; do
         [ -f "$_fr_shard" ] || continue
         _fr_bname="$(basename "$_fr_shard")"
-        case "$_fr_bname" in
-            index.md|log.md) continue ;;
-        esac
+        is_wiki_meta_file "$_fr_bname" && continue
         _fr_sid="${_fr_bname%.md}"
         LC_ALL=C awk -v sid="$_fr_sid" "
             ${RNEX_WIKI_AWK_LIB}

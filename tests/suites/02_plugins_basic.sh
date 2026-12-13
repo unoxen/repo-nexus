@@ -98,17 +98,29 @@ _short_out="$("$TEST_WORKSPACE/rnex" plugin hello --shorthand active 2>&1)"
 echo "$_short_out" | grep -q 'HELLO: --shorthand active' || { fail "Shorthand fallback execution failed: $_short_out"; exit 1; }
 
 # 6. Unknown command on enabled plugin errors cleanly
-_err_out="$("$TEST_WORKSPACE/rnex" plugin cmd-test non-existent-command 2>&1 || true)"
+set +e
+_err_out="$("$TEST_WORKSPACE/rnex" plugin cmd-test non-existent-command 2>&1)"
+_err_rc=$?
+set -e
+[ "$_err_rc" -ne 0 ] || { fail "Unknown plugin command unexpectedly exited 0"; exit 1; }
 echo "$_err_out" | grep -q "Unknown command 'non-existent-command' for plugin 'cmd-test'" || { fail "Expected unknown command error: $_err_out"; exit 1; }
 
 # 7. Disable plugin and verify invocation rejection and removal from ai-instructions.md
 "$TEST_WORKSPACE/rnex" plugin disable cmd-test >/dev/null
 ! grep -qF 'cmd-test' "$TEST_WORKSPACE/.rnex/ai-instructions.md" || { fail "Custom workflow plugin instructions not removed after disable"; exit 1; }
 grep -qF "No plugin AI instructions registered." "$TEST_WORKSPACE/.rnex/ai-instructions.md" || { fail "ai-instructions.md missing fallback text"; exit 1; }
-_dis_out="$("$TEST_WORKSPACE/rnex" plugin cmd-test hello 2>&1 || true)"
+set +e
+_dis_out="$("$TEST_WORKSPACE/rnex" plugin cmd-test hello 2>&1)"
+_dis_rc=$?
+set -e
+[ "$_dis_rc" -ne 0 ] || { fail "Disabled plugin command unexpectedly exited 0"; exit 1; }
 echo "$_dis_out" | grep -q "Plugin 'cmd-test' is not enabled in workspace" || { fail "Expected disabled plugin error: $_dis_out"; exit 1; }
 
-_short_dis_out="$("$TEST_WORKSPACE/rnex" plugin hello 2>&1 || true)"
+set +e
+_short_dis_out="$("$TEST_WORKSPACE/rnex" plugin hello 2>&1)"
+_short_dis_rc=$?
+set -e
+[ "$_short_dis_rc" -ne 0 ] || { fail "Disabled shorthand command unexpectedly exited 0"; exit 1; }
 echo "$_short_dis_out" | grep -q "currently disabled" || { fail "Expected shorthand disabled message: $_short_dis_out"; exit 1; }
 
 # Clean up temporary test plugin
@@ -223,13 +235,15 @@ EOF_HT_AE
 
 chmod +x "$TEST_PHOOK_WS/plugins/hook-tester/hooks"/*
 
-# 1. after_init hook fires on init
-(cd "$TEST_PHOOK_WS" && ./rnex init -y >/dev/null)
-cat <<'EOF_CFG_HOOKS' >> "$TEST_PHOOK_WS/rnex.yaml"
+# 1. after_init hook fires on init when plugin is enabled via local config
+cat <<'EOF_CFG_HOOKS' > "$TEST_PHOOK_WS/.local.rnex.yaml"
 plugins:
   hook-tester: {}
-repos:
 EOF_CFG_HOOKS
+(cd "$TEST_PHOOK_WS" && ./rnex init -y >/dev/null)
+[ -f "$TEST_PHOOK_WS/ai_counts" ] || { fail "after_init hook did not fire during rnex init"; exit 1; }
+_ai_c="$(wc -l < "$TEST_PHOOK_WS/ai_counts" | tr -d ' ')"
+[ "$_ai_c" -eq 1 ] || { fail "after_init fired $_ai_c times (expected 1)"; exit 1; }
 
 # 2. before_sync and after_sync fire exactly once on rnex sync
 (cd "$TEST_PHOOK_WS" && ./rnex sync -y >/dev/null)
@@ -485,8 +499,24 @@ _p_count="$(printf '%s\n' "$_ordered_active" | grep -c '[^[:space:]]' || true)"
 ! echo "$_ordered_active" | grep -q "plugin-beta" || { fail "Disabled plugin-beta unexpectedly in active list"; exit 1; }
 ! echo "$_ordered_active" | grep -q "unsafe-plugin" || { fail "Unsafe path traversal plugin name was not rejected by allowlist"; exit 1; }
 
-# 4. Sync workspace and verify ai-instructions.md projection into .rnex/plugins/<name>/ and Section 2 routing
-(cd "$TEST_ORD_WS" && ./rnex sync --quiet)
+# 4. Sync workspace must fail fast when unsafe path-traversal plugin name is declared
+set +e
+_unsafe_sync_err="$(cd "$TEST_ORD_WS" && ./rnex sync --quiet 2>&1)"
+_unsafe_sync_rc=$?
+set -e
+[ "$_unsafe_sync_rc" -ne 0 ] || { fail "rnex sync unexpectedly succeeded with unsafe plugin name '../unsafe-plugin'"; exit 1; }
+echo "$_unsafe_sync_err" | grep -q "Invalid plugin name" || { fail "Expected invalid plugin name error, got: $_unsafe_sync_err"; exit 1; }
+
+# 5. Remove unsafe plugin name and verify clean quiet sync + ai-instructions.md projection
+cat <<'EOF_ORD_LOCAL_CLEAN' > "$TEST_ORD_WS/.local.rnex.yaml"
+plugins:
+  plugin-beta:
+    enabled: false
+  plugin-gamma:
+    path: "./plugins/plugin-gamma"
+EOF_ORD_LOCAL_CLEAN
+_quiet_out="$(cd "$TEST_ORD_WS" && ./rnex sync --quiet)"
+[ -z "$_quiet_out" ] || { fail "rnex sync --quiet leaked stdout: $_quiet_out"; exit 1; }
 [ -f "$TEST_ORD_WS/.rnex/plugins/plugin-alpha/ai-instructions.md" ] || { fail "plugin-alpha ai-instructions.md not projected"; exit 1; }
 [ -f "$TEST_ORD_WS/.rnex/plugins/plugin-gamma/ai-instructions.md" ] || { fail "plugin-gamma ai-instructions.md not projected"; exit 1; }
 [ ! -d "$TEST_ORD_WS/.rnex/plugins/plugin-beta" ] || { fail "Disabled plugin-beta unexpectedly synced to .rnex/plugins/"; exit 1; }
@@ -599,6 +629,22 @@ _esc_cmd="$(rnex_sdk_escape_json_string "$_raw_cmd")"
 python3 -c "import sys, json; assert json.loads('\"' + sys.argv[1] + '\"') == sys.argv[2]" "$_esc_cmd" "$_raw_cmd" || {
   fail "rnex_sdk_escape_json_string failed to escape string safely for JSON"; exit 1;
 }
+
+# Regression: _sdk_clean_json_hooks preserves sibling settings when "hooks" is null, array, or string
+for _edge_json in \
+  '{"hooks": null, "theme": "dark"}' \
+  '{"theme": "dark", "hooks": null}' \
+  '{"hooks": [1, {"a": 2}], "theme": "dark"}' \
+  '{"hooks": "disabled", "theme": "dark"}'; do
+  _edge_f="$TEST_SDK_WS/edge-settings.json"
+  printf '%s\n' "$_edge_json" > "$_edge_f"
+  _sdk_clean_json_hooks "$_edge_f"
+  [ -f "$_edge_f" ] || { fail "_sdk_clean_json_hooks deleted file for $_edge_json"; exit 1; }
+  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d == {"theme": "dark"}, d' "$_edge_f" || {
+    fail "_sdk_clean_json_hooks corrupted sibling settings for $_edge_json: $(cat "$_edge_f")"; exit 1;
+  }
+  rm -f "$_edge_f"
+done
 
 [ "$(rnex_sdk_map_hook_event copilot SessionStart)" = "sessionStart" ] || { fail "copilot SessionStart map mismatch"; exit 1; }
 [ "$(rnex_sdk_map_hook_event copilot Stop)" = "agentStop" ] || { fail "copilot Stop map mismatch"; exit 1; }

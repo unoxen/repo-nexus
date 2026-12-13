@@ -195,9 +195,7 @@ lint_existing_wiki_directory() {
     for _wiki_md in "${RNEX_WIKI_ROOT}"/*.md; do
         [ -f "$_wiki_md" ] || continue
         _base_md="$(basename "$_wiki_md")"
-        case "$_base_md" in
-            index.md|log.md) continue ;;
-        esac
+        is_wiki_meta_file "$_base_md" && continue
 
         # 4a. Check for dead workspace document references & auto-heal entry links
         _shard_tmp="${_wiki_md}.tmp.$$"
@@ -269,9 +267,7 @@ lint_existing_wiki_directory() {
     for _wiki_md in "${RNEX_WIKI_ROOT}"/repo-nexus*.md "${RNEX_WIKI_ROOT}"/repos-*.md; do
         [ -f "$_wiki_md" ] || continue
         _base_md="$(basename "$_wiki_md")"
-        case "$_base_md" in
-            index.md|log.md) continue ;;
-        esac
+        is_wiki_meta_file "$_base_md" && continue
 
         _sid="${_base_md%.md}"
         _base_id="$(derive_base_id_for_shard "$_sid")"
@@ -421,17 +417,18 @@ lint_existing_wiki_directory() {
     fi
     compile_root_index_router
     _idx_new_sum="$(cksum < "$RNEX_WIKI_INDEX_FILE" 2>/dev/null || true)"
+    _idx_base="$(basename "${RNEX_WIKI_INDEX_FILE:-index.md}")"
     if [ "$_idx_old_sum" != "$_idx_new_sum" ]; then
         _fixes_count=$((_fixes_count + 1))
-        append_wiki_log_entry "lint" "updated: \`index.md\` (recompiled root router table)"
+        append_wiki_log_entry "lint" "updated: \`${_idx_base}\` (recompiled root router table)"
     fi
 
     # 6. Post-healing invariant checks
-    # 6a. Verify index.md line count <= RNEX_WIKI_BTREE_MAX_ROOT_LINES
+    # 6a. Verify index file line count <= RNEX_WIKI_BTREE_MAX_ROOT_LINES
     _root_lines="$(wc -l < "$RNEX_WIKI_INDEX_FILE" | LC_ALL=C tr -d ' ')"
     if [ "$_root_lines" -gt "$RNEX_WIKI_BTREE_MAX_ROOT_LINES" ]; then
-        printf 'Lint Error: "%s/index.md" has %s lines (exceeds max %s).\n' \
-            "$RNEX_WIKI_REL_DIR" "$_root_lines" "$RNEX_WIKI_BTREE_MAX_ROOT_LINES" >&2
+        printf 'Lint Error: "%s/%s" has %s lines (exceeds max %s).\n' \
+            "$RNEX_WIKI_REL_DIR" "$_idx_base" "$_root_lines" "$RNEX_WIKI_BTREE_MAX_ROOT_LINES" >&2
         _errors=$((_errors + 1))
     fi
 
@@ -505,9 +502,7 @@ lint_existing_wiki_directory() {
     for _wiki_md in "${RNEX_WIKI_ROOT}"/*.md; do
         [ -f "$_wiki_md" ] || continue
         _base_md="$(basename "$_wiki_md")"
-        case "$_base_md" in
-            index.md|log.md) continue ;;
-        esac
+        is_wiki_meta_file "$_base_md" && continue
         _rec_cnt="$(LC_ALL=C grep -c '^- \*\*' "$_wiki_md" 2>/dev/null || true)"
         [ -n "$_rec_cnt" ] || _rec_cnt=0
         if [ "$_rec_cnt" -gt "${RNEX_WIKI_BTREE_SHARD_MAX_ENTRIES:-100}" ]; then

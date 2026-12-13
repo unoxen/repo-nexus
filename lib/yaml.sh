@@ -1353,12 +1353,12 @@ _yaml_audit_config_file() {
       in_rnex_hooks = 0; in_plugins = 0; plugin_entry_indent = -1; plugin_setting_indent = -1
       next
     }
-    indent == 0 && trimmed ~ /^git_hooks:[ \t]*(#.*)?$/ {
+    indent == 0 && trimmed ~ /^git_hooks:[ \t]*/ {
       printf "LEGACY_GIT_HOOKS|%d|%s\n", NR, trimmed
       in_rnex_hooks = 0; in_plugins = 0; plugin_entry_indent = -1; plugin_setting_indent = -1
       next
     }
-    indent == 0 && trimmed ~ /^sources:[ \t]*(#.*)?$/ {
+    indent == 0 && trimmed ~ /^sources:[ \t]*/ {
       printf "LEGACY_ROOT_SOURCES|%d|%s\n", NR, trimmed
       in_rnex_hooks = 0; in_plugins = 0; plugin_entry_indent = -1; plugin_setting_indent = -1
       next

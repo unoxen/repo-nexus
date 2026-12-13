@@ -697,6 +697,7 @@ validate_configured_plugins() {
     case "$_vcp_name" in
       *[!a-zA-Z0-9._-]*|""|.|..)
         log_err "Invalid plugin name '$_vcp_name' declared in configuration (disallowed characters or path traversal rejected)."
+        _vcp_rc=1
         continue
         ;;
     esac

@@ -75,6 +75,7 @@ setup_dummy_repo() {
     mkdir -p "$TEST_REPO/src"
     echo 'console.log("hello world");' > "$TEST_REPO/src/app.js"
     git -C "$TEST_REPO" init -q
+    git -C "$TEST_REPO" symbolic-ref HEAD refs/heads/master
     git -C "$TEST_REPO" add .
     git -C "$TEST_REPO" commit -m "init" -q
   fi
