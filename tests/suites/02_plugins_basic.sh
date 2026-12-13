@@ -745,9 +745,12 @@ _gem_f="$TEST_SDK_WS/.gemini/settings.json"
 json_set_kv "$_cla_f" "theme" '"dark"'
 json_set_kv "$_cla_f" "editor.fontSize" '14'
 rnex_sdk_sync_provider_hooks "$TEST_SDK_WS" "claude"
-[ "$(json_query "$_cla_f" theme)" = "dark" ] && \
-[ "$(json_query "$_cla_f" editor.fontSize)" = "14" ] && \
-json_query "$_cla_f" hooks SessionStart >/dev/null || { fail "claude settings merge did not preserve user settings"; exit 1; }
+if [ "$(json_query "$_cla_f" theme)" != "dark" ] ||
+   [ "$(json_query "$_cla_f" editor.fontSize)" != "14" ] ||
+   ! json_query "$_cla_f" hooks SessionStart >/dev/null; then
+  fail "claude settings merge did not preserve user settings"
+  exit 1
+fi
 
 # 4b. Concurrent settings merge safety: 4 overlapping workers preserve valid JSON and user settings
 _sdk_conc_pids=""
@@ -760,9 +763,12 @@ for _cp in $_sdk_conc_pids; do
   wait "$_cp" || _sdk_conc_fails=$((_sdk_conc_fails + 1))
 done
 [ "$_sdk_conc_fails" -eq 0 ] || { fail "Concurrent rnex_sdk_sync_provider_hooks had $_sdk_conc_fails worker failures"; exit 1; }
-[ "$(json_query "$_cla_f" theme)" = "dark" ] && \
-[ "$(json_query "$_cla_f" editor.fontSize)" = "14" ] && \
-json_query "$_cla_f" hooks SessionStart >/dev/null || { fail "Concurrent claude settings merge corrupted settings.json"; exit 1; }
+if [ "$(json_query "$_cla_f" theme)" != "dark" ] ||
+   [ "$(json_query "$_cla_f" editor.fontSize)" != "14" ] ||
+   ! json_query "$_cla_f" hooks SessionStart >/dev/null; then
+  fail "Concurrent claude settings merge corrupted settings.json"
+  exit 1
+fi
 [ ! -d "$TEST_SDK_WS/.rnex/tmp/sdk-settings.lock" ] || { fail "Leftover sdk-settings.lock directory after concurrent sync"; exit 1; }
 
 # 4c. Failure cleanup under set -e: ENOTDIR target path must release lock and delete temp files (works even as uid=0)
