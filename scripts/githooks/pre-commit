@@ -139,7 +139,7 @@ fi
 
 # Exit early without bumping root package.json or queueing CLI tags when only docs/ or editors/ changed
 if ! has_cli_changes "$_diff_base"; then
-  rm -f "$GIT_DIR/PENDING_VERSION_TAG"
+  rm -f "$GIT_DIR/PENDING_VERSION_TAG" "$GIT_DIR/PENDING_VERSION_AMEND"
   exit 0
 fi
 
@@ -152,6 +152,11 @@ if git diff --cached "$PKG_JSON" 2>/dev/null | grep -q '^[+][ ]*"version"[ ]*:[ 
   if [ -n "$CUR_VERSION" ]; then
     sync_plugin_versions "$CUR_VERSION"
     printf 'v%s\n' "$CUR_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
+    if [ "$_is_amend" -eq 1 ]; then
+      printf '1\n' > "$GIT_DIR/PENDING_VERSION_AMEND"
+    else
+      rm -f "$GIT_DIR/PENDING_VERSION_AMEND"
+    fi
   fi
   exit 0
 fi
@@ -165,6 +170,9 @@ if [ "$_is_amend" -eq 1 ]; then
     # Only re-point v<CUR_VERSION> when HEAD actually owns that release tag (never hijack an older CLI tag)
     if [ -z "$_cur_tag_sha" ] || [ "$_cur_tag_sha" = "$_cur_head" ]; then
       printf 'v%s\n' "$CUR_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
+      printf '1\n' > "$GIT_DIR/PENDING_VERSION_AMEND"
+    else
+      rm -f "$GIT_DIR/PENDING_VERSION_TAG" "$GIT_DIR/PENDING_VERSION_AMEND"
     fi
   fi
   exit 0
@@ -195,5 +203,6 @@ sync_plugin_versions "$NEW_VERSION"
 
 # Queue version git tag to be created on the commit by post-commit hook
 printf 'v%s\n' "$NEW_VERSION" > "$GIT_DIR/PENDING_VERSION_TAG"
+rm -f "$GIT_DIR/PENDING_VERSION_AMEND"
 
 printf '[repo-nexus] Auto-bumped patch version to %s (tag v%s queued)\n' "$NEW_VERSION" "$NEW_VERSION"

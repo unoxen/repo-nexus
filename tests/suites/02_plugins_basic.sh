@@ -784,6 +784,45 @@ assert d['editor.fontSize'] == 14
 assert 'SessionStart' in d['hooks']
 " || { fail "claude settings merge did not preserve user settings"; exit 1; }
 
+# 4b. Concurrent settings merge safety: 4 overlapping workers preserve valid JSON and user settings
+_sdk_conc_pids=""
+for _cw in 1 2 3 4; do
+  (rnex_sdk_sync_provider_hooks "$TEST_SDK_WS" "claude") &
+  _sdk_conc_pids="${_sdk_conc_pids:+$_sdk_conc_pids }$!"
+done
+_sdk_conc_fails=0
+for _cp in $_sdk_conc_pids; do
+  wait "$_cp" || _sdk_conc_fails=$((_sdk_conc_fails + 1))
+done
+[ "$_sdk_conc_fails" -eq 0 ] || { fail "Concurrent rnex_sdk_sync_provider_hooks had $_sdk_conc_fails worker failures"; exit 1; }
+python3 -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['theme'] == 'dark'
+assert d['editor.fontSize'] == 14
+assert 'SessionStart' in d['hooks']
+" "$TEST_SDK_WS/.claude/settings.json" || { fail "Concurrent claude settings merge corrupted settings.json"; exit 1; }
+[ ! -d "$TEST_SDK_WS/.rnex/tmp/sdk-settings.lock" ] || { fail "Leftover sdk-settings.lock directory after concurrent sync"; exit 1; }
+
+# 4c. Failure cleanup under set -e: read-only target dir must release lock and delete temp files
+if [ "$(id -u)" -ne 0 ]; then
+  _ro_err_dir="$TEST_SDK_WS/.ro-err-test"
+  mkdir -p "$_ro_err_dir"
+  printf '{"theme": "dark"}\n' > "$_ro_err_dir/settings.json"
+  printf '  "hooks": {}\n' > "$TEST_SDK_WS/err-block.txt"
+  chmod 500 "$_ro_err_dir"
+  set +e
+  sh -e -c '. "$1"; _sdk_merge_settings_json "$2" "$3" "$4"' _ "$TEST_SDK_WS/lib/sdk.sh" "$_ro_err_dir/settings.json" "$TEST_SDK_WS/err-block.txt" "$TEST_SDK_WS" >/dev/null 2>&1
+  _ro_err_rc=$?
+  set -e
+  chmod 700 "$_ro_err_dir"
+  rm -rf "$_ro_err_dir" "$TEST_SDK_WS/err-block.txt"
+  [ "$_ro_err_rc" -ne 0 ] || { fail "_sdk_merge_settings_json unexpectedly succeeded on read-only target dir"; exit 1; }
+  [ ! -d "$TEST_SDK_WS/.rnex/tmp/sdk-settings.lock" ] || { fail "sdk-settings.lock leaked after set -e failure"; exit 1; }
+  _leaked_tmps="$(find "$TEST_SDK_WS/.rnex/tmp" -name 'settings_*' -o -name 'hooks_clean.*' 2>/dev/null || true)"
+  [ -z "$_leaked_tmps" ] || { fail "Temp files leaked after set -e failure: $_leaked_tmps"; exit 1; }
+fi
+
 # 5. Zero-Hook Invariant: Remove hooks and verify clean removal
 cat <<'EOF_ZERO_HOOKS_YAML' > "$TEST_SDK_WS/rnex.yaml"
 plugins:

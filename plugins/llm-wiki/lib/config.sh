@@ -158,6 +158,13 @@ load_wiki_config_contract() {
         _idx_name="$(_lookup_llm_wiki_cfg "indexFile")"
         [ -n "$_idx_name" ] || _idx_name="index.md"
     fi
+    # OWASP A03: Reject path traversal, directory separators, or special names
+    case "$_idx_name" in
+        ''|.|..|*..*|*/*|*\\*)
+            printf 'Error [security]: Unsafe indexFile "%s" rejected (OWASP A03).\n' "$_idx_name" >&2
+            return 1
+            ;;
+    esac
     RNEX_WIKI_INDEX_FILE="${RNEX_WIKI_ROOT}/${_idx_name}"
 
     # Resolve audit log filename (default: log.md)
@@ -167,6 +174,13 @@ load_wiki_config_contract() {
         _log_name="$(_lookup_llm_wiki_cfg "logFile")"
         [ -n "$_log_name" ] || _log_name="log.md"
     fi
+    # OWASP A03: Reject path traversal, directory separators, or special names
+    case "$_log_name" in
+        ''|.|..|*..*|*/*|*\\*)
+            printf 'Error [security]: Unsafe logFile "%s" rejected (OWASP A03).\n' "$_log_name" >&2
+            return 1
+            ;;
+    esac
     RNEX_WIKI_LOG_FILE="${RNEX_WIKI_ROOT}/${_log_name}"
 
     # Compute upward relative prefix from wiki directory to workspace root

@@ -138,6 +138,17 @@ rm -f "$TEST_WORKSPACE/.local.rnex.yaml"
 _stamp_after_del="$(cat "$TEST_WORKSPACE/.rnex/sync_stamp" 2>/dev/null)"
 [ "$_stamp_after_del" != "$_stamp_after_local" ] || { fail "sync stamp was not updated after .local.rnex.yaml deleted"; exit 1; }
 
+# 3b. Invalid config in .local.rnex.yaml must fail fast during check_auto_sync (not swallowed by rnex list)
+printf 'git_hooks: false\n' > "$TEST_WORKSPACE/.local.rnex.yaml"
+set +e
+_invalid_auto_err="$("$TEST_WORKSPACE/rnex" list 2>&1)"
+_invalid_auto_rc=$?
+set -e
+[ "$_invalid_auto_rc" -ne 0 ] || { fail "rnex list swallowed auto-sync failure for invalid config 'git_hooks: false'"; exit 1; }
+echo "$_invalid_auto_err" | grep -q "Deprecated configuration key" || { fail "Expected deprecation error from auto-sync, got: $_invalid_auto_err"; exit 1; }
+rm -f "$TEST_WORKSPACE/.local.rnex.yaml"
+"$TEST_WORKSPACE/rnex" list >/dev/null
+
 # 4. Generated .rnex/bin/rnex-auto-sync.sh triggers on config change and no-ops when up-to-date
 [ -x "$TEST_WORKSPACE/.rnex/bin/rnex-auto-sync.sh" ] || { fail "rnex-auto-sync.sh missing or not executable"; exit 1; }
 rm -f "$TEST_WORKSPACE/.ignore"

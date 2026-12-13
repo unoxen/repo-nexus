@@ -642,3 +642,84 @@ atomic_sort_unique_file() {
     rm -f "$_tmp"
     return 1
 }
+
+# -----------------------------------------------------------------------------
+# acquire_wiki_lock / release_wiki_lock
+# Summary: Pure POSIX directory-based mutex serializing concurrent mutating
+#          wiki operations (ingest/lint) against the same workspace. Uses atomic
+#          mkdir/rmdir with dead-PID stale lock recovery.
+# @param $1: lock_dir - Directory path for the lock (kept under .rnex/tmp/).
+# @returns: 0 on lock acquisition; 1 on timeout.
+# -----------------------------------------------------------------------------
+acquire_wiki_lock() {
+    _awl_dir="$1"
+    mkdir -p "$(dirname "$_awl_dir")"
+    _awl_attempts=0
+    _awl_empty_hits=0
+    _awl_dead_pid=""
+    _awl_dead_hits=0
+
+    while ! mkdir "$_awl_dir" 2>/dev/null; do
+        _awl_attempts=$((_awl_attempts + 1))
+        if [ -f "$_awl_dir/pid" ]; then
+            _awl_empty_hits=0
+            _awl_holder="$(cat "$_awl_dir/pid" 2>/dev/null || true)"
+            case "$_awl_holder" in
+                *[!0-9]*|'') ;;
+                *)
+                    if ! kill -0 "$_awl_holder" 2>/dev/null; then
+                        if [ "$_awl_holder" = "$_awl_dead_pid" ]; then
+                            _awl_dead_hits=$((_awl_dead_hits + 1))
+                        else
+                            _awl_dead_pid="$_awl_holder"
+                            _awl_dead_hits=1
+                        fi
+                        if [ "$_awl_dead_hits" -ge 2 ]; then
+                            rm -f "$_awl_dir/pid" 2>/dev/null || true
+                            rmdir "$_awl_dir" 2>/dev/null || true
+                            _awl_dead_pid=""
+                            _awl_dead_hits=0
+                            continue
+                        fi
+                    fi
+                    ;;
+            esac
+        else
+            _awl_dead_pid=""
+            _awl_dead_hits=0
+            _awl_empty_hits=$((_awl_empty_hits + 1))
+            if [ "$_awl_empty_hits" -ge 20 ]; then
+                rmdir "$_awl_dir" 2>/dev/null || true
+                _awl_empty_hits=0
+                continue
+            fi
+        fi
+
+        if [ "$_awl_attempts" -ge 600 ]; then
+            printf 'Error [lock]: Timed out waiting for wiki lock %s\n' "$_awl_dir" >&2
+            return 1
+        fi
+        sleep 0.05 2>/dev/null || sleep 1
+    done
+
+    # Direct redirect (no command substitution) captures true OS PID even inside POSIX subshells
+    if ! sh -c 'echo "$PPID"' > "$_awl_dir/pid"; then
+        rm -f "$_awl_dir/pid" 2>/dev/null || true
+        rmdir "$_awl_dir" 2>/dev/null || true
+        return 1
+    fi
+    _WIKI_LOCK_OWNER="$(cat "$_awl_dir/pid" 2>/dev/null || true)"
+    return 0
+}
+
+release_wiki_lock() {
+    _rwl_dir="$1"
+    [ -d "$_rwl_dir" ] || return 0
+    _rwl_holder="$(cat "$_rwl_dir/pid" 2>/dev/null || true)"
+    if [ -n "${_WIKI_LOCK_OWNER:-}" ] && [ "$_rwl_holder" = "$_WIKI_LOCK_OWNER" ]; then
+        rm -f "$_rwl_dir/pid" 2>/dev/null || true
+        rmdir "$_rwl_dir" 2>/dev/null || true
+    fi
+    _WIKI_LOCK_OWNER=""
+    return 0
+}

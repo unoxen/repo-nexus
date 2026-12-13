@@ -2111,6 +2111,13 @@ _yaml_parse_plugin_default_from_manifest() {
 # Add a new repository entry under 'repos:' in the main workspace configuration (rnex.yaml).
 yaml_add_repo() {
   _name="$1"; _url="$2"; _enabled="${3:-true}"; _readonly="${4:-false}"; _branch="${5:-}"
+  case "$_name" in
+    ''|.|..|*..*|*/*|*\\*|-*|*"
+"*)
+      log_err "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
+      return 1
+      ;;
+  esac
   if ! grep -q '^repos:' "$WORKSPACE_YAML" 2>/dev/null; then
     printf '\nrepos:\n' >> "$WORKSPACE_YAML"
   fi

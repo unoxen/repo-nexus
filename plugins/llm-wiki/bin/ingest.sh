@@ -95,12 +95,15 @@ main_ingest() {
     done
 
     mkdir -p "$RNEX_WIKI_ROOT"
+    _lock_dir="${RNEX_WORKSPACE_ROOT}/.rnex/tmp/llm-wiki.lock"
     _manifest="${RNEX_WIKI_ROOT}/.ingest_sources.$$"
-    trap 'rm -f "$_manifest"' EXIT INT TERM
+    acquire_wiki_lock "$_lock_dir" || exit 1
+    trap 'rm -f "$_manifest"; release_wiki_lock "$_lock_dir"' EXIT INT TERM
     _rc=0
     if [ "$_force" -eq 1 ]; then
         if ! resolve_candidate_sources "$_source_arg" "$_manifest"; then
             rm -f "$_manifest"
+            release_wiki_lock "$_lock_dir"
             exit 1
         fi
         if [ "$_quiet" -eq 1 ]; then
@@ -111,6 +114,7 @@ main_ingest() {
     else
         if ! resolve_missing_sources_to_ingest "$_source_arg" "$_manifest"; then
             rm -f "$_manifest"
+            release_wiki_lock "$_lock_dir"
             exit 1
         fi
         if [ "$_quiet" -eq 1 ]; then
@@ -120,6 +124,7 @@ main_ingest() {
         fi
     fi
     rm -f "$_manifest"
+    release_wiki_lock "$_lock_dir"
     exit "$_rc"
 }
 

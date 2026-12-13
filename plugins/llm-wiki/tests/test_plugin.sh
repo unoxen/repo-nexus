@@ -507,6 +507,32 @@ _unsafe_wiki_rc=$?
 set -e
 [ "$_unsafe_wiki_rc" -ne 0 ] || { fail "lint unexpectedly succeeded with traversal wikiDir '../evil-wiki'"; exit 1; }
 
+cat <<'EOF_UNSAFE_IDX' > "$TEST_STRICT_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    indexFile: "../../evil-index.md"
+repos:
+EOF_UNSAFE_IDX
+set +e
+(cd "$TEST_STRICT_WS" && ./rnex plugin llm-wiki ingest >/dev/null 2>&1)
+_unsafe_idx_rc=$?
+set -e
+[ "$_unsafe_idx_rc" -ne 0 ] || { fail "ingest unexpectedly succeeded with traversal indexFile '../../evil-index.md'"; exit 1; }
+[ ! -e "$TEST_STRICT_WS/evil-index.md" ] || { fail "traversal indexFile wrote file outside wiki root"; exit 1; }
+
+cat <<'EOF_UNSAFE_LOG' > "$TEST_STRICT_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    logFile: "../../evil-log.md"
+repos:
+EOF_UNSAFE_LOG
+set +e
+(cd "$TEST_STRICT_WS" && ./rnex plugin llm-wiki ingest >/dev/null 2>&1)
+_unsafe_log_rc=$?
+set -e
+[ "$_unsafe_log_rc" -ne 0 ] || { fail "ingest unexpectedly succeeded with traversal logFile '../../evil-log.md'"; exit 1; }
+[ ! -e "$TEST_STRICT_WS/evil-log.md" ] || { fail "traversal logFile wrote file outside wiki root"; exit 1; }
+
 cat <<'EOF_BAD_NUM' > "$TEST_STRICT_WS/rnex.yaml"
 plugins:
   llm-wiki:
@@ -2316,6 +2342,46 @@ echo "$_utf8_shard" | LC_ALL=C grep -q '^\- \*\*\[binary-nul\.dat\](\.\./\.\./do
 echo "$_utf8_shard" | LC_ALL=C grep -q '^\- \*\*\[latin1\.sh\](\.\./\.\./docs/latin1\.sh)\*\* (`docs/latin1\.sh`) — Latin-1 comment with raw high bytes in header$' || {
   fail "Latin-1 script summary did not strip invalid bytes cleanly: $_utf8_shard"; exit 1;
 }
+pass
+
+# --------------------------------------------------------------------------
+# Test 36: Concurrent same-workspace disjoint ingest preserves all entries
+# --------------------------------------------------------------------------
+run_test "LLM Wiki: concurrent same-workspace disjoint ingest preserves all entries with zero lost updates"
+TEST_CONC_WS="$TEST_TMP/llm-wiki-conc-ws"
+mkdir -p "$TEST_CONC_WS"
+setup_plugin_test_workspace llm-wiki "$TEST_CONC_WS"
+(cd "$TEST_CONC_WS" && ./rnex init -y --llm-wiki "$TEST_CONC_WS" >/dev/null)
+mkdir -p "$TEST_CONC_WS/docs"
+for _ci in 1 2 3 4 5 6; do
+  printf '# Concurrent Doc %s\n\nSummary for doc %s.\n' "$_ci" "$_ci" > "$TEST_CONC_WS/docs/d${_ci}.md"
+done
+cat <<'EOF_CONC_CFG' > "$TEST_CONC_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    sources:
+      - docs
+repos:
+EOF_CONC_CFG
+(cd "$TEST_CONC_WS" && ./rnex sync -y --quiet)
+
+_conc_pids=""
+for _ci in 1 2 3 4 5 6; do
+  (cd "$TEST_CONC_WS" && ./rnex plugin llm-wiki ingest "docs/d${_ci}.md" --quiet) &
+  _conc_pids="${_conc_pids:+$_conc_pids }$!"
+done
+_conc_fails=0
+for _cpid in $_conc_pids; do
+  wait "$_cpid" || _conc_fails=$((_conc_fails + 1))
+done
+[ "$_conc_fails" -eq 0 ] || { fail "Concurrent ingest had $_conc_fails failing worker(s)"; exit 1; }
+
+_conc_shard="$TEST_CONC_WS/.rnex/wiki/repo-nexus-docs.md"
+[ -f "$_conc_shard" ] || { fail "Expected shard $_conc_shard missing after concurrent ingest"; exit 1; }
+_conc_found="$(LC_ALL=C grep -c 'docs/d[1-6]\.md' "$_conc_shard" 2>/dev/null || true)"
+[ "$_conc_found" -eq 6 ] || { fail "Expected all 6 concurrently ingested docs in shard, found $_conc_found: $(cat "$_conc_shard")"; exit 1; }
+(cd "$TEST_CONC_WS" && ./rnex plugin llm-wiki lint --quiet) || { fail "lint failed after concurrent ingest"; exit 1; }
+[ ! -d "$TEST_CONC_WS/.rnex/tmp/llm-wiki.lock" ] || { fail "Leftover llm-wiki.lock directory after concurrent ingest"; exit 1; }
 pass
 
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then

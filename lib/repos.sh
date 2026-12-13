@@ -52,6 +52,71 @@ git_clone_member_repo() {
   fi
 }
 
+# Validate a member repository logical name against path traversal and option injection.
+# Rejects empty values, '.', '..', '/', '\', '..' substrings, leading '-', or newlines.
+# @param $1 Repository name.
+# @returns 0 if valid; 1 otherwise.
+# @pure
+validate_repo_name() {
+  _vrn_name="${1:-}"
+  case "$_vrn_name" in
+    ''|.|..|*..*|*/*|*\\*|-*|*"
+"*)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# Verify that a resolved repository target path stays strictly inside the canonical
+# workspace root (blocks '../' traversal, absolute external paths, and symlink escapes).
+# For symlinks themselves, verifies the symlink's parent directory is within the workspace
+# so deleting a workspace-local symlink is permitted without following it outside.
+# @param $1 Candidate repository directory path.
+# @param $2 Optional workspace root directory (defaults to NEXUS_DIR/RNEX_ROOT).
+# @returns 0 if safely contained strictly inside workspace root; 1 otherwise.
+# @pure (Read-only filesystem inspection)
+validate_repo_target_path() {
+  _vrt_raw="${1:-}"
+  _vrt_ws="${2:-${NEXUS_DIR:-${RNEX_ROOT:-.}}}"
+  [ -n "$_vrt_raw" ] || return 1
+
+  # Reject any '..' path segments up front
+  case "/$_vrt_raw/" in
+    */../*) return 1 ;;
+  esac
+
+  _vrt_ws_canon="$(cd -P "$_vrt_ws" 2>/dev/null && pwd -P)" || return 1
+  _vrt_clean="$(strip_trailing_slashes "$_vrt_raw")"
+  [ -n "$_vrt_clean" ] || return 1
+
+  # For an existing symlink, validate its parent directory (never dereference the link target)
+  if [ -L "$_vrt_clean" ]; then
+    _vrt_parent="$(dirname "$_vrt_clean")"
+    _vrt_base="$(basename "$_vrt_clean")"
+    _vrt_parent_canon="$(cd -P "$_vrt_parent" 2>/dev/null && pwd -P)" || return 1
+    _vrt_resolved="$_vrt_parent_canon/$_vrt_base"
+  else
+    # Walk up until we find an existing ancestor directory and canonicalize it
+    _vrt_probe="$_vrt_clean"
+    _vrt_tail=""
+    while [ ! -d "$_vrt_probe" ]; do
+      _vrt_b="$(basename "$_vrt_probe")"
+      _vrt_p="$(dirname "$_vrt_probe")"
+      [ "$_vrt_p" != "$_vrt_probe" ] || return 1
+      _vrt_tail="${_vrt_b}${_vrt_tail:+/$_vrt_tail}"
+      _vrt_probe="$_vrt_p"
+    done
+    _vrt_anc_canon="$(cd -P "$_vrt_probe" 2>/dev/null && pwd -P)" || return 1
+    _vrt_resolved="${_vrt_anc_canon}${_vrt_tail:+/$_vrt_tail}"
+  fi
+
+  case "$_vrt_resolved" in
+    "$_vrt_ws_canon"/?*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Resolve the absolute filesystem path for a member repository.
 # If a custom "path:" is declared in configuration, it is resolved relative to NEXUS_DIR
 # (or kept absolute if it starts with /). Otherwise, defaults to "$REPOS_DIR/<name>".
@@ -174,11 +239,12 @@ prune_unlisted_repos() {
       continue
     fi
 
-    # Security check: guard against accidental deletion of root or workspace dirs
+    # Security check: guard against accidental deletion outside workspace or of root/repos dir
     if [ -n "$_pur_clean_entry" ] && \
        [ "$_pur_clean_entry" != "/" ] && \
        [ "$_pur_clean_entry" != "$_pur_ws_root" ] && \
-       [ "$_pur_clean_entry" != "$_pur_rd" ]; then
+       [ "$_pur_clean_entry" != "$_pur_rd" ] && \
+       validate_repo_target_path "$_pur_clean_entry" "$_pur_ws_root"; then
       rm -rf "${_pur_clean_entry:?}"
       log_ok "Removed deleted repo directory '$_pur_base' from $(basename "$_pur_rd")"
     fi

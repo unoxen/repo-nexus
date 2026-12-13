@@ -696,17 +696,93 @@ rnex_sdk_map_hook_event() {
 # @param file (string) - Path to settings.json file
 # @sideEffects Modifies or deletes the target file on disk
 # ============================================================================
-_sdk_clean_json_hooks() {
+# Pure POSIX directory-based mutex for serializing settings.json read-modify-write
+_sdk_lock_acquire() {
+  _sla_dir="$1"
+  mkdir -p "$(dirname "$_sla_dir")"
+  _sla_attempts=0
+  _sla_empty_hits=0
+  _sla_dead_pid=""
+  _sla_dead_hits=0
+  while ! mkdir "$_sla_dir" 2>/dev/null; do
+    _sla_attempts=$((_sla_attempts + 1))
+    if [ -f "$_sla_dir/pid" ]; then
+      _sla_empty_hits=0
+      _sla_holder="$(cat "$_sla_dir/pid" 2>/dev/null || true)"
+      case "$_sla_holder" in
+        *[!0-9]*|'') ;;
+        *)
+          if ! kill -0 "$_sla_holder" 2>/dev/null; then
+            if [ "$_sla_holder" = "$_sla_dead_pid" ]; then
+              _sla_dead_hits=$((_sla_dead_hits + 1))
+            else
+              _sla_dead_pid="$_sla_holder"
+              _sla_dead_hits=1
+            fi
+            if [ "$_sla_dead_hits" -ge 2 ]; then
+              rm -f "$_sla_dir/pid" 2>/dev/null || true
+              rmdir "$_sla_dir" 2>/dev/null || true
+              _sla_dead_pid=""
+              _sla_dead_hits=0
+              continue
+            fi
+          fi
+          ;;
+      esac
+    else
+      _sla_dead_pid=""
+      _sla_dead_hits=0
+      _sla_empty_hits=$((_sla_empty_hits + 1))
+      if [ "$_sla_empty_hits" -ge 20 ]; then
+        rmdir "$_sla_dir" 2>/dev/null || true
+        _sla_empty_hits=0
+        continue
+      fi
+    fi
+    if [ "$_sla_attempts" -ge 600 ]; then
+      return 1
+    fi
+    sleep 0.05 2>/dev/null || sleep 1
+  done
+  # Direct redirect (no command substitution) captures true OS PID even inside POSIX subshells
+  if ! sh -c 'echo "$PPID"' > "$_sla_dir/pid"; then
+    rm -f "$_sla_dir/pid" 2>/dev/null || true
+    rmdir "$_sla_dir" 2>/dev/null || true
+    return 1
+  fi
+  _SDK_LOCK_OWNER="$(cat "$_sla_dir/pid" 2>/dev/null || true)"
+  return 0
+}
+
+_sdk_lock_release() {
+  _slr_dir="$1"
+  [ -d "$_slr_dir" ] || return 0
+  _slr_holder="$(cat "$_slr_dir/pid" 2>/dev/null || true)"
+  if [ -n "${_SDK_LOCK_OWNER:-}" ] && [ "$_slr_holder" = "$_SDK_LOCK_OWNER" ]; then
+    rm -f "$_slr_dir/pid" 2>/dev/null || true
+    rmdir "$_slr_dir" 2>/dev/null || true
+  fi
+  _SDK_LOCK_OWNER=""
+  return 0
+}
+
+_sdk_clean_json_hooks_unlocked() {
   _scjh_file="$1"
+  _scjh_ws="${2:-${RNEX_ROOT:-${NEXUS_DIR:-}}}"
   [ -f "$_scjh_file" ] || return 0
-  _scjh_initial_clean="$(tr -d ' \t\r\n{}' < "$_scjh_file")"
+  _scjh_initial_clean="$(tr -d ' \t\r\n{}' < "$_scjh_file" 2>/dev/null)" || return 1
   if [ -z "$_scjh_initial_clean" ]; then
-    rm -f "$_scjh_file"
+    rm -f "$_scjh_file" || return 1
     return 0
   fi
   if grep -q '"hooks"' "$_scjh_file" 2>/dev/null; then
-    _scjh_tmp="$(mktemp)"
-    awk '
+    if [ -n "$_scjh_ws" ] && [ -d "$_scjh_ws/.rnex" ]; then
+      mkdir -p "$_scjh_ws/.rnex/tmp" || return 1
+      _scjh_tmp="$(mktemp "$_scjh_ws/.rnex/tmp/hooks_clean.XXXXXX")" || return 1
+    else
+      _scjh_tmp="$(mktemp "$(dirname "$_scjh_file")/.rnex_hooks_clean.XXXXXX")" || return 1
+    fi
+    if ! awk '
       BEGIN {
         in_str = 0; esc = 0; obj_d = 0; arr_d = 0; skip_h = 0; h_state = ""; h_d = 0; skip_c = 0; buf = ""
       }
@@ -837,14 +913,40 @@ _sdk_clean_json_hooks() {
         gsub(/,[ \t\r\n]*\}/, "}", buf)
         printf "%s", buf
       }
-    ' "$_scjh_file" > "$_scjh_tmp"
-    _scjh_clean="$(tr -d ' \t\r\n{}' < "$_scjh_tmp")"
+    ' "$_scjh_file" > "$_scjh_tmp"; then
+      rm -f "$_scjh_tmp"
+      return 1
+    fi
+    _scjh_clean="$(tr -d ' \t\r\n{}' < "$_scjh_tmp")" || { rm -f "$_scjh_tmp"; return 1; }
     if [ -z "$_scjh_clean" ]; then
-      rm -f "$_scjh_tmp" "$_scjh_file"
+      if ! rm -f "$_scjh_tmp" "$_scjh_file"; then
+        rm -f "$_scjh_tmp"
+        return 1
+      fi
     else
-      mv "$_scjh_tmp" "$_scjh_file"
+      if ! mv "$_scjh_tmp" "$_scjh_file"; then
+        rm -f "$_scjh_tmp"
+        return 1
+      fi
     fi
   fi
+  return 0
+}
+
+_sdk_clean_json_hooks() {
+  _scjh_pub_file="$1"
+  _scjh_pub_ws="${2:-${RNEX_ROOT:-${NEXUS_DIR:-}}}"
+  [ -f "$_scjh_pub_file" ] || return 0
+  if [ -n "$_scjh_pub_ws" ] && [ -d "$_scjh_pub_ws/.rnex" ]; then
+    _scjh_lock="$_scjh_pub_ws/.rnex/tmp/sdk-settings.lock"
+  else
+    _scjh_lock="$(dirname "$_scjh_pub_file")/.sdk-settings.lock"
+  fi
+  _sdk_lock_acquire "$_scjh_lock" || return 1
+  _scjh_rc=0
+  _sdk_clean_json_hooks_unlocked "$_scjh_pub_file" "$_scjh_pub_ws" || _scjh_rc=$?
+  _sdk_lock_release "$_scjh_lock"
+  return "$_scjh_rc"
 }
 
 # ============================================================================
@@ -863,42 +965,62 @@ _sdk_merge_settings_json() {
   _smj_file="$1"
   _smj_block_file="$2"
   _smj_ws="$3"
-  _sdk_clean_json_hooks "$_smj_file"
-  if [ -f "$_smj_file" ]; then
-    mkdir -p "$_smj_ws/.rnex/tmp"
-    _smj_tmp="$_smj_ws/.rnex/tmp/settings_merge_$$.tmp"
-    awk -v hfile="$_smj_block_file" '
-      BEGIN {
-        inserted = 0
-        hooks_text = ""
-        while ((getline line < hfile) > 0) {
-          hooks_text = hooks_text (hooks_text == "" ? "" : "\n") line
-        }
-        close(hfile)
-      }
-      {
-        if (!inserted && match($0, /\{/)) {
-          before = substr($0, 1, RSTART)
-          after = substr($0, RSTART + 1)
-          if (after ~ /^[ \t]*$/) {
-            printf "%s\n%s,\n", before, hooks_text
-          } else {
-            printf "%s\n%s,\n%s\n", before, hooks_text, after
+  mkdir -p "$_smj_ws/.rnex/tmp" || return 1
+  _smj_lock="$_smj_ws/.rnex/tmp/sdk-settings.lock"
+  _sdk_lock_acquire "$_smj_lock" || return 1
+  _smj_rc=0
+  if ! _sdk_clean_json_hooks_unlocked "$_smj_file" "$_smj_ws"; then
+    _smj_rc=1
+  elif [ -f "$_smj_file" ]; then
+    _smj_tmp="$(mktemp "$_smj_ws/.rnex/tmp/settings_merge.XXXXXX")" || _smj_rc=1
+    if [ "$_smj_rc" -eq 0 ]; then
+      if ! awk -v hfile="$_smj_block_file" '
+        BEGIN {
+          inserted = 0
+          hooks_text = ""
+          while ((getline line < hfile) > 0) {
+            hooks_text = hooks_text (hooks_text == "" ? "" : "\n") line
           }
-          inserted = 1
-          next
+          close(hfile)
         }
-        print
-      }
-    ' "$_smj_file" > "$_smj_tmp" && mv "$_smj_tmp" "$_smj_file"
+        {
+          if (!inserted && match($0, /\{/)) {
+            before = substr($0, 1, RSTART)
+            after = substr($0, RSTART + 1)
+            if (after ~ /^[ \t]*$/) {
+              printf "%s\n%s,\n", before, hooks_text
+            } else {
+              printf "%s\n%s,\n%s\n", before, hooks_text, after
+            }
+            inserted = 1
+            next
+          }
+          print
+        }
+      ' "$_smj_file" > "$_smj_tmp" || ! mv "$_smj_tmp" "$_smj_file"; then
+        rm -f "$_smj_tmp"
+        _smj_rc=1
+      fi
+    fi
   else
-    mkdir -p "$(dirname "$_smj_file")"
-    {
-      printf '{\n'
-      cat "$_smj_block_file"
-      printf '}\n'
-    } > "$_smj_file"
+    if ! mkdir -p "$(dirname "$_smj_file")"; then
+      _smj_rc=1
+    else
+      _smj_tmp="$(mktemp "$_smj_ws/.rnex/tmp/settings_new.XXXXXX")" || _smj_rc=1
+      if [ "$_smj_rc" -eq 0 ]; then
+        if ! {
+          printf '{\n'
+          cat "$_smj_block_file"
+          printf '}\n'
+        } > "$_smj_tmp" || ! mv "$_smj_tmp" "$_smj_file"; then
+          rm -f "$_smj_tmp"
+          _smj_rc=1
+        fi
+      fi
+    fi
   fi
+  _sdk_lock_release "$_smj_lock"
+  return "$_smj_rc"
 }
 
 # ============================================================================
@@ -935,11 +1057,11 @@ rnex_sdk_clean_provider_hooks() {
       rmdir "$_scph_ws/.codex" 2>/dev/null || true
       ;;
     claude)
-      _sdk_clean_json_hooks "$_scph_ws/.claude/settings.json"
+      _sdk_clean_json_hooks "$_scph_ws/.claude/settings.json" "$_scph_ws"
       rmdir "$_scph_ws/.claude" 2>/dev/null || true
       ;;
     gemini)
-      _sdk_clean_json_hooks "$_scph_ws/.gemini/settings.json"
+      _sdk_clean_json_hooks "$_scph_ws/.gemini/settings.json" "$_scph_ws"
       rmdir "$_scph_ws/.gemini" 2>/dev/null || true
       ;;
   esac
@@ -1040,8 +1162,8 @@ rnex_sdk_sync_provider_hooks() {
     _sph_events="$(provider_hooks_list "$_sph_provider" 2>/dev/null || true)"
   fi
 
-  _sph_tmp_dir="$_sph_ws/.rnex/tmp/sdk_hooks_${_sph_provider}_$$"
-  mkdir -p "$_sph_tmp_dir"
+  mkdir -p "$_sph_ws/.rnex/tmp"
+  _sph_tmp_dir="$(mktemp -d "$_sph_ws/.rnex/tmp/sdk_hooks_${_sph_provider}.XXXXXX")"
 
   _sph_total_cmds=0
   _sph_target_events=""
@@ -1095,7 +1217,7 @@ rnex_sdk_sync_provider_hooks() {
         codex)    _sph_target_file="$_sph_ws/.codex/hooks.json";       _sph_style="envelope"; _sph_v1=0 ;;
       esac
       mkdir -p "$(dirname "$_sph_target_file")"
-      _sph_tmp_out="$_sph_ws/.rnex/tmp/${_sph_provider}_hooks_$$.tmp"
+      _sph_tmp_out="$_sph_tmp_dir/${_sph_provider}_hooks.tmp"
       {
         printf '{\n'
         [ "$_sph_v1" -eq 1 ] && printf '  "version": 1,\n'
@@ -1105,7 +1227,7 @@ rnex_sdk_sync_provider_hooks() {
       mv "$_sph_tmp_out" "$_sph_target_file"
       ;;
     claude|gemini)
-      _sph_block_tmp="$_sph_ws/.rnex/tmp/${_sph_provider}_block_$$.tmp"
+      _sph_block_tmp="$_sph_tmp_dir/${_sph_provider}_block.tmp"
       _sdk_render_hooks_property_block "envelope" "$_sph_tmp_dir" "$_sph_target_events" > "$_sph_block_tmp"
       if [ "$_sph_provider" = "claude" ]; then
         _sph_target_file="$_sph_ws/.claude/settings.json"

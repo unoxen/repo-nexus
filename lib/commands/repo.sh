@@ -178,10 +178,12 @@ cmd_repo_add() {
 
   [ -n "$_name" ] || die "Could not determine repository name from '$_url'"
   [ -n "$_url" ] || die "Usage: rnex repo add <url> [--name <name>] [--branch <branch>] [--local] [--disabled] [--readonly]"
+  validate_repo_name "$_name" || die "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
   export RNEX_REPO_NAME="$_name"
 
   ensure_repos_dir
   _target_dir="$(resolve_repo_path "$_name")"
+  validate_repo_target_path "$_target_dir" "$NEXUS_DIR" || die "Refusing to target repository path outside workspace: $_target_dir"
 
   # Clone repo into destination if enabled and not already cloned
   _repo_add_cloned=0
@@ -256,13 +258,15 @@ cmd_repo_remove() {
   done
 
   [ -n "$_name" ] || die "Usage: rnex repo remove <name> [--purge] [-y|--yes]"
+  validate_repo_name "$_name" || die "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
   yaml_has_repo "$_name" || die "Repo '$_name' is not registered"
 
   _target_dir="$(resolve_repo_path "$_name")"
-  yaml_remove_repo "$_name"
-
   _ws_root="$(strip_trailing_slashes "${NEXUS_DIR:-${RNEX_ROOT:-.}}")"
   _clean_target="$(strip_trailing_slashes "$_target_dir")"
+  validate_repo_target_path "$_clean_target" "$_ws_root" || die "Refusing to remove repository path outside workspace: $_clean_target"
+
+  yaml_remove_repo "$_name"
 
   if [ -n "$_clean_target" ] && \
      [ "$_clean_target" != "/" ] && \
@@ -353,6 +357,7 @@ cmd_repo_clone() {
   fi
   [ $# -gt 0 ] || die "Usage: rnex repo clone <name>"
   _name="$1"
+  validate_repo_name "$_name" || die "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
   yaml_has_repo "$_name" || die "Repo '$_name' is not registered in configuration"
 
   _url="$(yaml_get "$_name" "url")"
@@ -361,6 +366,7 @@ cmd_repo_clone() {
 
   ensure_repos_dir
   _dest="$(resolve_repo_path "$_name")"
+  validate_repo_target_path "$_dest" "$NEXUS_DIR" || die "Refusing to clone repository into path outside workspace: $_dest"
   if [ -d "$_dest/.git" ]; then
     log_ok "Repo '$_name' is already present at $_dest"
     return 0
@@ -454,7 +460,8 @@ cmd_clone() {
 
   printf '\n%bCloning workspace repositories into %s%b\n\n' "$_B" "$REPOS_DIR" "$_NC"
 
-  echo "$_all_repos" | while read -r _name; do
+  _clone_rc=0
+  while IFS= read -r _name || [ -n "$_name" ]; do
     [ -n "$_name" ] || continue
     if ! yaml_repo_enabled "$_name"; then
       log_dim "[○] Skipping disabled repo: $_name"
@@ -469,7 +476,17 @@ cmd_clone() {
       continue
     fi
 
+    if ! validate_repo_name "$_name"; then
+      log_err "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
+      _clone_rc=1
+      continue
+    fi
     _dest="$(resolve_repo_path "$_name")"
+    if ! validate_repo_target_path "$_dest" "$NEXUS_DIR"; then
+      log_err "Refusing to clone '$_name' into path outside workspace: $_dest"
+      _clone_rc=1
+      continue
+    fi
     if [ -d "$_dest/.git" ]; then
       log_ok "Repo '$_name' is already present at $_dest"
     elif [ -e "$_dest" ]; then
@@ -482,7 +499,10 @@ cmd_clone() {
         log_err "Failed to clone '$_name' from $_url"
       fi
     fi
-  done
+  done <<EOF_CLONE_REPOS
+$_all_repos
+EOF_CLONE_REPOS
+  [ "$_clone_rc" -eq 0 ] || return "$_clone_rc"
   update_sync_stamp "$NEXUS_DIR"
   printf '\n'
 }

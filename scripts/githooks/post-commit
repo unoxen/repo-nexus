@@ -24,11 +24,18 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || echo "$REPO_ROOT/.git")"
 TAG_FILE="$GIT_DIR/PENDING_VERSION_TAG"
+AMEND_FILE="$GIT_DIR/PENDING_VERSION_AMEND"
 
 TAG_NAME=""
 if [ -f "$TAG_FILE" ]; then
   TAG_NAME="$(tr -d '[:space:]' < "$TAG_FILE" 2>/dev/null)"
   rm -f "$TAG_FILE"
+fi
+
+ALLOW_FORCE=0
+if [ -f "$AMEND_FILE" ]; then
+  ALLOW_FORCE=1
+  rm -f "$AMEND_FILE"
 fi
 
 # Ignore VS Code extension tags completely (managed independently from CLI tags)
@@ -58,8 +65,13 @@ if [ -n "$TAG_NAME" ] && printf '%s\n' "$TAG_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\
     git tag -a "$TAG_NAME" -m "Release $TAG_NAME" 2>/dev/null || git tag "$TAG_NAME"
     printf '[repo-nexus] Created git tag %s on commit %s\n' "$TAG_NAME" "$(git rev-parse --short HEAD)"
   elif [ "$_tag_sha" != "$_head_sha" ]; then
-    # Tag exists but points to a different commit (e.g. following git commit --amend)
-    git tag -f -a "$TAG_NAME" -m "Release $TAG_NAME" 2>/dev/null || git tag -f "$TAG_NAME"
-    printf '[repo-nexus] Updated git tag %s to amended commit %s\n' "$TAG_NAME" "$(git rev-parse --short HEAD)"
+    if [ "$ALLOW_FORCE" -eq 1 ]; then
+      # Tag exists on previous HEAD and this is a verified amend commit
+      git tag -f -a "$TAG_NAME" -m "Release $TAG_NAME" 2>/dev/null || git tag -f "$TAG_NAME"
+      printf '[repo-nexus] Updated git tag %s to amended commit %s\n' "$TAG_NAME" "$(git rev-parse --short HEAD)"
+    else
+      printf '[repo-nexus] Warning: git tag %s already exists on commit %s; skipping overwrite on non-amend commit %s\n' \
+        "$TAG_NAME" "$(git rev-parse --short "$_tag_sha")" "$(git rev-parse --short HEAD)" >&2
+    fi
   fi
 fi

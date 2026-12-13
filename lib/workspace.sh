@@ -120,13 +120,17 @@ check_auto_sync() {
     _prev_ignore="${RNEX_IGNORE_HOOKS:-0}"
     RNEX_IGNORE_HOOKS=1
     export RNEX_IGNORE_HOOKS
+    _cas_rc=0
     if cmd_sync -y --quiet; then
       if command -v run_internal_plugin_hooks >/dev/null 2>&1; then
         _sync_quiet=1 run_internal_plugin_hooks "after_sync"
       fi
+    else
+      _cas_rc=$?
     fi
     RNEX_IGNORE_HOOKS="$_prev_ignore"
     export RNEX_IGNORE_HOOKS
+    return "$_cas_rc"
   fi
 }
 

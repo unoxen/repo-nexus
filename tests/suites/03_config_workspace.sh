@@ -371,6 +371,89 @@ mv "$TEST_REPO_OPS_WS/rnex.yaml.tmp" "$TEST_REPO_OPS_WS/rnex.yaml"
 pass
 
 # --------------------------------------------------------------------------
+run_test "Security: repo add/remove/clone reject path-traversal names, external custom paths, and symlink escapes"
+TEST_REPO_TRAV_WS="$TEST_TMP/repo-trav-ws"
+TEST_REPO_VICTIM="$TEST_TMP/repo-trav-victim"
+mkdir -p "$TEST_REPO_TRAV_WS" "$TEST_REPO_VICTIM"
+printf 'keep-safe\n' > "$TEST_REPO_VICTIM/data.txt"
+cp "$CLI" "$TEST_REPO_TRAV_WS/rnex"
+chmod +x "$TEST_REPO_TRAV_WS/rnex"
+cp "$DIR/package.json" "$TEST_REPO_TRAV_WS/package.json"
+cp -R "$DIR/lib" "$TEST_REPO_TRAV_WS/lib"
+cp -R "$DIR/templates" "$TEST_REPO_TRAV_WS/templates"
+cp -R "$DIR/skills" "$TEST_REPO_TRAV_WS/skills"
+(cd "$TEST_REPO_TRAV_WS" && ./rnex init -y >/dev/null)
+
+# 1. repo add rejects traversal, separator, and leading-dash names without external clone
+for _bad_rname in "../../escaped-repo" "sub/dir" "-leading-dash" ".."; do
+  set +e
+  (cd "$TEST_REPO_TRAV_WS" && ./rnex repo add "$TEST_REPO" --name "$_bad_rname" >/dev/null 2>&1)
+  _ba_rc=$?
+  set -e
+  [ "$_ba_rc" -ne 0 ] || { fail "rnex repo add unexpectedly succeeded for unsafe name '$_bad_rname'"; exit 1; }
+done
+[ ! -e "$TEST_TMP/escaped-repo" ] || { fail "rnex repo add cloned outside workspace"; exit 1; }
+
+# 2. repo remove rejects traversal name and preserves external victim directory
+cat <<EOF_TRAV_REM > "$TEST_REPO_TRAV_WS/rnex.yaml"
+repos:
+  "../../repo-trav-victim":
+    url: "$TEST_REPO"
+EOF_TRAV_REM
+set +e
+(cd "$TEST_REPO_TRAV_WS" && ./rnex repo remove "../../repo-trav-victim" -y >/dev/null 2>&1)
+_br_rc=$?
+set -e
+[ "$_br_rc" -ne 0 ] || { fail "rnex repo remove unexpectedly succeeded for traversal name"; exit 1; }
+[ -f "$TEST_REPO_VICTIM/data.txt" ] || { fail "External victim dir was deleted via traversal repo name"; exit 1; }
+
+# 3. repo remove rejects custom path escaping workspace and preserves external victim directory
+cat <<EOF_TRAV_PATH > "$TEST_REPO_TRAV_WS/rnex.yaml"
+repos:
+  ext-app:
+    url: "$TEST_REPO"
+    path: "../repo-trav-victim"
+EOF_TRAV_PATH
+set +e
+(cd "$TEST_REPO_TRAV_WS" && ./rnex repo remove ext-app -y >/dev/null 2>&1)
+_brp_rc=$?
+set -e
+[ "$_brp_rc" -ne 0 ] || { fail "rnex repo remove unexpectedly succeeded for external custom path"; exit 1; }
+[ -f "$TEST_REPO_VICTIM/data.txt" ] || { fail "External victim dir was deleted via custom path"; exit 1; }
+
+# 4. repo clone & rnex clone reject external custom paths and symlink escapes
+cat <<EOF_TRAV_CLONE > "$TEST_REPO_TRAV_WS/rnex.yaml"
+repos:
+  ext-clone:
+    url: "$TEST_REPO"
+    path: "../escaped-clone"
+EOF_TRAV_CLONE
+set +e
+(cd "$TEST_REPO_TRAV_WS" && ./rnex repo clone ext-clone >/dev/null 2>&1)
+_brc_rc=$?
+(cd "$TEST_REPO_TRAV_WS" && ./rnex clone >/dev/null 2>&1)
+_bc_rc=$?
+set -e
+[ "$_brc_rc" -ne 0 ] || { fail "rnex repo clone unexpectedly succeeded for external custom path"; exit 1; }
+[ "$_bc_rc" -ne 0 ] || { fail "rnex clone unexpectedly succeeded for external custom path"; exit 1; }
+[ ! -e "$TEST_TMP/escaped-clone" ] || { fail "clone wrote outside workspace"; exit 1; }
+
+ln -s "$TEST_REPO_VICTIM" "$TEST_REPO_TRAV_WS/link-esc"
+cat <<EOF_SYM_CLONE > "$TEST_REPO_TRAV_WS/rnex.yaml"
+repos:
+  sym-clone:
+    url: "$TEST_REPO"
+    path: "link-esc/sub"
+EOF_SYM_CLONE
+set +e
+(cd "$TEST_REPO_TRAV_WS" && ./rnex repo clone sym-clone >/dev/null 2>&1)
+_bsc_rc=$?
+set -e
+[ "$_bsc_rc" -ne 0 ] || { fail "rnex repo clone unexpectedly succeeded across symlink escape"; exit 1; }
+[ ! -e "$TEST_REPO_VICTIM/sub" ] || { fail "repo clone wrote into symlinked external victim dir"; exit 1; }
+pass
+
+# --------------------------------------------------------------------------
 run_test "rnex repo add infers repository name from URL or path when name argument is omitted"
 TEST_INFER_WS="$TEST_TMP/infer-name-workspace"
 mkdir -p "$TEST_INFER_WS"

@@ -85,11 +85,17 @@ main_lint() {
         esac
     done
 
+    _lock_dir="${RNEX_WORKSPACE_ROOT}/.rnex/tmp/llm-wiki.lock"
+    acquire_wiki_lock "$_lock_dir" || exit 1
+    trap 'release_wiki_lock "$_lock_dir"' EXIT INT TERM
+    _rc=0
     if [ "$_quiet" -eq 1 ]; then
-        lint_existing_wiki_directory "$_shallow" "$_quiet" >/dev/null
+        lint_existing_wiki_directory "$_shallow" "$_quiet" >/dev/null || _rc=$?
     else
-        lint_existing_wiki_directory "$_shallow" "$_quiet"
+        lint_existing_wiki_directory "$_shallow" "$_quiet" || _rc=$?
     fi
+    release_wiki_lock "$_lock_dir"
+    exit "$_rc"
 }
 
 main_lint "$@"

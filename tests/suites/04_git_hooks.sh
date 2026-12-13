@@ -940,11 +940,14 @@ git -C "$TEST_MAINT_WS" add master.txt
 GIT_AUTHOR_DATE="2026-01-01T00:02:00Z" GIT_COMMITTER_DATE="2026-01-01T00:02:00Z" git -C "$TEST_MAINT_WS" commit -m "feat: master update" >/dev/null
 _v_master="$(awk '/^[ ]*"version"[ ]*:[ ]*"[0-9]/ { sub(/.*"version"[ ]*:[ ]*"/, ""); sub(/".*/, ""); print; exit }' "$TEST_MAINT_WS/package.json")"
 [ "$_v_master" = "1.0.2" ] || { fail "Expected version 1.0.2 on master commit, got: $_v_master"; exit 1; }
+_master_v102_sha="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.2^{commit}")"
 
 git -C "$TEST_MAINT_WS" checkout feature-branch >/dev/null 2>&1
 echo "feature update" > "$TEST_MAINT_WS/feat.txt"
 git -C "$TEST_MAINT_WS" add feat.txt
 GIT_AUTHOR_DATE="2026-01-01T00:03:00Z" GIT_COMMITTER_DATE="2026-01-01T00:03:00Z" git -C "$TEST_MAINT_WS" commit -m "feat: feature update" >/dev/null
+_v102_after_feat="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.2^{commit}")"
+[ "$_v102_after_feat" = "$_master_v102_sha" ] || { fail "Non-amend feature-branch commit hijacked existing tag v1.0.2"; exit 1; }
 git -C "$TEST_MAINT_WS" checkout master >/dev/null 2>&1
 
 GIT_AUTHOR_DATE="2026-01-01T00:04:00Z" GIT_COMMITTER_DATE="2026-01-01T00:04:00Z" git -C "$TEST_MAINT_WS" merge feature-branch -m "Merge feature branch" >/dev/null
