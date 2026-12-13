@@ -25,7 +25,7 @@ if [ -z "${RNEX_ROOT:-}" ]; then
     if [ -z "${RNEX_ROOT:-}" ]; then
       case "$0" in
         -*) RNEX_ROOT="$(pwd -P 2>/dev/null || pwd)" ;;
-        *)  RNEX_ROOT="$(cd -- "$(dirname -- "$0")/../.." 2>/dev/null && pwd -P || pwd)" ;;
+        *)  RNEX_ROOT="$(if cd -- "$(dirname -- "$0")/../.." 2>/dev/null; then pwd -P; else pwd; fi)" ;;
       esac
     fi
   fi
