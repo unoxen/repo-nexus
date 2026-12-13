@@ -14,6 +14,7 @@ TEST_HOOKS_WS="$TEST_TMP/hooks-workspace"
 mkdir -p "$TEST_HOOKS_WS"
 cp "$CLI" "$TEST_HOOKS_WS/rnex"
 chmod +x "$TEST_HOOKS_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_HOOKS_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_HOOKS_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_HOOKS_WS/skills"
 cp "$DIR/package.json" "$TEST_HOOKS_WS/package.json"
@@ -65,6 +66,7 @@ TEST_INIT_HOOKS="$TEST_TMP/init-hooks-ws"
 mkdir -p "$TEST_INIT_HOOKS"
 cp "$CLI" "$TEST_INIT_HOOKS/rnex"
 chmod +x "$TEST_INIT_HOOKS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_INIT_HOOKS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_INIT_HOOKS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_INIT_HOOKS/skills"
 cp "$DIR/package.json" "$TEST_INIT_HOOKS/package.json"
@@ -81,6 +83,7 @@ TEST_LOCAL_HOOKS="$TEST_TMP/local-hooks-ws"
 mkdir -p "$TEST_LOCAL_HOOKS"
 cp "$CLI" "$TEST_LOCAL_HOOKS/rnex"
 chmod +x "$TEST_LOCAL_HOOKS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_LOCAL_HOOKS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_LOCAL_HOOKS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_LOCAL_HOOKS/skills"
 cp "$DIR/package.json" "$TEST_LOCAL_HOOKS/package.json"
@@ -124,6 +127,7 @@ TEST_WRAPPER_WS="$TEST_TMP/wrapper-hooks-ws"
 mkdir -p "$TEST_WRAPPER_WS"
 cp "$CLI" "$TEST_WRAPPER_WS/rnex"
 chmod +x "$TEST_WRAPPER_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_WRAPPER_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_WRAPPER_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_WRAPPER_WS/skills"
 cp "$DIR/package.json" "$TEST_WRAPPER_WS/package.json"
@@ -170,6 +174,7 @@ TEST_RNEX_HOOKS_WS="$TEST_TMP/rnex-hooks-lifecycle-ws"
 mkdir -p "$TEST_RNEX_HOOKS_WS"
 cp "$CLI" "$TEST_RNEX_HOOKS_WS/rnex"
 chmod +x "$TEST_RNEX_HOOKS_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_RNEX_HOOKS_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_RNEX_HOOKS_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_RNEX_HOOKS_WS/skills"
 cp "$DIR/package.json" "$TEST_RNEX_HOOKS_WS/package.json"
@@ -285,6 +290,7 @@ TEST_RNEX_LOCAL_WS="$TEST_TMP/rnex-hooks-local-ws"
 mkdir -p "$TEST_RNEX_LOCAL_WS"
 cp "$CLI" "$TEST_RNEX_LOCAL_WS/rnex"
 chmod +x "$TEST_RNEX_LOCAL_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_RNEX_LOCAL_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_RNEX_LOCAL_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_RNEX_LOCAL_WS/skills"
 cp "$DIR/package.json" "$TEST_RNEX_LOCAL_WS/package.json"
@@ -324,6 +330,7 @@ TEST_RNEX_BLOCK_WS="$TEST_TMP/rnex-hooks-block-ws"
 mkdir -p "$TEST_RNEX_BLOCK_WS"
 cp "$CLI" "$TEST_RNEX_BLOCK_WS/rnex"
 chmod +x "$TEST_RNEX_BLOCK_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_RNEX_BLOCK_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_RNEX_BLOCK_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_RNEX_BLOCK_WS/skills"
 cp "$DIR/package.json" "$TEST_RNEX_BLOCK_WS/package.json"
@@ -353,6 +360,7 @@ TEST_RNEX_RECURSE_WS="$TEST_TMP/rnex-hooks-recurse-ws"
 mkdir -p "$TEST_RNEX_RECURSE_WS"
 cp "$CLI" "$TEST_RNEX_RECURSE_WS/rnex"
 chmod +x "$TEST_RNEX_RECURSE_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_RNEX_RECURSE_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_RNEX_RECURSE_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_RNEX_RECURSE_WS/skills"
 cp "$DIR/package.json" "$TEST_RNEX_RECURSE_WS/package.json"
@@ -385,6 +393,7 @@ TEST_SYNC_HOOKS_WS="$TEST_TMP/sync-hooks-resolution-ws"
 mkdir -p "$TEST_SYNC_HOOKS_WS"
 cp "$CLI" "$TEST_SYNC_HOOKS_WS/rnex"
 chmod +x "$TEST_SYNC_HOOKS_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_SYNC_HOOKS_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_SYNC_HOOKS_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_SYNC_HOOKS_WS/skills"
 cp "$DIR/package.json" "$TEST_SYNC_HOOKS_WS/package.json"
@@ -434,6 +443,7 @@ TEST_YAML_HOOKS_WS="$TEST_TMP/yaml-formats-hooks-ws"
 mkdir -p "$TEST_YAML_HOOKS_WS"
 cp "$CLI" "$TEST_YAML_HOOKS_WS/rnex"
 chmod +x "$TEST_YAML_HOOKS_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_YAML_HOOKS_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_YAML_HOOKS_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_YAML_HOOKS_WS/skills"
 cp "$DIR/package.json" "$TEST_YAML_HOOKS_WS/package.json"
@@ -473,6 +483,22 @@ _inline_status="$(cd "$TEST_YAML_HOOKS_WS" && ./rnex status 2>&1)"
 echo "$_inline_status" | grep -q "Git Hooks:[ ]*active" || { fail "status did not report active for inline array"; exit 1; }
 
 # 3. Test .local.rnex.yaml explicitly disabling a hook (pre-commit: false)
+cat <<'FAIL_PRECOMMIT_YAML' > "$TEST_YAML_HOOKS_WS/rnex.yaml"
+git:
+  hooks:
+    pre-commit: ["exit 42"]
+    post-checkout: ["echo POST_CHECKOUT_OK"]
+repos:
+plugins:
+FAIL_PRECOMMIT_YAML
+(cd "$TEST_YAML_HOOKS_WS" && ./rnex sync --quiet)
+[ -x "$TEST_YAML_HOOKS_WS/.git/hooks/pre-commit" ] || { fail "pre-commit wrapper missing before local disable"; exit 1; }
+set +e
+(cd "$TEST_YAML_HOOKS_WS" && ./.git/hooks/pre-commit >/dev/null 2>&1)
+_pre_fail_rc=$?
+set -e
+[ "$_pre_fail_rc" -eq 42 ] || { fail "Expected pre-commit hook to fail with exit 42 before local disable (got $_pre_fail_rc)"; exit 1; }
+
 cat <<'LOCAL_DISABLE_YAML' > "$TEST_YAML_HOOKS_WS/.local.rnex.yaml"
 git:
   hooks:
@@ -480,6 +506,8 @@ git:
 LOCAL_DISABLE_YAML
 
 (cd "$TEST_YAML_HOOKS_WS" && ./rnex sync --quiet)
+[ ! -f "$TEST_YAML_HOOKS_WS/.git/hooks/pre-commit" ] || { fail "pre-commit wrapper was not removed after local pre-commit: false"; exit 1; }
+[ -x "$TEST_YAML_HOOKS_WS/.git/hooks/post-checkout" ] || { fail "post-checkout wrapper was unexpectedly removed"; exit 1; }
 _disable_status="$(cd "$TEST_YAML_HOOKS_WS" && ./rnex status 2>&1)"
 echo "$_disable_status" | grep -q "Git Hooks:[ ]*active" || { fail "status did not report active after local disable"; exit 1; }
 ! echo "$_disable_status" | grep -q "wrappers missing" || { fail "status reported missing wrapper for locally disabled hook"; exit 1; }
@@ -491,6 +519,7 @@ TEST_USER_HOOKS_WS="$TEST_TMP/user-hook-ws"
 mkdir -p "$TEST_USER_HOOKS_WS"
 cp "$CLI" "$TEST_USER_HOOKS_WS/rnex"
 chmod +x "$TEST_USER_HOOKS_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_USER_HOOKS_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_USER_HOOKS_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_USER_HOOKS_WS/skills"
 cp "$DIR/package.json" "$TEST_USER_HOOKS_WS/package.json"
@@ -572,6 +601,7 @@ TEST_AFTER_CLONE_WS="$TEST_TMP/after-clone-hook-ws"
 mkdir -p "$TEST_AFTER_CLONE_WS"
 cp "$CLI" "$TEST_AFTER_CLONE_WS/rnex"
 chmod +x "$TEST_AFTER_CLONE_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_AFTER_CLONE_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_AFTER_CLONE_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_AFTER_CLONE_WS/skills"
 cp "$DIR/package.json" "$TEST_AFTER_CLONE_WS/package.json"
@@ -620,6 +650,7 @@ TEST_IGNORE_HOOKS_WS="$TEST_TMP/ignore-hooks-ws"
 mkdir -p "$TEST_IGNORE_HOOKS_WS"
 cp "$CLI" "$TEST_IGNORE_HOOKS_WS/rnex"
 chmod +x "$TEST_IGNORE_HOOKS_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_IGNORE_HOOKS_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_IGNORE_HOOKS_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_IGNORE_HOOKS_WS/skills"
 cp "$DIR/package.json" "$TEST_IGNORE_HOOKS_WS/package.json"
@@ -685,6 +716,7 @@ TEST_STRICT_HOOKS_WS="$TEST_TMP/strict-opt-in-hooks-ws"
 mkdir -p "$TEST_STRICT_HOOKS_WS"
 cp "$CLI" "$TEST_STRICT_HOOKS_WS/rnex"
 chmod +x "$TEST_STRICT_HOOKS_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_STRICT_HOOKS_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_STRICT_HOOKS_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_STRICT_HOOKS_WS/skills"
 cp "$DIR/package.json" "$TEST_STRICT_HOOKS_WS/package.json"
@@ -717,6 +749,7 @@ TEST_ZERO_HOOKS_WS="$TEST_TMP/zero-hooks-ws"
 mkdir -p "$TEST_ZERO_HOOKS_WS"
 cp "$CLI" "$TEST_ZERO_HOOKS_WS/rnex"
 chmod +x "$TEST_ZERO_HOOKS_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_ZERO_HOOKS_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_ZERO_HOOKS_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_ZERO_HOOKS_WS/skills"
 cp "$DIR/package.json" "$TEST_ZERO_HOOKS_WS/package.json"
@@ -788,6 +821,7 @@ TEST_ALL_ZERO_WS="$TEST_TMP/all-plugins-zero-hooks-ws"
 mkdir -p "$TEST_ALL_ZERO_WS"
 cp "$CLI" "$TEST_ALL_ZERO_WS/rnex"
 chmod +x "$TEST_ALL_ZERO_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_ALL_ZERO_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_ALL_ZERO_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_ALL_ZERO_WS/skills"
 cp "$DIR/package.json" "$TEST_ALL_ZERO_WS/package.json"
@@ -856,6 +890,7 @@ TEST_AFTER_SYNC_WS="$TEST_TMP/after-sync-ingest-ws"
 mkdir -p "$TEST_AFTER_SYNC_WS"
 cp "$CLI" "$TEST_AFTER_SYNC_WS/rnex"
 chmod +x "$TEST_AFTER_SYNC_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_AFTER_SYNC_WS/lib"
 link_dir_contents "$DIR/plugins" "$TEST_AFTER_SYNC_WS/plugins"
 link_dir_contents "$DIR/skills" "$TEST_AFTER_SYNC_WS/skills"
 cp "$DIR/package.json" "$TEST_AFTER_SYNC_WS/package.json"
@@ -992,15 +1027,21 @@ git -C "$TEST_MAINT_WS" commit --amend -m "feat(vscode): bump extension to 0.1.0
 _v102_after_amend="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/v1.0.2^{commit}")"
 [ "$_v102_sha" = "$_v102_after_amend" ] || { fail "Amending editors/-only commit hijacked v1.0.2 tag"; exit 1; }
 
-# 4. vscode-v* tags are completely ignored by maintainer hooks
+# 4. vscode-v* tags are completely ignored by post-commit (use --no-verify so pre-commit doesn't clear PENDING_VERSION_TAG first)
 git -C "$TEST_MAINT_WS" tag -a "vscode-v0.1.0" -m "Release vscode-v0.1.0"
 _vscode_tag_sha="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/vscode-v0.1.0^{commit}")"
 printf 'vscode-v0.1.0\n' > "$TEST_MAINT_WS/.git/PENDING_VERSION_TAG"
+printf '1\n' > "$TEST_MAINT_WS/.git/PENDING_VERSION_AMEND"
 echo "# More docs" >> "$TEST_MAINT_WS/docs/guide.md"
 git -C "$TEST_MAINT_WS" add docs/guide.md
-GIT_AUTHOR_DATE="2026-01-01T00:07:00Z" GIT_COMMITTER_DATE="2026-01-01T00:07:00Z" git -C "$TEST_MAINT_WS" commit -m "docs: more docs" >/dev/null
+GIT_AUTHOR_DATE="2026-01-01T00:07:00Z" GIT_COMMITTER_DATE="2026-01-01T00:07:00Z" git -C "$TEST_MAINT_WS" commit --no-verify -m "docs: more docs" >/dev/null
 _vscode_tag_after="$(git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/vscode-v0.1.0^{commit}")"
 [ "$_vscode_tag_sha" = "$_vscode_tag_after" ] || { fail "post-commit altered vscode-v0.1.0 tag"; exit 1; }
+printf 'vscode-v0.2.0\n' > "$TEST_MAINT_WS/.git/PENDING_VERSION_TAG"
+echo "# Even more docs" >> "$TEST_MAINT_WS/docs/guide.md"
+git -C "$TEST_MAINT_WS" add docs/guide.md
+GIT_AUTHOR_DATE="2026-01-01T00:07:30Z" GIT_COMMITTER_DATE="2026-01-01T00:07:30Z" git -C "$TEST_MAINT_WS" commit --no-verify -m "docs: even more docs" >/dev/null
+! git -C "$TEST_MAINT_WS" rev-parse -q --verify "refs/tags/vscode-v0.2.0" >/dev/null 2>&1 || { fail "post-commit created vscode-v0.2.0 tag"; exit 1; }
 
 # 5. Mixed or CLI commit still bumps root package.json to 1.0.3 and creates v1.0.3 while preserving vscode-v0.1.0
 echo "cli change" > "$TEST_MAINT_WS/cli_feature.sh"

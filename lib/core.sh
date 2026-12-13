@@ -180,6 +180,7 @@ rnex_lock_acquire() {
   _rla_dir="$1"
   _rla_timeout="${2:-30}"
   mkdir -p "$(dirname -- "$_rla_dir")" || return 1
+  _rla_reclaim="${_rla_dir}.reclaim"
   _rla_start="$(date +%s 2>/dev/null || printf '0')"
   _rla_attempts=0
   _rla_empty_hits=0
@@ -194,7 +195,7 @@ rnex_lock_acquire() {
         *[!0-9]*|'') ;;
         *)
           _rla_kill_err=""
-          if ! _rla_kill_err="$(kill -0 "$_rla_holder" 2>&1)"; then
+          if ! _rla_kill_err="$(LC_ALL=C kill -0 "$_rla_holder" 2>&1)"; then
             case "$_rla_kill_err" in
               *[Pp]erm*|*EPERM*) ;;
               *)
@@ -205,15 +206,14 @@ rnex_lock_acquire() {
                   _rla_dead_hits=1
                 fi
                 if [ "$_rla_dead_hits" -ge 2 ]; then
-                  _rla_claim="${_rla_dir}.reclaim.$$.${_rla_attempts}"
-                  if mv "$_rla_dir" "$_rla_claim" 2>/dev/null; then
-                    _rla_c_pid="$(cat "$_rla_claim/pid" 2>/dev/null || true)"
+                  if mkdir "$_rla_reclaim" 2>/dev/null; then
+                    _rla_c_pid="$(cat "$_rla_dir/pid" 2>/dev/null || true)"
                     _rla_c_alive=0
                     case "$_rla_c_pid" in
                       *[!0-9]*|'') ;;
                       *)
                         _rla_c_err=""
-                        if _rla_c_err="$(kill -0 "$_rla_c_pid" 2>&1)"; then
+                        if _rla_c_err="$(LC_ALL=C kill -0 "$_rla_c_pid" 2>&1)"; then
                           _rla_c_alive=1
                         else
                           case "$_rla_c_err" in
@@ -222,15 +222,10 @@ rnex_lock_acquire() {
                         fi
                         ;;
                     esac
-                    if [ "$_rla_c_alive" -eq 1 ]; then
-                      if [ ! -e "$_rla_dir" ]; then
-                        mv "$_rla_claim" "$_rla_dir" 2>/dev/null || rm -rf "${_rla_claim:?}"
-                      else
-                        rm -rf "${_rla_claim:?}"
-                      fi
-                    else
-                      rm -rf "${_rla_claim:?}"
+                    if [ "$_rla_c_alive" -eq 0 ] && [ -n "$_rla_c_pid" ] && [ "$_rla_c_pid" = "$_rla_dead_pid" ]; then
+                      rm -rf "${_rla_dir:?}" 2>/dev/null || true
                     fi
+                    rmdir "$_rla_reclaim" 2>/dev/null || true
                   fi
                   _rla_dead_pid=""
                   _rla_dead_hits=0
@@ -245,33 +240,12 @@ rnex_lock_acquire() {
       _rla_dead_pid=""
       _rla_dead_hits=0
       _rla_empty_hits=$((_rla_empty_hits + 1))
-      if [ "$_rla_empty_hits" -ge 20 ]; then
-        _rla_claim="${_rla_dir}.reclaim.$$.${_rla_attempts}"
-        if mv "$_rla_dir" "$_rla_claim" 2>/dev/null; then
-          _rla_c_pid="$(cat "$_rla_claim/pid" 2>/dev/null || true)"
-          _rla_c_alive=0
-          case "$_rla_c_pid" in
-            *[!0-9]*|'') ;;
-            *)
-              _rla_c_err=""
-              if _rla_c_err="$(kill -0 "$_rla_c_pid" 2>&1)"; then
-                _rla_c_alive=1
-              else
-                case "$_rla_c_err" in
-                  *[Pp]erm*|*EPERM*) _rla_c_alive=1 ;;
-                esac
-              fi
-              ;;
-          esac
-          if [ "$_rla_c_alive" -eq 1 ]; then
-            if [ ! -e "$_rla_dir" ]; then
-              mv "$_rla_claim" "$_rla_dir" 2>/dev/null || rm -rf "${_rla_claim:?}"
-            else
-              rm -rf "${_rla_claim:?}"
-            fi
-          else
-            rm -rf "${_rla_claim:?}"
+      if [ "$_rla_empty_hits" -ge 40 ]; then
+        if mkdir "$_rla_reclaim" 2>/dev/null; then
+          if [ -d "$_rla_dir" ] && [ ! -f "$_rla_dir/pid" ]; then
+            rm -rf "${_rla_dir:?}" 2>/dev/null || true
           fi
+          rmdir "$_rla_reclaim" 2>/dev/null || true
         fi
         _rla_empty_hits=0
         continue
@@ -286,12 +260,18 @@ rnex_lock_acquire() {
     fi
     sleep 0.05 2>/dev/null || sleep 1
   done
-  if ! sh -c 'echo "$PPID"' > "$_rla_dir/pid" 2>/dev/null || [ ! -s "$_rla_dir/pid" ]; then
-    if ! printf '%s\n' "$$" > "$_rla_dir/pid"; then
-      rm -f "$_rla_dir/pid" 2>/dev/null || true
+  _rla_pid_tmp="$_rla_dir/.pid.tmp.$$"
+  if ! sh -c 'echo "$PPID"' > "$_rla_pid_tmp" 2>/dev/null || [ ! -s "$_rla_pid_tmp" ]; then
+    if ! printf '%s\n' "$$" > "$_rla_pid_tmp"; then
+      rm -f "$_rla_pid_tmp" "$_rla_dir/pid" 2>/dev/null || true
       rmdir "$_rla_dir" 2>/dev/null || true
       return 1
     fi
+  fi
+  if ! mv "$_rla_pid_tmp" "$_rla_dir/pid" 2>/dev/null; then
+    rm -f "$_rla_pid_tmp" "$_rla_dir/pid" 2>/dev/null || true
+    rmdir "$_rla_dir" 2>/dev/null || true
+    return 1
   fi
   _RNEX_LOCK_OWNER="$(cat "$_rla_dir/pid" 2>/dev/null || true)"
   return 0

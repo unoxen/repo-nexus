@@ -105,7 +105,20 @@ cmd_plugin_info() {
         _opt="$(printf '%s' "$_opt" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
         _desc="${_cline#*:}"
         _desc="$(printf '%s' "$_desc" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
-        [ -n "$_skill_target" ] && _desc="$(printf '%s' "$_desc" | sed -e "s|{skill_dir}|$_skill_target|g")"
+        if [ -n "$_skill_target" ]; then
+          _desc="$(_DESC_IN="$_desc" _SKILL_TGT="$_skill_target" awk '
+            BEGIN {
+              s = ENVIRON["_DESC_IN"]
+              rep = ENVIRON["_SKILL_TGT"]
+              out = ""
+              while ((i = index(s, "{skill_dir}")) > 0) {
+                out = out substr(s, 1, i - 1) rep
+                s = substr(s, i + 11)
+              }
+              printf "%s%s", out, s
+            }
+          ')"
+        fi
 
         if [ "$_opt" = "hooks" ]; then
           _cur="$(yaml_list_plugin_hooks "$_name" 2>/dev/null | awk '{ out = (NR == 1) ? $0 : out ", " $0 } END { if (NR) print out }')"

@@ -95,7 +95,14 @@ jobs:
             exit 1
           fi
 
-          # Validate strict numeric vscode-vX.Y.Z semantic tag syntax (VS Marketplace rejects hyphenated prereleases)
+          # Validate strict single-line numeric vscode-vX.Y.Z semantic tag syntax (VS Marketplace rejects hyphenated prereleases)
+          case "$EFFECTIVE_TAG" in
+            *"
+"*|*"$(printf '\r')"*)
+              printf '::error::Invalid VS Code extension tag (newlines not permitted): "%s"\n' "$EFFECTIVE_TAG"
+              exit 1
+              ;;
+          esac
           if ! printf '%s\n' "$EFFECTIVE_TAG" | grep -Eq '^vscode-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
             printf '::error::Invalid VS Code extension tag "%s" (expected numeric vscode-vX.Y.Z; VS Marketplace forbids hyphenated prerelease versions).\n' "$EFFECTIVE_TAG"
             exit 1

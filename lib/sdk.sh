@@ -786,6 +786,7 @@ _sdk_lock_acquire() {
     return $?
   fi
   mkdir -p "$(dirname -- "$_sla_dir")" || return 1
+  _sla_reclaim="${_sla_dir}.reclaim"
   _sla_start="$(date +%s 2>/dev/null || printf '0')"
   _sla_attempts=0
   _sla_empty_hits=0
@@ -800,7 +801,7 @@ _sdk_lock_acquire() {
         *[!0-9]*|'') ;;
         *)
           _sla_kill_err=""
-          if ! _sla_kill_err="$(kill -0 "$_sla_holder" 2>&1)"; then
+          if ! _sla_kill_err="$(LC_ALL=C kill -0 "$_sla_holder" 2>&1)"; then
             case "$_sla_kill_err" in
               *[Pp]erm*|*EPERM*) ;;
               *)
@@ -811,15 +812,14 @@ _sdk_lock_acquire() {
                   _sla_dead_hits=1
                 fi
                 if [ "$_sla_dead_hits" -ge 2 ]; then
-                  _sla_claim="${_sla_dir}.reclaim.$$.${_sla_attempts}"
-                  if mv "$_sla_dir" "$_sla_claim" 2>/dev/null; then
-                    _sla_c_pid="$(cat "$_sla_claim/pid" 2>/dev/null || true)"
+                  if mkdir "$_sla_reclaim" 2>/dev/null; then
+                    _sla_c_pid="$(cat "$_sla_dir/pid" 2>/dev/null || true)"
                     _sla_c_alive=0
                     case "$_sla_c_pid" in
                       *[!0-9]*|'') ;;
                       *)
                         _sla_c_err=""
-                        if _sla_c_err="$(kill -0 "$_sla_c_pid" 2>&1)"; then
+                        if _sla_c_err="$(LC_ALL=C kill -0 "$_sla_c_pid" 2>&1)"; then
                           _sla_c_alive=1
                         else
                           case "$_sla_c_err" in
@@ -828,15 +828,10 @@ _sdk_lock_acquire() {
                         fi
                         ;;
                     esac
-                    if [ "$_sla_c_alive" -eq 1 ]; then
-                      if [ ! -e "$_sla_dir" ]; then
-                        mv "$_sla_claim" "$_sla_dir" 2>/dev/null || rm -rf "${_sla_claim:?}"
-                      else
-                        rm -rf "${_sla_claim:?}"
-                      fi
-                    else
-                      rm -rf "${_sla_claim:?}"
+                    if [ "$_sla_c_alive" -eq 0 ] && [ -n "$_sla_c_pid" ] && [ "$_sla_c_pid" = "$_sla_dead_pid" ]; then
+                      rm -rf "${_sla_dir:?}" 2>/dev/null || true
                     fi
+                    rmdir "$_sla_reclaim" 2>/dev/null || true
                   fi
                   _sla_dead_pid=""
                   _sla_dead_hits=0
@@ -851,33 +846,12 @@ _sdk_lock_acquire() {
       _sla_dead_pid=""
       _sla_dead_hits=0
       _sla_empty_hits=$((_sla_empty_hits + 1))
-      if [ "$_sla_empty_hits" -ge 20 ]; then
-        _sla_claim="${_sla_dir}.reclaim.$$.${_sla_attempts}"
-        if mv "$_sla_dir" "$_sla_claim" 2>/dev/null; then
-          _sla_c_pid="$(cat "$_sla_claim/pid" 2>/dev/null || true)"
-          _sla_c_alive=0
-          case "$_sla_c_pid" in
-            *[!0-9]*|'') ;;
-            *)
-              _sla_c_err=""
-              if _sla_c_err="$(kill -0 "$_sla_c_pid" 2>&1)"; then
-                _sla_c_alive=1
-              else
-                case "$_sla_c_err" in
-                  *[Pp]erm*|*EPERM*) _sla_c_alive=1 ;;
-                esac
-              fi
-              ;;
-          esac
-          if [ "$_sla_c_alive" -eq 1 ]; then
-            if [ ! -e "$_sla_dir" ]; then
-              mv "$_sla_claim" "$_sla_dir" 2>/dev/null || rm -rf "${_sla_claim:?}"
-            else
-              rm -rf "${_sla_claim:?}"
-            fi
-          else
-            rm -rf "${_sla_claim:?}"
+      if [ "$_sla_empty_hits" -ge 40 ]; then
+        if mkdir "$_sla_reclaim" 2>/dev/null; then
+          if [ -d "$_sla_dir" ] && [ ! -f "$_sla_dir/pid" ]; then
+            rm -rf "${_sla_dir:?}" 2>/dev/null || true
           fi
+          rmdir "$_sla_reclaim" 2>/dev/null || true
         fi
         _sla_empty_hits=0
         continue
@@ -892,12 +866,18 @@ _sdk_lock_acquire() {
     fi
     sleep 0.05 2>/dev/null || sleep 1
   done
-  if ! sh -c 'echo "$PPID"' > "$_sla_dir/pid" 2>/dev/null || [ ! -s "$_sla_dir/pid" ]; then
-    if ! printf '%s\n' "$$" > "$_sla_dir/pid"; then
-      rm -f "$_sla_dir/pid" 2>/dev/null || true
+  _sla_pid_tmp="$_sla_dir/.pid.tmp.$$"
+  if ! sh -c 'echo "$PPID"' > "$_sla_pid_tmp" 2>/dev/null || [ ! -s "$_sla_pid_tmp" ]; then
+    if ! printf '%s\n' "$$" > "$_sla_pid_tmp"; then
+      rm -f "$_sla_pid_tmp" "$_sla_dir/pid" 2>/dev/null || true
       rmdir "$_sla_dir" 2>/dev/null || true
       return 1
     fi
+  fi
+  if ! mv "$_sla_pid_tmp" "$_sla_dir/pid" 2>/dev/null; then
+    rm -f "$_sla_pid_tmp" "$_sla_dir/pid" 2>/dev/null || true
+    rmdir "$_sla_dir" 2>/dev/null || true
+    return 1
   fi
   _SDK_LOCK_OWNER="$(cat "$_sla_dir/pid" 2>/dev/null || true)"
   return 0
@@ -1115,13 +1095,19 @@ _sdk_clean_json_hooks() {
   if [ -n "$_scjh_pub_ws" ] && [ -d "$_scjh_pub_ws/.rnex" ]; then
     _scjh_lock="$_scjh_pub_ws/.rnex/tmp/sdk-settings.lock"
   else
-    _scjh_lock="$(dirname "$_scjh_pub_file")/.sdk-settings.lock"
+    _scjh_lock="$(dirname -- "$_scjh_pub_file")/.sdk-settings.lock"
   fi
-  _sdk_lock_acquire "$_scjh_lock" || return 1
-  _scjh_rc=0
-  _sdk_clean_json_hooks_unlocked "$_scjh_pub_file" "$_scjh_pub_ws" || _scjh_rc=$?
-  _sdk_lock_release "$_scjh_lock"
-  return "$_scjh_rc"
+  (
+    _SDK_LOCK_OWNER=""
+    _RNEX_LOCK_OWNER=""
+    _scjh_cleanup() { _sdk_lock_release "$_scjh_lock"; }
+    trap '_scjh_cleanup' EXIT
+    trap '_scjh_cleanup; exit 130' INT
+    trap '_scjh_cleanup; exit 143' TERM
+    trap '_scjh_cleanup; exit 129' HUP
+    _sdk_lock_acquire "$_scjh_lock" || exit 1
+    _sdk_clean_json_hooks_unlocked "$_scjh_pub_file" "$_scjh_pub_ws"
+  )
 }
 
 # ============================================================================
@@ -1142,60 +1128,78 @@ _sdk_merge_settings_json() {
   _smj_ws="$3"
   mkdir -p "$_smj_ws/.rnex/tmp" || return 1
   _smj_lock="$_smj_ws/.rnex/tmp/sdk-settings.lock"
-  _sdk_lock_acquire "$_smj_lock" || return 1
-  _smj_rc=0
-  if ! _sdk_clean_json_hooks_unlocked "$_smj_file" "$_smj_ws"; then
-    _smj_rc=1
-  elif [ -f "$_smj_file" ]; then
-    _smj_tmp="$(mktemp "$_smj_ws/.rnex/tmp/settings_merge.XXXXXX")" || _smj_rc=1
-    if [ "$_smj_rc" -eq 0 ]; then
-      if ! awk -v hfile="$_smj_block_file" '
-        BEGIN {
-          inserted = 0
-          hooks_text = ""
-          while ((getline line < hfile) > 0) {
-            hooks_text = hooks_text (hooks_text == "" ? "" : "\n") line
-          }
-          close(hfile)
-        }
-        {
-          if (!inserted && match($0, /\{/)) {
-            before = substr($0, 1, RSTART)
-            after = substr($0, RSTART + 1)
-            if (after ~ /^[ \t]*$/) {
-              printf "%s\n%s,\n", before, hooks_text
-            } else {
-              printf "%s\n%s,\n%s\n", before, hooks_text, after
-            }
-            inserted = 1
-            next
-          }
-          print
-        }
-      ' "$_smj_file" > "$_smj_tmp" || ! mv "$_smj_tmp" "$_smj_file"; then
-        rm -f "$_smj_tmp"
-        _smj_rc=1
-      fi
-    fi
-  else
-    if ! mkdir -p "$(dirname "$_smj_file")"; then
+  (
+    _SDK_LOCK_OWNER=""
+    _RNEX_LOCK_OWNER=""
+    _smj_tmp=""
+    _smj_cleanup() {
+      [ -n "${_smj_tmp:-}" ] && rm -f "$_smj_tmp" 2>/dev/null || true
+      _sdk_lock_release "$_smj_lock"
+    }
+    trap '_smj_cleanup' EXIT
+    trap '_smj_cleanup; exit 130' INT
+    trap '_smj_cleanup; exit 143' TERM
+    trap '_smj_cleanup; exit 129' HUP
+    _sdk_lock_acquire "$_smj_lock" || exit 1
+    _smj_rc=0
+    if ! _sdk_clean_json_hooks_unlocked "$_smj_file" "$_smj_ws"; then
       _smj_rc=1
-    else
-      _smj_tmp="$(mktemp "$_smj_ws/.rnex/tmp/settings_new.XXXXXX")" || _smj_rc=1
+    elif [ -f "$_smj_file" ]; then
+      _smj_tmp="$(mktemp "$_smj_ws/.rnex/tmp/settings_merge.XXXXXX")" || _smj_rc=1
       if [ "$_smj_rc" -eq 0 ]; then
-        if ! {
-          printf '{\n'
-          cat "$_smj_block_file"
-          printf '}\n'
-        } > "$_smj_tmp" || ! mv "$_smj_tmp" "$_smj_file"; then
+        if ! awk -v hfile="$_smj_block_file" '
+          BEGIN {
+            inserted = 0
+            hooks_text = ""
+            while ((getline line < hfile) > 0) {
+              hooks_text = hooks_text (hooks_text == "" ? "" : "\n") line
+            }
+            close(hfile)
+          }
+          {
+            if (!inserted && match($0, /\{/)) {
+              before = substr($0, 1, RSTART)
+              after = substr($0, RSTART + 1)
+              if (after ~ /^[ \t]*$/) {
+                printf "%s\n%s,\n", before, hooks_text
+              } else {
+                printf "%s\n%s,\n%s\n", before, hooks_text, after
+              }
+              inserted = 1
+              next
+            }
+            print
+          }
+        ' "$_smj_file" > "$_smj_tmp" || ! mv "$_smj_tmp" "$_smj_file"; then
           rm -f "$_smj_tmp"
+          _smj_tmp=""
           _smj_rc=1
+        else
+          _smj_tmp=""
+        fi
+      fi
+    else
+      if ! mkdir -p "$(dirname -- "$_smj_file")"; then
+        _smj_rc=1
+      else
+        _smj_tmp="$(mktemp "$_smj_ws/.rnex/tmp/settings_new.XXXXXX")" || _smj_rc=1
+        if [ "$_smj_rc" -eq 0 ]; then
+          if ! {
+            printf '{\n'
+            cat "$_smj_block_file"
+            printf '}\n'
+          } > "$_smj_tmp" || ! mv "$_smj_tmp" "$_smj_file"; then
+            rm -f "$_smj_tmp"
+            _smj_tmp=""
+            _smj_rc=1
+          else
+            _smj_tmp=""
+          fi
         fi
       fi
     fi
-  fi
-  _sdk_lock_release "$_smj_lock"
-  return "$_smj_rc"
+    exit "$_smj_rc"
+  )
 }
 
 # ============================================================================
@@ -1440,10 +1444,11 @@ _sdk_get_provider_manifest_field() {
   fi
   if [ -z "$_sgm_pdir" ] || [ ! -f "$_sgm_pdir/plugin.yaml" ]; then
     for _sgm_cand_dir in \
-      "${RNEX_PLUGINS_DIR:-}/${_sgm_prov}" \
+      "${RNEX_PLUGINS_DIR:+$RNEX_PLUGINS_DIR/${_sgm_prov}}" \
       "${SCRIPT_LOCATION:-$_sgm_ws}/plugins/${_sgm_prov}" \
       "${_sgm_ws}/plugins/${_sgm_prov}" \
       "${_sgm_ws}/.rnex/plugins/${_sgm_prov}"; do
+      [ -n "$_sgm_cand_dir" ] || continue
       if [ -f "$_sgm_cand_dir/plugin.yaml" ]; then
         _sgm_pdir="$_sgm_cand_dir"
         break
@@ -1481,12 +1486,50 @@ _sdk_get_provider_manifest_field() {
 # @returns 0 on success
 # @sideEffects Updates provider instruction file, ignore file, skills, and hooks
 # ============================================================================
+_sdk_validate_workspace_rel_path() {
+  _svwr_ws="${1:-}"
+  _svwr_rel="${2:-}"
+  [ -n "$_svwr_ws" ] && [ -n "$_svwr_rel" ] || return 1
+  case "$_svwr_rel" in
+    /*|.|..|*"
+"*|*"$(printf '\r')"*) return 1 ;;
+  esac
+  case "/$_svwr_rel/" in
+    */../*) return 1 ;;
+  esac
+  if command -v validate_repo_target_path >/dev/null 2>&1; then
+    validate_repo_target_path "$_svwr_ws/$_svwr_rel" "$_svwr_ws" 0
+    return $?
+  fi
+  _svwr_ws_canon="$(cd -P -- "$_svwr_ws" 2>/dev/null && pwd -P)" || return 1
+  _svwr_probe="$_svwr_ws/$_svwr_rel"
+  _svwr_tail=""
+  while [ ! -d "$_svwr_probe" ]; do
+    [ ! -L "$_svwr_probe" ] || return 1
+    _svwr_b="$(basename -- "$_svwr_probe")"
+    _svwr_p="$(dirname -- "$_svwr_probe")"
+    [ "$_svwr_p" != "$_svwr_probe" ] || return 1
+    _svwr_tail="${_svwr_b}${_svwr_tail:+/$_svwr_tail}"
+    _svwr_probe="$_svwr_p"
+  done
+  _svwr_anc_canon="$(cd -P -- "$_svwr_probe" 2>/dev/null && pwd -P)" || return 1
+  _svwr_res="${_svwr_anc_canon}${_svwr_tail:+/$_svwr_tail}"
+  case "$_svwr_res" in
+    "$_svwr_ws_canon"/?*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 rnex_sdk_sync_provider() {
   _ssp_ws="${1:-${RNEX_ROOT:-${NEXUS_DIR:-$PWD}}}"
   _ssp_prov="$2"
 
   _ssp_ign="$(_sdk_get_provider_manifest_field "$_ssp_ws" "$_ssp_prov" "ignore_file")"
   if [ -n "$_ssp_ign" ]; then
+    if ! _sdk_validate_workspace_rel_path "$_ssp_ws" "$_ssp_ign"; then
+      log_err "Plugin '$_ssp_prov' declares unsafe ignore_file outside workspace: $_ssp_ign"
+      return 1
+    fi
     _ssp_ign_cmt="$(_sdk_get_provider_manifest_field "$_ssp_ws" "$_ssp_prov" "ignore_comment")"
     _ssp_ign_msg="$(_sdk_get_provider_manifest_field "$_ssp_ws" "$_ssp_prov" "ignore_message")"
     ensure_provider_ignore "$_ssp_ws/$_ssp_ign" "$_ssp_ign_cmt" "$_ssp_ign_msg"
@@ -1494,23 +1537,33 @@ rnex_sdk_sync_provider() {
 
   _ssp_instr="$(_sdk_get_provider_manifest_field "$_ssp_ws" "$_ssp_prov" "instruction_file")"
   if [ -n "$_ssp_instr" ]; then
-    mkdir -p "$(dirname "$_ssp_ws/$_ssp_instr")"
+    if ! _sdk_validate_workspace_rel_path "$_ssp_ws" "$_ssp_instr"; then
+      log_err "Plugin '$_ssp_prov' declares unsafe instruction_file outside workspace: $_ssp_instr"
+      return 1
+    fi
+    mkdir -p "$(dirname -- "$_ssp_ws/$_ssp_instr")"
     merge_rnex_instructions "$_ssp_ws/$_ssp_instr"
   fi
 
   _ssp_sk_dir="$(_sdk_get_provider_manifest_field "$_ssp_ws" "$_ssp_prov" "skill_dir")"
-  if _sdk_is_safe_rel_dir "$_ssp_sk_dir" && ! provider_option_enabled "$_ssp_prov" "skills" 2>/dev/null; then
-    clean_provider_user_skills "$_ssp_ws/$_ssp_sk_dir"
+  if [ -n "$_ssp_sk_dir" ]; then
+    if ! _sdk_validate_workspace_rel_path "$_ssp_ws" "$_ssp_sk_dir"; then
+      log_err "Plugin '$_ssp_prov' declares unsafe skill_dir outside workspace: $_ssp_sk_dir"
+      return 1
+    fi
+    if ! provider_option_enabled "$_ssp_prov" "skills" 2>/dev/null; then
+      clean_provider_user_skills "$_ssp_ws/$_ssp_sk_dir"
+    fi
   fi
 
   rnex_sdk_sync_provider_hooks "$_ssp_ws" "$_ssp_prov"
 
-  if _sdk_is_safe_rel_dir "$_ssp_sk_dir"; then
-    _ssp_parent="$(dirname "$_ssp_sk_dir")"
+  if [ -n "$_ssp_sk_dir" ] && _sdk_is_safe_rel_dir "$_ssp_sk_dir"; then
+    _ssp_parent="$(dirname -- "$_ssp_sk_dir")"
     [ "$_ssp_parent" != "." ] && rmdir "$_ssp_ws/$_ssp_parent" 2>/dev/null || true
   fi
   if [ -n "$_ssp_instr" ]; then
-    _ssp_iparent="$(dirname "$_ssp_instr")"
+    _ssp_iparent="$(dirname -- "$_ssp_instr")"
     [ "$_ssp_iparent" != "." ] && rmdir "$_ssp_ws/$_ssp_iparent" 2>/dev/null || true
   fi
   return 0
@@ -1534,11 +1587,19 @@ rnex_sdk_disable_provider() {
 
   _sdp_ign="$(_sdk_get_provider_manifest_field "$_sdp_ws" "$_sdp_prov" "ignore_file")"
   if [ -n "$_sdp_ign" ]; then
+    if ! _sdk_validate_workspace_rel_path "$_sdp_ws" "$_sdp_ign"; then
+      log_err "Plugin '$_sdp_prov' declares unsafe ignore_file outside workspace: $_sdp_ign"
+      return 1
+    fi
     clean_provider_ignore "$_sdp_ws/$_sdp_ign"
   fi
 
   _sdp_sk_dir="$(_sdk_get_provider_manifest_field "$_sdp_ws" "$_sdp_prov" "skill_dir")"
-  if _sdk_is_safe_rel_dir "$_sdp_sk_dir"; then
+  if [ -n "$_sdp_sk_dir" ]; then
+    if ! _sdk_validate_workspace_rel_path "$_sdp_ws" "$_sdp_sk_dir"; then
+      log_err "Plugin '$_sdp_prov' declares unsafe skill_dir outside workspace: $_sdp_sk_dir"
+      return 1
+    fi
     clean_provider_user_skills "$_sdp_ws/$_sdp_sk_dir"
   fi
 
@@ -1546,16 +1607,20 @@ rnex_sdk_disable_provider() {
 
   _sdp_instr="$(_sdk_get_provider_manifest_field "$_sdp_ws" "$_sdp_prov" "instruction_file")"
   if [ -n "$_sdp_instr" ]; then
+    if ! _sdk_validate_workspace_rel_path "$_sdp_ws" "$_sdp_instr"; then
+      log_err "Plugin '$_sdp_prov' declares unsafe instruction_file outside workspace: $_sdp_instr"
+      return 1
+    fi
     clean_rnex_instructions "$_sdp_ws/$_sdp_instr"
   fi
 
-  if _sdk_is_safe_rel_dir "$_sdp_sk_dir"; then
+  if [ -n "$_sdp_sk_dir" ] && _sdk_is_safe_rel_dir "$_sdp_sk_dir"; then
     rmdir "$_sdp_ws/$_sdp_sk_dir" 2>/dev/null || true
-    _sdp_parent="$(dirname "$_sdp_sk_dir")"
+    _sdp_parent="$(dirname -- "$_sdp_sk_dir")"
     [ "$_sdp_parent" != "." ] && rmdir "$_sdp_ws/$_sdp_parent" 2>/dev/null || true
   fi
   if [ -n "$_sdp_instr" ]; then
-    _sdp_iparent="$(dirname "$_sdp_instr")"
+    _sdp_iparent="$(dirname -- "$_sdp_instr")"
     [ "$_sdp_iparent" != "." ] && rmdir "$_sdp_ws/$_sdp_iparent" 2>/dev/null || true
   fi
   return 0
@@ -1936,13 +2001,26 @@ rnex_sdk_register_gitignore_entries() {
     _srge_file="$_srge_pdir/.gitignore_entries"
 
     _srge_lock="$_sdk_ws/.rnex/tmp/gitignore.lock"
+    _SDK_LOCK_OWNER=""
+    _RNEX_LOCK_OWNER=""
+    _srge_tmp=""
+    _srge_dedup=""
+    _srge_cleanup() {
+      [ -n "${_srge_tmp:-}" ] && rm -f "$_srge_tmp" 2>/dev/null || true
+      [ -n "${_srge_dedup:-}" ] && rm -f "$_srge_dedup" 2>/dev/null || true
+      _sdk_lock_release "$_srge_lock"
+    }
+    trap '_srge_cleanup' EXIT
+    trap '_srge_cleanup; exit 130' INT
+    trap '_srge_cleanup; exit 143' TERM
+    trap '_srge_cleanup; exit 129' HUP
     _sdk_lock_acquire "$_srge_lock" || exit 1
     _srge_rc=0
     if [ $# -eq 0 ]; then
       rm -f "$_srge_file"
     else
-      mkdir -p "$_srge_pdir" || { _sdk_lock_release "$_srge_lock"; exit 1; }
-      _srge_tmp="$(mktemp "$_srge_pdir/.tmp.gitignore_entries.XXXXXX")" || { _sdk_lock_release "$_srge_lock"; exit 1; }
+      mkdir -p "$_srge_pdir" || exit 1
+      _srge_tmp="$(mktemp "$_srge_pdir/.tmp.gitignore_entries.XXXXXX")" || exit 1
       : > "$_srge_tmp"
       for _srge_item in "$@"; do
         [ -n "$_srge_item" ] || continue
@@ -1950,13 +2028,23 @@ rnex_sdk_register_gitignore_entries() {
       done
       _srge_dedup="${_srge_tmp}.dedup"
       if awk '!seen[$0]++' "$_srge_tmp" > "$_srge_dedup" && mv "$_srge_dedup" "$_srge_tmp"; then
+        _srge_dedup=""
         if [ -f "$_srge_file" ] && cmp -s "$_srge_tmp" "$_srge_file"; then
           rm -f "$_srge_tmp"
+          _srge_tmp=""
         else
-          mv "$_srge_tmp" "$_srge_file" || { rm -f "$_srge_tmp"; _srge_rc=1; }
+          if mv "$_srge_tmp" "$_srge_file"; then
+            _srge_tmp=""
+          else
+            rm -f "$_srge_tmp"
+            _srge_tmp=""
+            _srge_rc=1
+          fi
         fi
       else
         rm -f "$_srge_tmp" "$_srge_dedup"
+        _srge_tmp=""
+        _srge_dedup=""
         _srge_rc=1
       fi
     fi
@@ -1968,10 +2056,9 @@ rnex_sdk_register_gitignore_entries() {
       fi
       if command -v reconcile_gitignore >/dev/null 2>&1; then
         NEXUS_DIR="$_sdk_ws" WORKSPACE_YAML="$_sdk_wy" WORKSPACE_LOCAL_YAML="$_sdk_wly" \
-          _sync_quiet=1 reconcile_gitignore "$_sdk_ws" || _srge_rc=$?
+          _RNEX_GITIGNORE_LOCK_HELD=1 _sync_quiet=1 reconcile_gitignore "$_sdk_ws" || _srge_rc=$?
       fi
     fi
-    _sdk_lock_release "$_srge_lock"
     exit "$_srge_rc"
   )
 }

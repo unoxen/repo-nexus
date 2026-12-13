@@ -209,10 +209,17 @@ dispatch_action() {
   run_hook "before_$_action" "$@" || { _rc=$?; RNEX_QUIET="$_da_old_quiet"; export RNEX_QUIET; return "$_rc"; }
   _rc=0
   if [ "$_action" = "exec" ]; then
+    case "$-" in
+      *e*) _da_had_e=1 ;;
+      *)   _da_had_e=0 ;;
+    esac
+    set +e
     (
       set -e
       cmd_exec "$@"
-    ) || _rc=$?
+    )
+    _rc=$?
+    [ "$_da_had_e" -eq 1 ] && set -e
   else
     case "$_action" in
       init)        cmd_init "$@" ;;

@@ -65,7 +65,14 @@ jobs:
         run: |
           set -eu
 
-          # 1. Validate INPUT_TARGET_REF against strict allowlist (must not start with '-')
+          # 1. Validate INPUT_TARGET_REF against strict single-line allowlist (must not start with '-')
+          case "$INPUT_TARGET_REF" in
+            *"
+"*|*"$(printf '\r')"*)
+              printf '::error::Invalid target_ref format (newlines not permitted): "%s"\n' "$INPUT_TARGET_REF"
+              exit 1
+              ;;
+          esac
           if ! printf '%s\n' "$INPUT_TARGET_REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]*$'; then
             printf '::error::Invalid target_ref format: "%s"\n' "$INPUT_TARGET_REF"
             exit 1
@@ -118,7 +125,14 @@ jobs:
             exit 1
           fi
 
-          # 3. Validate RESOLVED_TAG against strict canonical CLI tag allowlist (must start with 'v')
+          # 3. Validate RESOLVED_TAG against strict single-line canonical CLI tag allowlist (must start with 'v')
+          case "$RESOLVED_TAG" in
+            *"
+"*|*"$(printf '\r')"*)
+              printf '::error::Invalid release tag format (newlines not permitted): "%s"\n' "$RESOLVED_TAG"
+              exit 1
+              ;;
+          esac
           if ! printf '%s\n' "$RESOLVED_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
             printf '::error::Invalid release tag format: "%s" (expected e.g. v0.7.6)\n' "$RESOLVED_TAG"
             exit 1

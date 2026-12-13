@@ -2478,6 +2478,65 @@ set -e
 [ "$_sym_lint_rc" -ne 0 ] || { fail "lint failed to reject leaf symlink link target"; exit 1; }
 pass
 
+# --------------------------------------------------------------------------
+# Test 38: Security: poisoned <!-- base: ... --> traversal & symlink write rejection during ingest/lint
+# --------------------------------------------------------------------------
+run_test "LLM Wiki: reject poisoned <!-- base: ... --> traversal and symlinked wiki files on ingest"
+TEST_SEC_WIKI_WS="$TEST_TMP/llm-wiki-sec-ws"
+mkdir -p "$TEST_SEC_WIKI_WS/docs"
+setup_plugin_test_workspace llm-wiki "$TEST_SEC_WIKI_WS"
+(cd "$TEST_SEC_WIKI_WS" && ./rnex init -y --llm-wiki "$TEST_SEC_WIKI_WS" >/dev/null)
+
+printf 'ORIGINAL_README_SENTINEL\n' > "$TEST_SEC_WIKI_WS/README.md"
+printf '# Alpha\n\nSummary.\n' > "$TEST_SEC_WIKI_WS/docs/alpha.md"
+cat <<'EOF_SEC_WIKI' > "$TEST_SEC_WIKI_WS/rnex.yaml"
+plugins:
+  llm-wiki:
+    sources:
+      - docs
+repos:
+EOF_SEC_WIKI
+(cd "$TEST_SEC_WIKI_WS" && ./rnex sync -y --quiet)
+(cd "$TEST_SEC_WIKI_WS" && ./rnex plugin llm-wiki ingest --quiet)
+
+# 1. Poisoned <!-- base: ../../README --> in a shard must NOT overwrite workspace README.md
+cat <<'EOF_POISON' > "$TEST_SEC_WIKI_WS/.rnex/wiki/repos-evil-a-m.md"
+# Wiki Index Shard: repos-evil-a-m
+<!-- base: ../../README -->
+
+- **[Alpha](../../docs/alpha.md)** (`docs/alpha.md`) — Summary.
+EOF_POISON
+(cd "$TEST_SEC_WIKI_WS" && ./rnex plugin llm-wiki lint --quiet >/dev/null 2>&1) || true
+grep -qF 'ORIGINAL_README_SENTINEL' "$TEST_SEC_WIKI_WS/README.md" || {
+  fail "Poisoned <!-- base: ../../README --> overwrote workspace README.md"; exit 1;
+}
+rm -f "$TEST_SEC_WIKI_WS/.rnex/wiki/repos-evil-a-m.md"
+
+# 2. Symlinked log.md inside wiki dir must be rejected by ingest without touching external target
+_ext_log_victim="$TEST_TMP/ext-log-victim.txt"
+printf 'VICTIM_LOG_UNCHANGED\n' > "$_ext_log_victim"
+rm -f "$TEST_SEC_WIKI_WS/.rnex/wiki/log.md"
+ln -s "$_ext_log_victim" "$TEST_SEC_WIKI_WS/.rnex/wiki/log.md"
+set +e
+(cd "$TEST_SEC_WIKI_WS" && ./rnex plugin llm-wiki ingest --force --quiet >/dev/null 2>&1)
+_sym_log_rc=$?
+set -e
+[ "$_sym_log_rc" -ne 0 ] || { fail "ingest did not reject symlinked log.md"; exit 1; }
+[ "$(cat "$_ext_log_victim")" = "VICTIM_LOG_UNCHANGED" ] || { fail "ingest modified external symlink target via log.md"; exit 1; }
+rm -f "$TEST_SEC_WIKI_WS/.rnex/wiki/log.md"
+
+# 3. Dangling symlink repo-nexus.md must be rejected by ingest without creating external file
+_ext_dangle_victim="$TEST_TMP/ext-dangle-victim.md"
+rm -f "$_ext_dangle_victim" "$TEST_SEC_WIKI_WS/.rnex/wiki"/repo-nexus*.md
+ln -s "$_ext_dangle_victim" "$TEST_SEC_WIKI_WS/.rnex/wiki/repo-nexus.md"
+set +e
+(cd "$TEST_SEC_WIKI_WS" && ./rnex plugin llm-wiki ingest --quiet >/dev/null 2>&1)
+_sym_rn_rc=$?
+set -e
+[ "$_sym_rn_rc" -ne 0 ] || { fail "ingest did not reject dangling symlink repo-nexus.md"; exit 1; }
+[ ! -e "$_ext_dangle_victim" ] || { fail "ingest created external file through dangling symlink repo-nexus.md"; exit 1; }
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

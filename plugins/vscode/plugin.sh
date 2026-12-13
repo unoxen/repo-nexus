@@ -41,7 +41,7 @@ _vscode_bootstrap_runtime() {
     "$_vbr_self_dir" \
     "$_vbr_parent_dir" \
     "$_vbr_ws/.rnex/plugins/vscode" \
-    "${RNEX_PLUGINS_DIR:-}/vscode" \
+    "${RNEX_PLUGINS_DIR:+$RNEX_PLUGINS_DIR/vscode}" \
     "$_vbr_ws/plugins/vscode"; do
     if [ -n "$_vbr_cand" ] && [ -f "$_vbr_cand/lib/helpers.sh" ] && [ -f "$_vbr_cand/lib/utils.sh" ]; then
       _vbr_pdir="$_vbr_cand"
@@ -57,7 +57,7 @@ _vscode_bootstrap_runtime() {
   # Bootstrap lib/sdk.sh contract when not already loaded in the active shell
   if ! command -v rnex_sdk_list_repos_metadata >/dev/null 2>&1; then
     for _vbr_sdk in \
-      "${RNEX_LIB_DIR:-}/sdk.sh" \
+      "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/sdk.sh}" \
       "$_vbr_ws/.rnex/bin/rnex-env.sh" \
       "$_vbr_ws/.rnex/rnex-env.sh" \
       "$_vbr_ws/lib/sdk.sh" \

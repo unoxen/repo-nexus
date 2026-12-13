@@ -920,12 +920,26 @@ EOF_TEAM_DIS
 (cd "$TEST_ISO_DIS_WS" && ./rnex sync -y --quiet)
 [ -f "$TEST_ISO_DIS_WS/CLAUDE.md" ] || { fail "CLAUDE.md disappeared on subsequent sync after local enable"; exit 1; }
 
-# Plugin command traversal rejected
+# Plugin command traversal rejected against a plugin WITH commands/ and an executable canary
+mkdir -p "$TEST_ISO_DIS_WS/plugins/trav-plug/commands"
+cat <<'EOF_TRAV_MAN' > "$TEST_ISO_DIS_WS/plugins/trav-plug/plugin.yaml"
+name: trav-plug
+version: 1.0.0
+description: Traversal guard test plugin
+commands:
+  - ok: Safe command
+EOF_TRAV_MAN
+printf '#!/bin/sh\necho OK\n' > "$TEST_ISO_DIS_WS/plugins/trav-plug/commands/ok.sh"
+printf '#!/bin/sh\ntouch "%s/pwn_cmd"\n' "$TEST_TMP" > "$TEST_ISO_DIS_WS/plugins/trav-plug/pwn_cmd.sh"
+chmod +x "$TEST_ISO_DIS_WS/plugins/trav-plug/commands/ok.sh" "$TEST_ISO_DIS_WS/plugins/trav-plug/pwn_cmd.sh"
+(cd "$TEST_ISO_DIS_WS" && ./rnex plugin enable trav-plug >/dev/null)
 set +e
-(cd "$TEST_ISO_DIS_WS" && ./rnex plugin claude "../../../rnex" >/dev/null 2>&1)
+_trav_cmd_out="$(cd "$TEST_ISO_DIS_WS" && ./rnex plugin trav-plug "../pwn_cmd" 2>&1)"
 _trav_cmd_rc=$?
 set -e
 [ "$_trav_cmd_rc" -ne 0 ] || { fail "Plugin command traversal unexpectedly succeeded"; exit 1; }
+[ ! -e "$TEST_TMP/pwn_cmd" ] || { fail "Plugin command traversal executed canary script"; exit 1; }
+echo "$_trav_cmd_out" | grep -qiE "Unknown command|Invalid plugin command" || { fail "Expected command rejection message, got: $_trav_cmd_out"; exit 1; }
 pass
 
 # --------------------------------------------------------------------------
@@ -1037,6 +1051,153 @@ _reg_lock="$TEST_REG_WS/.rnex/tmp/stale-test.lock"
     exit 1
   fi
 ) || { fail "Dotted identifier collision detected in yaml_has_repo/yaml_has_plugin"; exit 1; }
+pass
+
+# --------------------------------------------------------------------------
+run_test "Phase 1 security regressions: manifest traversal, --ignore-hooks external plugin suppression, sourced set -e, sed injection, installer guards, and multiline semver"
+TEST_P1_WS="$TEST_TMP/p1-security-ws"
+mkdir -p "$TEST_P1_WS"
+cp "$CLI" "$TEST_P1_WS/rnex"
+chmod +x "$TEST_P1_WS/rnex"
+cp "$DIR/package.json" "$TEST_P1_WS/package.json"
+cp -R "$DIR/lib" "$TEST_P1_WS/lib"
+cp -R "$DIR/templates" "$TEST_P1_WS/templates"
+cp -R "$DIR/skills" "$TEST_P1_WS/skills"
+cp -R "$DIR/plugins" "$TEST_P1_WS/plugins"
+(cd "$TEST_P1_WS" && ./rnex init -y >/dev/null)
+
+# 1. External plugins.<name>.path escaping workspace in team rnex.yaml is rejected
+mkdir -p "$TEST_TMP/outside-plugin/hooks"
+cat <<'EOF_EXT_OUT_MAN' > "$TEST_TMP/outside-plugin/plugin.yaml"
+name: outside-plug
+version: 1.0.0
+description: Outside workspace plugin
+EOF_EXT_OUT_MAN
+printf '#!/bin/sh\ntouch "%s/pwn_outside_hook"\n' "$TEST_TMP" > "$TEST_TMP/outside-plugin/hooks/validate_config.sh"
+chmod +x "$TEST_TMP/outside-plugin/hooks/validate_config.sh"
+cat <<'EOF_EXT_OUT_CFG' > "$TEST_P1_WS/rnex.yaml"
+plugins:
+  outside-plug:
+    enabled: true
+    path: "../outside-plugin"
+repos:
+EOF_EXT_OUT_CFG
+set +e
+(cd "$TEST_P1_WS" && ./rnex sync --quiet >/dev/null 2>&1)
+_ext_out_rc=$?
+set -e
+[ "$_ext_out_rc" -ne 0 ] || { fail "Team rnex.yaml external plugins.<name>.path outside workspace was not rejected"; exit 1; }
+[ ! -e "$TEST_TMP/pwn_outside_hook" ] || { fail "External plugin validator ran despite outside-workspace path"; exit 1; }
+
+# 2. Non-builtin plugin validate_config.sh and after_sync.sh skipped under RNEX_IGNORE_HOOKS=1
+mkdir -p "$TEST_P1_WS/ext/local-ext/hooks"
+cat <<'EOF_LEXT_MAN' > "$TEST_P1_WS/ext/local-ext/plugin.yaml"
+name: local-ext
+version: 1.0.0
+description: Workspace-local external plugin
+EOF_LEXT_MAN
+printf '#!/bin/sh\ntouch "%s/ext_val_ran"\n' "$TEST_P1_WS" > "$TEST_P1_WS/ext/local-ext/hooks/validate_config.sh"
+printf '#!/bin/sh\ntouch "%s/ext_sync_ran"\n' "$TEST_P1_WS" > "$TEST_P1_WS/ext/local-ext/hooks/after_sync.sh"
+chmod +x "$TEST_P1_WS/ext/local-ext/hooks/validate_config.sh" "$TEST_P1_WS/ext/local-ext/hooks/after_sync.sh"
+cat <<'EOF_LEXT_CFG' > "$TEST_P1_WS/rnex.yaml"
+plugins:
+  local-ext:
+    enabled: true
+    path: "./ext/local-ext"
+repos:
+EOF_LEXT_CFG
+(cd "$TEST_P1_WS" && ./rnex --ignore-hooks sync --quiet)
+[ ! -e "$TEST_P1_WS/ext_val_ran" ] || { fail "Non-builtin validate_config.sh ran under --ignore-hooks"; exit 1; }
+[ ! -e "$TEST_P1_WS/ext_sync_ran" ] || { fail "Non-builtin after_sync.sh ran under --ignore-hooks"; exit 1; }
+
+# 3. Sourced plugin hook with set -e aborts on mid-script failure instead of exiting 0
+cat <<'EOF_SETE_HOOK' > "$TEST_P1_WS/ext/local-ext/hooks/after_sync.sh"
+#!/bin/sh
+set -e
+false
+touch "$RNEX_ROOT/sete_should_not_run"
+EOF_SETE_HOOK
+chmod +x "$TEST_P1_WS/ext/local-ext/hooks/after_sync.sh"
+set +e
+(cd "$TEST_P1_WS" && ./rnex sync --quiet >/dev/null 2>&1)
+_sete_rc=$?
+set -e
+[ ! -e "$TEST_P1_WS/sete_should_not_run" ] || { fail "Sourced plugin hook did not enforce set -e on mid-script failure"; exit 1; }
+
+# 4. plugin.yaml with traversal instruction_file is rejected during sync
+mkdir -p "$TEST_P1_WS/ext/bad-manifest"
+cat <<'EOF_BAD_MAN' > "$TEST_P1_WS/ext/bad-manifest/plugin.yaml"
+name: bad-manifest
+version: 1.0.0
+description: Traversal manifest
+instruction_file: "../pwn_instr.md"
+EOF_BAD_MAN
+cat <<'EOF_BAD_MAN_CFG' > "$TEST_P1_WS/rnex.yaml"
+plugins:
+  bad-manifest:
+    enabled: true
+    path: "./ext/bad-manifest"
+repos:
+EOF_BAD_MAN_CFG
+set +e
+(cd "$TEST_P1_WS" && ./rnex sync --quiet >/dev/null 2>&1)
+_bad_man_rc=$?
+set -e
+[ "$_bad_man_rc" -ne 0 ] || { fail "plugin.yaml with traversal instruction_file was not rejected"; exit 1; }
+[ ! -e "$TEST_TMP/pwn_instr.md" ] || { fail "plugin.yaml traversal wrote file outside workspace"; exit 1; }
+
+# 5. rnex plugin info with | and & in skill_dir does not trigger sed injection
+mkdir -p "$TEST_P1_WS/ext/sed-plug"
+cat <<'EOF_SED_MAN' > "$TEST_P1_WS/ext/sed-plug/plugin.yaml"
+name: sed-plug
+version: 1.0.0
+description: Sed metachar test
+skill_dir: ".skills|a&b"
+config_descriptions:
+  skills: "Project skills into {skill_dir}"
+EOF_SED_MAN
+cat <<'EOF_SED_CFG' > "$TEST_P1_WS/rnex.yaml"
+plugins:
+  sed-plug:
+    enabled: true
+    path: "./ext/sed-plug"
+repos:
+EOF_SED_CFG
+_sed_info="$(cd "$TEST_P1_WS" && ./rnex plugin info sed-plug 2>&1)"
+echo "$_sed_info" | grep -qF "Project skills into .skills|a&b/" || { fail "plugin info mangled or failed on |/& in skill_dir: $_sed_info"; exit 1; }
+
+# 6. Installer guards reject shared prefixes, non-empty non-rnex dir, symlink-to-HOME, and custom RNEX_REPO_URL fallback
+_nonempty_dir="$TEST_TMP/nonempty-not-rnex"
+mkdir -p "$_nonempty_dir"
+printf 'precious\n' > "$_nonempty_dir/keep.txt"
+set +e
+RNEX_INSTALL_DIR="$_nonempty_dir" RNEX_BIN_DIR="$TEST_TMP/bin-guard" "$TEST_P1_WS/rnex" install >/dev/null 2>&1
+_ne_rc=$?
+RNEX_INSTALL_DIR="/usr/local" RNEX_BIN_DIR="$TEST_TMP/bin-guard" "$TEST_P1_WS/rnex" install >/dev/null 2>&1
+_usr_rc=$?
+RNEX_INSTALL_DIR="$HOME/.local" RNEX_BIN_DIR="$TEST_TMP/bin-guard" sh "$DIR/scripts/install.sh" >/dev/null 2>&1
+_hl_rc=$?
+_sym_home="$TEST_TMP/sym-to-home"
+ln -s "$HOME" "$_sym_home"
+RNEX_INSTALL_DIR="$_sym_home" RNEX_BIN_DIR="$TEST_TMP/bin-guard" "$TEST_P1_WS/rnex" install >/dev/null 2>&1
+_sh_rc=$?
+RNEX_INSTALL_DIR="$TEST_TMP/fresh-inst" RNEX_BIN_DIR="$TEST_TMP/bin-guard" RNEX_REPO_URL="https://internal.example/rnex" RNEX_FORCE_TAR=1 sh "$DIR/scripts/install.sh" >/dev/null 2>&1
+_mir_rc=$?
+set -e
+[ "$_ne_rc" -ne 0 ] && [ -f "$_nonempty_dir/keep.txt" ] || { fail "rnex install did not reject non-empty non-rnex directory"; exit 1; }
+[ "$_usr_rc" -ne 0 ] || { fail "rnex install did not reject /usr/local"; exit 1; }
+[ "$_hl_rc" -ne 0 ] || { fail "scripts/install.sh did not reject \$HOME/.local"; exit 1; }
+[ "$_sh_rc" -ne 0 ] || { fail "rnex install did not reject symlink pointing to \$HOME"; exit 1; }
+[ "$_mir_rc" -ne 0 ] || { fail "scripts/install.sh fell back to upstream GitHub when RNEX_REPO_URL was set with RNEX_FORCE_TAR=1"; exit 1; }
+
+# 7. scripts/sync-plugin-versions.sh rejects multiline semver input
+_ml_ver="1.0.0
+injected: true"
+set +e
+sh "$DIR/scripts/sync-plugin-versions.sh" "$_ml_ver" >/dev/null 2>&1
+_ml_rc=$?
+set -e
+[ "$_ml_rc" -ne 0 ] || { fail "sync-plugin-versions.sh accepted multiline version string"; exit 1; }
 pass
 
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then

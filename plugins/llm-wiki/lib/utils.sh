@@ -659,6 +659,7 @@ acquire_wiki_lock() {
         return $?
     fi
     mkdir -p "$(dirname -- "$_awl_dir")" || return 1
+    _awl_reclaim="${_awl_dir}.reclaim"
     _awl_start="$(date +%s 2>/dev/null || printf '0')"
     _awl_attempts=0
     _awl_empty_hits=0
@@ -674,7 +675,7 @@ acquire_wiki_lock() {
                 *[!0-9]*|'') ;;
                 *)
                     _awl_kill_err=""
-                    if ! _awl_kill_err="$(kill -0 "$_awl_holder" 2>&1)"; then
+                    if ! _awl_kill_err="$(LC_ALL=C kill -0 "$_awl_holder" 2>&1)"; then
                         case "$_awl_kill_err" in
                             *[Pp]erm*|*EPERM*) ;;
                             *)
@@ -685,15 +686,14 @@ acquire_wiki_lock() {
                                     _awl_dead_hits=1
                                 fi
                                 if [ "$_awl_dead_hits" -ge 2 ]; then
-                                    _awl_claim="${_awl_dir}.reclaim.$$.${_awl_attempts}"
-                                    if mv "$_awl_dir" "$_awl_claim" 2>/dev/null; then
-                                        _awl_c_pid="$(cat "$_awl_claim/pid" 2>/dev/null || true)"
+                                    if mkdir "$_awl_reclaim" 2>/dev/null; then
+                                        _awl_c_pid="$(cat "$_awl_dir/pid" 2>/dev/null || true)"
                                         _awl_c_alive=0
                                         case "$_awl_c_pid" in
                                             *[!0-9]*|'') ;;
                                             *)
                                                 _awl_c_err=""
-                                                if _awl_c_err="$(kill -0 "$_awl_c_pid" 2>&1)"; then
+                                                if _awl_c_err="$(LC_ALL=C kill -0 "$_awl_c_pid" 2>&1)"; then
                                                     _awl_c_alive=1
                                                 else
                                                     case "$_awl_c_err" in
@@ -702,15 +702,10 @@ acquire_wiki_lock() {
                                                 fi
                                                 ;;
                                         esac
-                                        if [ "$_awl_c_alive" -eq 1 ]; then
-                                            if [ ! -e "$_awl_dir" ]; then
-                                                mv "$_awl_claim" "$_awl_dir" 2>/dev/null || rm -rf "${_awl_claim:?}"
-                                            else
-                                                rm -rf "${_awl_claim:?}"
-                                            fi
-                                        else
-                                            rm -rf "${_awl_claim:?}"
+                                        if [ "$_awl_c_alive" -eq 0 ] && [ -n "$_awl_c_pid" ] && [ "$_awl_c_pid" = "$_awl_dead_pid" ]; then
+                                            rm -rf "${_awl_dir:?}" 2>/dev/null || true
                                         fi
+                                        rmdir "$_awl_reclaim" 2>/dev/null || true
                                     fi
                                     _awl_dead_pid=""
                                     _awl_dead_hits=0
@@ -725,33 +720,12 @@ acquire_wiki_lock() {
             _awl_dead_pid=""
             _awl_dead_hits=0
             _awl_empty_hits=$((_awl_empty_hits + 1))
-            if [ "$_awl_empty_hits" -ge 20 ]; then
-                _awl_claim="${_awl_dir}.reclaim.$$.${_awl_attempts}"
-                if mv "$_awl_dir" "$_awl_claim" 2>/dev/null; then
-                    _awl_c_pid="$(cat "$_awl_claim/pid" 2>/dev/null || true)"
-                    _awl_c_alive=0
-                    case "$_awl_c_pid" in
-                        *[!0-9]*|'') ;;
-                        *)
-                            _awl_c_err=""
-                            if _awl_c_err="$(kill -0 "$_awl_c_pid" 2>&1)"; then
-                                _awl_c_alive=1
-                            else
-                                case "$_awl_c_err" in
-                                    *[Pp]erm*|*EPERM*) _awl_c_alive=1 ;;
-                                esac
-                            fi
-                            ;;
-                    esac
-                    if [ "$_awl_c_alive" -eq 1 ]; then
-                        if [ ! -e "$_awl_dir" ]; then
-                            mv "$_awl_claim" "$_awl_dir" 2>/dev/null || rm -rf "${_awl_claim:?}"
-                        else
-                            rm -rf "${_awl_claim:?}"
-                        fi
-                    else
-                        rm -rf "${_awl_claim:?}"
+            if [ "$_awl_empty_hits" -ge 40 ]; then
+                if mkdir "$_awl_reclaim" 2>/dev/null; then
+                    if [ -d "$_awl_dir" ] && [ ! -f "$_awl_dir/pid" ]; then
+                        rm -rf "${_awl_dir:?}" 2>/dev/null || true
                     fi
+                    rmdir "$_awl_reclaim" 2>/dev/null || true
                 fi
                 _awl_empty_hits=0
                 continue
@@ -770,12 +744,18 @@ acquire_wiki_lock() {
         sleep 0.05 2>/dev/null || sleep 1
     done
 
-    if ! sh -c 'echo "$PPID"' > "$_awl_dir/pid" 2>/dev/null || [ ! -s "$_awl_dir/pid" ]; then
-        if ! printf '%s\n' "$$" > "$_awl_dir/pid"; then
-            rm -f "$_awl_dir/pid" 2>/dev/null || true
+    _awl_pid_tmp="$_awl_dir/.pid.tmp.$$"
+    if ! sh -c 'echo "$PPID"' > "$_awl_pid_tmp" 2>/dev/null || [ ! -s "$_awl_pid_tmp" ]; then
+        if ! printf '%s\n' "$$" > "$_awl_pid_tmp"; then
+            rm -f "$_awl_pid_tmp" "$_awl_dir/pid" 2>/dev/null || true
             rmdir "$_awl_dir" 2>/dev/null || true
             return 1
         fi
+    fi
+    if ! mv "$_awl_pid_tmp" "$_awl_dir/pid" 2>/dev/null; then
+        rm -f "$_awl_pid_tmp" "$_awl_dir/pid" 2>/dev/null || true
+        rmdir "$_awl_dir" 2>/dev/null || true
+        return 1
     fi
     _WIKI_LOCK_OWNER="$(cat "$_awl_dir/pid" 2>/dev/null || true)"
     return 0

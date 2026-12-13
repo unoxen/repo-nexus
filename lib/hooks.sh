@@ -153,10 +153,22 @@ _run_hook_internal() {
       fi
 
       if [ -n "$_hook_script" ] && [ -f "$_hook_script" ]; then
+        if [ "$_ignore_hooks" = "1" ] && command -v _plugin_is_builtin >/dev/null 2>&1; then
+          _hook_pdir="$(dirname -- "$(dirname -- "$_hook_script")")"
+          if ! _plugin_is_builtin "$_pname" "$_hook_pdir"; then
+            continue
+          fi
+        fi
         chmod +x "$_hook_script" 2>/dev/null || true
         _ph_rc=0
+        case "$-" in
+          *e*) _ph_had_e=1 ;;
+          *)   _ph_had_e=0 ;;
+        esac
+        set +e
         # shellcheck disable=SC2030
         (
+          set -e
           RNEX_ROOT="$_hook_root"
           RNEX_CONFIG_MERGED="$_hook_config_merged"
           RNEX_CMD="$_hook_cmd"
@@ -168,7 +180,9 @@ _run_hook_internal() {
           set -- "$@"
           # shellcheck source=/dev/null
           . "$_hook_script"
-        ) || _ph_rc=$?
+        )
+        _ph_rc=$?
+        [ "$_ph_had_e" -eq 1 ] && set -e
         [ "$_ph_rc" -eq 0 ] || _plugin_hook_rc="$_ph_rc"
       fi
     done
@@ -279,6 +293,11 @@ rnex_hooks_run_stage() {
   while IFS= read -r _rcmd <&3 || [ -n "$_rcmd" ]; do
     [ -n "$_rcmd" ] || continue
     _cmd_rc=0
+    case "$-" in
+      *e*) _rh_had_e=1 ;;
+      *)   _rh_had_e=0 ;;
+    esac
+    set +e
     (
       RNEX_ROOT="$_rhrs_root"
       RNEX_CONFIG_MERGED="$_rhrs_config"
@@ -290,7 +309,9 @@ rnex_hooks_run_stage() {
       RNEX_PROVIDER_SKILL_DIRS="$_rhrs_skill_dirs"
       export RNEX_ROOT RNEX_CONFIG_MERGED RNEX_CMD RNEX_ARGS RNEX_HOOK_EVENT RNEX_HOOK_ARGS RNEX_QUIET RNEX_PROVIDER_SKILL_DIRS RNEX_LIB_DIR NEXUS_DIR WORKSPACE_YAML WORKSPACE_LOCAL_YAML
       _exec_hook_cmd "$_rhrs_root" "$_rcmd"
-    ) || _cmd_rc=$?
+    )
+    _cmd_rc=$?
+    [ "$_rh_had_e" -eq 1 ] && set -e
     if [ "$_cmd_rc" -ne 0 ] && [ "$_is_blocking" -eq 1 ]; then
       export RNEX_HOOK_ACTIVE="$_prev_active"
       return "$_cmd_rc"

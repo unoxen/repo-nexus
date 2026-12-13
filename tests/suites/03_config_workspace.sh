@@ -56,6 +56,7 @@ TEST_GI_WS="$TEST_TMP/git-ignore-ws"
 mkdir -p "$TEST_GI_WS"
 cp "$CLI" "$TEST_GI_WS/rnex"
 chmod +x "$TEST_GI_WS/rnex"
+cp -R "$DIR/lib" "$TEST_GI_WS/lib"
 cp -R "$DIR/plugins" "$TEST_GI_WS/plugins"
 cp -R "$DIR/skills" "$TEST_GI_WS/skills"
 cp "$DIR/package.json" "$TEST_GI_WS/package.json"
@@ -267,6 +268,7 @@ TEST_REPO_OPS_WS="$TEST_TMP/repo-ops-workspace"
 mkdir -p "$TEST_REPO_OPS_WS"
 cp "$CLI" "$TEST_REPO_OPS_WS/rnex"
 chmod +x "$TEST_REPO_OPS_WS/rnex"
+cp -R "$DIR/lib" "$TEST_REPO_OPS_WS/lib"
 cp -R "$DIR/plugins" "$TEST_REPO_OPS_WS/plugins"
 cp -R "$DIR/skills" "$TEST_REPO_OPS_WS/skills"
 cp "$DIR/package.json" "$TEST_REPO_OPS_WS/package.json"
@@ -561,6 +563,7 @@ TEST_RDIR_WS="$TEST_TMP/custom-repos-dir-ws"
 mkdir -p "$TEST_RDIR_WS"
 cp "$CLI" "$TEST_RDIR_WS/rnex"
 chmod +x "$TEST_RDIR_WS/rnex"
+cp -R "$DIR/lib" "$TEST_RDIR_WS/lib"
 cp -R "$DIR/plugins" "$TEST_RDIR_WS/plugins"
 cp -R "$DIR/skills" "$TEST_RDIR_WS/skills"
 cp "$DIR/package.json" "$TEST_RDIR_WS/package.json"
@@ -621,6 +624,7 @@ TEST_RDIR_OVR="$TEST_TMP/repos-dir-ovr-ws"
 mkdir -p "$TEST_RDIR_OVR"
 cp "$CLI" "$TEST_RDIR_OVR/rnex"
 chmod +x "$TEST_RDIR_OVR/rnex"
+cp -R "$DIR/lib" "$TEST_RDIR_OVR/lib"
 cp -R "$DIR/plugins" "$TEST_RDIR_OVR/plugins"
 cp -R "$DIR/skills" "$TEST_RDIR_OVR/skills"
 cp "$DIR/package.json" "$TEST_RDIR_OVR/package.json"
@@ -671,6 +675,7 @@ TEST_MERGE_WS="$TEST_TMP/merge-ai-workspace"
 mkdir -p "$TEST_MERGE_WS"
 cp "$CLI" "$TEST_MERGE_WS/rnex"
 chmod +x "$TEST_MERGE_WS/rnex"
+cp -R "$DIR/lib" "$TEST_MERGE_WS/lib"
 cp -R "$DIR/plugins" "$TEST_MERGE_WS/plugins"
 cp -R "$DIR/skills" "$TEST_MERGE_WS/skills"
 "$TEST_MERGE_WS/rnex" init -y "$TEST_MERGE_WS" >/dev/null 2>&1
@@ -1079,12 +1084,30 @@ cp -R "$DIR/skills" "$TEST_SEC_RES_WS/skills"
 cp -R "$DIR/plugins" "$TEST_SEC_RES_WS/plugins"
 (cd "$TEST_SEC_RES_WS" && ./rnex init -y >/dev/null)
 
-# 1. git clone flag injection rejected
+# 1. git clone flag & ext:: injection rejected inside git_clone_member_repo via rnex.yaml
+cat <<EOF_SR_INJ > "$TEST_SEC_RES_WS/rnex.yaml"
+repos:
+  badflag:
+    url: "--upload-pack=touch $TEST_TMP/pwn_flag"
+  badext:
+    url: "ext::sh -c 'touch $TEST_TMP/pwn_ext'"
+  badbranch:
+    url: "$TEST_REPO"
+    branch: "--upload-pack=touch $TEST_TMP/pwn_branch"
+plugins:
+EOF_SR_INJ
 set +e
-(cd "$TEST_SEC_RES_WS" && ./rnex repo add --name badflag "--upload-pack=touch $TEST_TMP/pwn_flag" >/dev/null 2>&1)
-_sr_flag_rc=$?
+_sr_clone_out="$(cd "$TEST_SEC_RES_WS" && ./rnex clone 2>&1)"
+_sr_clone_rc=$?
+_sr_rclone_out="$(cd "$TEST_SEC_RES_WS" && ./rnex repo clone badflag 2>&1)"
+_sr_rclone_rc=$?
 set -e
-[ "$_sr_flag_rc" -ne 0 ] && [ ! -e "$TEST_TMP/pwn_flag" ] || { fail "git clone flag injection was not blocked"; exit 1; }
+[ "$_sr_clone_rc" -ne 0 ] && [ "$_sr_rclone_rc" -ne 0 ] || { fail "git clone injection was not rejected"; exit 1; }
+echo "$_sr_clone_out" | grep -q "Unsafe Git URL" || { fail "Expected Unsafe Git URL rejection in rnex clone: $_sr_clone_out"; exit 1; }
+echo "$_sr_clone_out" | grep -q "Unsafe Git branch" || { fail "Expected Unsafe Git branch rejection in rnex clone: $_sr_clone_out"; exit 1; }
+echo "$_sr_rclone_out" | grep -q "Unsafe Git URL" || { fail "Expected Unsafe Git URL rejection in rnex repo clone: $_sr_rclone_out"; exit 1; }
+[ ! -e "$TEST_TMP/pwn_flag" ] && [ ! -e "$TEST_TMP/pwn_ext" ] && [ ! -e "$TEST_TMP/pwn_branch" ] || { fail "git clone injection executed payload"; exit 1; }
+printf 'repos:\nplugins:\n' > "$TEST_SEC_RES_WS/rnex.yaml"
 
 # 2. rnex repo exec rejects external path
 printf 'repos:\n  ext:\n    url: https://example.com/ext.git\n    path: %s\n' "$TEST_OUTSIDE" > "$TEST_SEC_RES_WS/.local.rnex.yaml"

@@ -7,8 +7,12 @@
 # Install rnex and repo-nexus executables and asset libraries into user bin and share directories.
 cmd_install() {
   _target_bin="${1:-${RNEX_BIN_DIR:-$HOME/.local/bin}}"
+  case "$_target_bin" in
+    ""|-*|*"
+"*) die "Refusing unsafe target bin directory: $_target_bin" ;;
+  esac
   _target_bin="$(resolve_path "$_target_bin")"
-  mkdir -p "$_target_bin"
+  mkdir -p -- "$_target_bin"
   _target_bin="$(cd -P -- "$_target_bin" 2>/dev/null && pwd -P)" || die "Cannot resolve target bin directory: $_target_bin"
 
   _src_root="$SCRIPT_LOCATION"
@@ -18,6 +22,10 @@ cmd_install() {
   [ -f "$_source_cli" ] && [ -f "$_src_root/lib/core.sh" ] || die "Could not locate source CLI executable and lib/ to install"
 
   if [ -n "${RNEX_INSTALL_DIR:-}" ]; then
+    case "$RNEX_INSTALL_DIR" in
+      -*|*"
+"*) die "Refusing unsafe install directory: $RNEX_INSTALL_DIR" ;;
+    esac
     _install_dir="$(resolve_path "$RNEX_INSTALL_DIR")"
   elif [ -n "${1:-}" ]; then
     case "$(basename -- "$_target_bin")" in
@@ -29,13 +37,19 @@ cmd_install() {
   fi
 
   case "$_install_dir" in
-    ""|"/"|"$HOME"|".")
+    ""|"/"|"."|"$HOME"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/etc"|"/var"|"/tmp"|"/private/tmp"|"$HOME/.local"|"$HOME/.local/bin"|-*|*"
+"*)
       die "Refusing unsafe install directory: $_install_dir"
       ;;
   esac
 
-  mkdir -p "$_install_dir"
+  mkdir -p -- "$_install_dir"
   _install_dir="$(cd -P -- "$_install_dir" 2>/dev/null && pwd -P)" || die "Cannot resolve install directory: $_install_dir"
+  case "$_install_dir" in
+    ""|"/"|"."|"$HOME"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/etc"|"/var"|"/tmp"|"/private/tmp"|"$HOME/.local"|"$HOME/.local/bin")
+      die "Refusing unsafe canonical install directory: $_install_dir"
+      ;;
+  esac
   case "$_src_root" in
     "$_install_dir"/*)
       die "Refusing install directory that is an ancestor of source checkout: $_install_dir"
@@ -43,6 +57,16 @@ cmd_install() {
   esac
 
   if [ "$_src_root" != "$_install_dir" ]; then
+    _inst_has_entries=0
+    for _ie in "$_install_dir"/* "$_install_dir"/.[!.]* "$_install_dir"/..?*; do
+      if [ -e "$_ie" ] || [ -L "$_ie" ]; then
+        _inst_has_entries=1
+        break
+      fi
+    done
+    if [ "$_inst_has_entries" -eq 1 ] && [ ! -f "$_install_dir/rnex" ]; then
+      die "Refusing to install into non-empty non-rnex directory: $_install_dir"
+    fi
     # Purge non-runtime directories (docs/, editors/) if left over from an older install
     rm -rf "${_install_dir:?}/docs" "${_install_dir:?}/editors"
     cp "$_source_cli" "$_install_dir/rnex"

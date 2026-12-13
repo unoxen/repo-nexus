@@ -21,24 +21,37 @@ TAR_URL="${RNEX_TAR_URL:-https://github.com/unoxen/repo-nexus/archive/refs/heads
 INSTALL_DIR="${RNEX_INSTALL_DIR:-$HOME/.local/share/repo-nexus}"
 BIN_DIR="${RNEX_BIN_DIR:-$HOME/.local/bin}"
 
-case "$INSTALL_DIR" in
-  ""|"/"|"$HOME")
-    printf 'Error: Refusing unsafe INSTALL_DIR "%s"\n' "$INSTALL_DIR" >&2
+_is_unsafe_install_dir() {
+  case "${1:-}" in
+    ""|"/"|"."|"$HOME"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/etc"|"/var"|"/tmp"|"/private/tmp"|"$HOME/.local"|"$HOME/.local/bin"|-*|*"
+"*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+if _is_unsafe_install_dir "$INSTALL_DIR"; then
+  printf 'Error: Refusing unsafe INSTALL_DIR "%s"\n' "$INSTALL_DIR" >&2
+  exit 1
+fi
+case "$BIN_DIR" in
+  ""|-*|*"
+"*)
+    printf 'Error: Refusing unsafe BIN_DIR "%s"\n' "$BIN_DIR" >&2
     exit 1
     ;;
 esac
 
 printf '\n%b==>%b Installing Repo Nexus (rnex)...\n' "$_C" "$_NC"
 
-mkdir -p "$INSTALL_DIR" "$BIN_DIR"
+mkdir -p -- "$INSTALL_DIR" "$BIN_DIR"
 INSTALL_DIR="$(cd -P -- "$INSTALL_DIR" 2>/dev/null && pwd -P)"
 BIN_DIR="$(cd -P -- "$BIN_DIR" 2>/dev/null && pwd -P)"
-case "$INSTALL_DIR" in
-  ""|"/"|"$HOME")
-    printf 'Error: Refusing unsafe canonical INSTALL_DIR "%s"\n' "$INSTALL_DIR" >&2
-    exit 1
-    ;;
-esac
+if _is_unsafe_install_dir "$INSTALL_DIR"; then
+  printf 'Error: Refusing unsafe canonical INSTALL_DIR "%s"\n' "$INSTALL_DIR" >&2
+  exit 1
+fi
 
 _tmp_dir="$(mktemp -d)"
 trap 'rm -rf "${_tmp_dir:?}"' EXIT
@@ -77,6 +90,10 @@ elif [ "${RNEX_FORCE_TAR:-0}" != "1" ] && command -v git >/dev/null 2>&1; then
     _need_tar=1
   fi
 else
+  if [ -n "${RNEX_REPO_URL:-}" ] && [ -z "${RNEX_TAR_URL:-}" ]; then
+    printf 'Error: Cannot fetch custom RNEX_REPO_URL "%s" without git (set RNEX_TAR_URL explicitly).\n' "$RNEX_REPO_URL" >&2
+    exit 1
+  fi
   _need_tar=1
 fi
 
@@ -113,6 +130,17 @@ case "$_src_dir" in
 esac
 
 if [ "$_src_dir" != "$INSTALL_DIR" ]; then
+  _dir_has_entries=0
+  for _ie in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do
+    if [ -e "$_ie" ] || [ -L "$_ie" ]; then
+      _dir_has_entries=1
+      break
+    fi
+  done
+  if [ "$_dir_has_entries" -eq 1 ] && [ ! -f "$INSTALL_DIR/rnex" ]; then
+    printf 'Error: Refusing to install into non-empty non-rnex directory "%s"\n' "$INSTALL_DIR" >&2
+    exit 1
+  fi
   _stage_dir="$_tmp_dir/stage"
   mkdir -p "$_stage_dir"
   cp "$_src_dir/rnex" "$_stage_dir/rnex"

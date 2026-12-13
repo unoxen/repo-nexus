@@ -110,6 +110,11 @@ main_ingest() {
     trap '_ingest_cleanup; trap - HUP; kill -HUP $$' HUP
 
     acquire_wiki_lock "$_lock_dir" || exit 1
+    _sym_found="$(find "$RNEX_WIKI_ROOT" -type l 2>/dev/null | head -n 1 || true)"
+    if [ -n "$_sym_found" ]; then
+        printf 'Error [ingest]: Refusing to operate with symbolic link inside wiki directory: %s\n' "$_sym_found" >&2
+        exit 1
+    fi
     _rc=0
     if [ "$_force" -eq 1 ]; then
         if ! resolve_candidate_sources "$_source_arg" "$_manifest"; then

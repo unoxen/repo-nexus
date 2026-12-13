@@ -140,78 +140,105 @@ $_pi
 reconcile_gitignore() {
   _dir="${1:-$NEXUS_DIR}"
   _gi="$_dir/.gitignore"
-  _sec_tmp="$(mktemp)"
-  _build_rnex_gitignore_section "$_dir" > "$_sec_tmp"
   _active_repos_dir="$(yaml_get_repos_dir 2>/dev/null || printf 'repos')"
   [ -n "$_active_repos_dir" ] || _active_repos_dir="repos"
 
-  if [ ! -f "$_gi" ]; then
-    rnex_atomic_write_file "$_gi" "$_sec_tmp"
-    log_ok "Created .gitignore (ignoring ${_active_repos_dir}/, recursive .rnex directories, and $RNEX_LOCAL_CONFIG_FILE)"
-  else
-    # 1. If delimited section exists (with BOTH START and END markers), replace it in-place
-    if grep -qFx -- "$GITIGNORE_MARKER_START" "$_gi" 2>/dev/null; then
-      if ! grep -qFx -- "$GITIGNORE_MARKER_END" "$_gi" 2>/dev/null; then
-        log_warn "Found $GITIGNORE_MARKER_START without matching $GITIGNORE_MARKER_END in .gitignore; skipping overwrite to protect user rules"
-        rm -f "$_sec_tmp"
-      else
-        _tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi")" || { rm -f "$_sec_tmp"; return 1; }
-        awk -v s="$GITIGNORE_MARKER_START" -v e="$GITIGNORE_MARKER_END" -v src="$_sec_tmp" '
-          $0 == s {
-            in_b = 1
-            while ((getline line < src) > 0) print line
-            close(src)
-            next
-          }
-          $0 == e {
-            in_b = 0
-            next
-          }
-          !in_b { print }
-        ' "$_gi" > "$_tmp"
-        if cmp -s "$_tmp" "$_gi"; then
-          rm -f "$_tmp"
-        else
-          rnex_atomic_write_file "$_gi" "$_tmp"
-        fi
-        rm -f "$_sec_tmp"
+  (
+    _RNEX_LOCK_OWNER=""
+    _gi_lock=""
+    _sec_tmp=""
+    _user_tmp=""
+    _tmp=""
+    _gi_cleanup() {
+      [ -n "${_sec_tmp:-}" ] && rm -f "$_sec_tmp" 2>/dev/null || true
+      [ -n "${_user_tmp:-}" ] && rm -f "$_user_tmp" 2>/dev/null || true
+      [ -n "${_tmp:-}" ] && rm -f "$_tmp" 2>/dev/null || true
+      if [ -n "${_gi_lock:-}" ] && command -v rnex_lock_release >/dev/null 2>&1; then
+        rnex_lock_release "$_gi_lock"
       fi
-    else
-      # 2. Append managed section to existing user .gitignore
-      _user_tmp="$(mktemp)"
-      awk -v local_cfg="$RNEX_LOCAL_CONFIG_FILE" -v ard="$_active_repos_dir" '
-        /^[ ]*#[ ]*Member repos \(managed by rnex/ { next }
-        /^[ ]*#[ ]*Recursive Repo Nexus directories/ { next }
-        /^[ ]*#?[ ]*Repo Nexus internal state/ { next }
-        /^[ ]*#[ ]*Local machine-specific configuration/ { next }
-        /^[ ]*#[ ]*Custom entries from git\.ignore in workspace configuration/ { next }
-        $0 == "repos/*" || $0 == "!repos/.gitkeep" || $0 == "repos/" { next }
-        $0 == (ard "/*") || $0 == ("!" ard "/.gitkeep") || $0 == (ard "/") { next }
-        $0 == "**/.rnex*/" || $0 == "**/rnex*/" || $0 == ".rnex*/" || $0 == "rnex*/" { next }
-        $0 == "**/.rnex*" || $0 == "**/rnex*" || $0 == ".rnex*" || $0 == "rnex*" { next }
-        $0 == "!rnex.yaml" || $0 == "!**/rnex.yaml" { next }
-        $0 == ".rnex" || $0 == "rnex" { next }
-        $0 == local_cfg { next }
-        { lines[++n] = $0 }
-        END {
-          start = 1
-          while (start <= n && lines[start] ~ /^[[:space:]]*$/) start++
-          end = n
-          while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
-          for (i = start; i <= end; i++) print lines[i]
-        }
-      ' "$_gi" > "$_user_tmp"
+    }
+    trap '_gi_cleanup' EXIT
+    trap '_gi_cleanup; exit 130' INT
+    trap '_gi_cleanup; exit 143' TERM
+    trap '_gi_cleanup; exit 129' HUP
 
-      _tmp="$(mktemp)"
-      if [ -s "$_user_tmp" ]; then
-        cat "$_user_tmp" > "$_tmp"
-        printf '\n' >> "$_tmp"
-      fi
-      cat "$_sec_tmp" >> "$_tmp"
-      mv "$_tmp" "$_gi"
-      rm -f "$_user_tmp" "$_sec_tmp"
+    if [ "${_RNEX_GITIGNORE_LOCK_HELD:-0}" != "1" ] && [ -d "$_dir/.rnex" ] && command -v rnex_lock_acquire >/dev/null 2>&1; then
+      _gi_lock="$_dir/.rnex/tmp/gitignore.lock"
+      rnex_lock_acquire "$_gi_lock" 30 || exit 1
     fi
-  fi
+
+    _sec_tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi_sec")" || exit 1
+    _build_rnex_gitignore_section "$_dir" > "$_sec_tmp"
+
+    if [ ! -f "$_gi" ]; then
+      rnex_atomic_write_file "$_gi" "$_sec_tmp" || exit 1
+      _sec_tmp=""
+      log_ok "Created .gitignore (ignoring ${_active_repos_dir}/, recursive .rnex directories, and $RNEX_LOCAL_CONFIG_FILE)"
+    else
+      # 1. If delimited section exists (with BOTH START and END markers), replace it in-place
+      if grep -qFx -- "$GITIGNORE_MARKER_START" "$_gi" 2>/dev/null; then
+        if ! grep -qFx -- "$GITIGNORE_MARKER_END" "$_gi" 2>/dev/null; then
+          log_warn "Found $GITIGNORE_MARKER_START without matching $GITIGNORE_MARKER_END in .gitignore; skipping overwrite to protect user rules"
+        else
+          _tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi")" || exit 1
+          awk -v s="$GITIGNORE_MARKER_START" -v e="$GITIGNORE_MARKER_END" -v src="$_sec_tmp" '
+            $0 == s {
+              in_b = 1
+              while ((getline line < src) > 0) print line
+              close(src)
+              next
+            }
+            $0 == e {
+              in_b = 0
+              next
+            }
+            !in_b { print }
+          ' "$_gi" > "$_tmp" || exit 1
+          if cmp -s "$_tmp" "$_gi"; then
+            rm -f "$_tmp"
+            _tmp=""
+          else
+            rnex_atomic_write_file "$_gi" "$_tmp" || exit 1
+            _tmp=""
+          fi
+        fi
+      else
+        # 2. Append managed section to existing user .gitignore
+        _user_tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi_usr")" || exit 1
+        awk -v local_cfg="$RNEX_LOCAL_CONFIG_FILE" -v ard="$_active_repos_dir" '
+          /^[ ]*#[ ]*Member repos \(managed by rnex/ { next }
+          /^[ ]*#[ ]*Recursive Repo Nexus directories/ { next }
+          /^[ ]*#?[ ]*Repo Nexus internal state/ { next }
+          /^[ ]*#[ ]*Local machine-specific configuration/ { next }
+          /^[ ]*#[ ]*Custom entries from git\.ignore in workspace configuration/ { next }
+          $0 == "repos/*" || $0 == "!repos/.gitkeep" || $0 == "repos/" { next }
+          $0 == (ard "/*") || $0 == ("!" ard "/.gitkeep") || $0 == (ard "/") { next }
+          $0 == "**/.rnex*/" || $0 == "**/rnex*/" || $0 == ".rnex*/" || $0 == "rnex*/" { next }
+          $0 == "**/.rnex*" || $0 == "**/rnex*" || $0 == ".rnex*" || $0 == "rnex*" { next }
+          $0 == "!rnex.yaml" || $0 == "!**/rnex.yaml" { next }
+          $0 == ".rnex" || $0 == "rnex" { next }
+          $0 == local_cfg { next }
+          { lines[++n] = $0 }
+          END {
+            start = 1
+            while (start <= n && lines[start] ~ /^[[:space:]]*$/) start++
+            end = n
+            while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
+            for (i = start; i <= end; i++) print lines[i]
+          }
+        ' "$_gi" > "$_user_tmp" || exit 1
+
+        _tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi")" || exit 1
+        if [ -s "$_user_tmp" ]; then
+          cat "$_user_tmp" > "$_tmp"
+          printf '\n' >> "$_tmp"
+        fi
+        cat "$_sec_tmp" >> "$_tmp"
+        rnex_atomic_write_file "$_gi" "$_tmp" || exit 1
+        _tmp=""
+      fi
+    fi
+  ) || return 1
 
   # Universal search tool ignore file (ripgrep, AI tools, and editors)
   ensure_provider_ignore "$_dir/.ignore" \
@@ -263,6 +290,10 @@ reconcile_ai_instructions_files() {
   if [ -n "$_active_files" ]; then
     # Active AI providers are configured with their own instruction files
     for _af in $_active_files; do
+      if ! _sdk_validate_workspace_rel_path "$_raif_dir" "$_af"; then
+        log_err "Refusing unsafe provider instruction_file outside workspace: $_af"
+        return 1
+      fi
       merge_rnex_instructions "$_raif_dir/$_af"
     done
 
@@ -289,7 +320,7 @@ reconcile_ai_instructions_files() {
     case " $_active_files " in
       *" $_if "*) ;;
       *)
-        if [ -f "$_raif_dir/$_if" ]; then
+        if _sdk_validate_workspace_rel_path "$_raif_dir" "$_if" && [ -f "$_raif_dir/$_if" ]; then
           clean_rnex_instructions "$_raif_dir/$_if"
         fi
         ;;
@@ -625,10 +656,12 @@ sync_rnex_base_assets() {
     if [ -d "$_pdir/skills" ]; then
       for _psk in "$_pdir/skills"/*.md; do
         [ -f "$_psk" ] || continue
-        _sbase="$(basename "$_psk")"
-        _sname="$(basename "$_psk" .md)"
+        _sbase="$(basename -- "$_psk")"
+        _sname="$(basename -- "$_psk" .md)"
+        rnex_validate_safe_identifier "$_sname" || continue
         rm -f "$NEXUS_DIR/.rnex/skills/$_sbase" "$NEXUS_DIR/.rnex/skills/rnex-$_sbase" 2>/dev/null || true
         for _p_dir in $_active_prov_skill_dirs; do
+          _sdk_validate_workspace_rel_path "$NEXUS_DIR" "$_p_dir" || continue
           rm -f "$NEXUS_DIR/$_p_dir/rnex-$_sbase" 2>/dev/null || true
           rm -rf "${NEXUS_DIR:?}/${_p_dir:?}/rnex-${_sname:?}" 2>/dev/null || true
         done

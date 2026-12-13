@@ -26,6 +26,38 @@
 # Purity:
 #   @pure (stateless filesystem inspection based on configuration)
 # ============================================================================
+# Return 0 if the resolved plugin directory belongs to a built-in embedded plugin
+# (shipped with the rnex CLI rather than a repo-committed or external plugin).
+_plugin_is_builtin() {
+  _pib_name="${1:-}"
+  _pib_dir="${2:-}"
+  [ -n "$_pib_name" ] && [ -n "$_pib_dir" ] || return 1
+  rnex_validate_safe_identifier "$_pib_name" || return 1
+
+  _pib_res="$(cd -P -- "$_pib_dir" 2>/dev/null && pwd -P)" || return 1
+  _pib_sdir=""
+  if [ -n "${SCRIPT_LOCATION:-}" ]; then
+    _pib_sdir="$(dirname -- "$SCRIPT_LOCATION")"
+  fi
+
+  for _pib_root in \
+    "${RNEX_PLUGINS_DIR:-}" \
+    "${SCRIPT_LOCATION:+$SCRIPT_LOCATION/plugins}" \
+    "${_pib_sdir:+$_pib_sdir/plugins}"; do
+    [ -n "$_pib_root" ] && [ -d "$_pib_root/$_pib_name" ] && [ -f "$_pib_root/$_pib_name/plugin.yaml" ] || continue
+    _pib_cand="$(cd -P -- "$_pib_root/$_pib_name" 2>/dev/null && pwd -P)" || continue
+    if [ "$_pib_res" = "$_pib_cand" ]; then
+      return 0
+    fi
+    case "$_pib_res" in
+      */.rnex/plugins/"$_pib_name")
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
 plugin_resolve_dir() {
   _prd_name="$1"
   [ -n "$_prd_name" ] || return 1
@@ -39,8 +71,21 @@ plugin_resolve_dir() {
   _ws_root="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
 
   # Priority 1: Explicit per-plugin path override (.local.rnex.yaml > rnex.yaml)
-  if command -v yaml_get_plugin_config >/dev/null 2>&1; then
-    _prd_path="$(yaml_get_plugin_config "$_prd_name" "path" 2>/dev/null || true)"
+  # Team rnex.yaml paths are strictly confined to the workspace root; local machine
+  # overrides in .local.rnex.yaml are trusted as explicit operator config.
+  if command -v _yaml_plugin_get_from_file >/dev/null 2>&1; then
+    _yaml_resolve_files 2>/dev/null || true
+    _prd_local="${NEXUS_LOCAL_CONFIG:-${_wly:-$_ws_root/${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}}}"
+    _prd_main="${NEXUS_CONFIG:-${_wy:-$_ws_root/${RNEX_CONFIG_FILE:-rnex.yaml}}}"
+    _prd_path=""
+    _prd_from_local=0
+    if [ -f "$_prd_local" ]; then
+      _prd_path="$(_yaml_plugin_get_from_file "$_prd_local" "$_prd_name" "path" 2>/dev/null || true)"
+      [ -n "$_prd_path" ] && _prd_from_local=1
+    fi
+    if [ -z "$_prd_path" ] && [ -f "$_prd_main" ]; then
+      _prd_path="$(_yaml_plugin_get_from_file "$_prd_main" "$_prd_name" "path" 2>/dev/null || true)"
+    fi
     if [ -n "$_prd_path" ]; then
       # Normalize trailing /plugin.yaml to parent directory
       case "$_prd_path" in
@@ -50,6 +95,37 @@ plugin_resolve_dir() {
       # Strip trailing slashes
       _prd_path="$(strip_trailing_slashes "$_prd_path")"
       # If relative path, prefix with workspace root if needed
+      case "$_prd_path" in
+        /*) _prd_full="$_prd_path" ;;
+        *)
+          if [ -n "$_ws_root" ] && [ "$_ws_root" != "." ]; then
+            _prd_full="$_ws_root/${_prd_path#./}"
+          else
+            _prd_full="$_prd_path"
+          fi
+          ;;
+      esac
+      _prd_resolved="$(resolve_path "$_prd_full" 2>/dev/null || true)"
+      if [ "$_prd_from_local" -eq 0 ] && command -v validate_repo_target_path >/dev/null 2>&1; then
+        if ! validate_repo_target_path "$_prd_full" "$_ws_root" 0; then
+          log_err "Plugin '$_prd_name' declares path outside workspace in team config: $_prd_path"
+          return 1
+        fi
+      fi
+      if [ -n "$_prd_resolved" ] && [ -d "$_prd_resolved" ] && [ -f "$_prd_resolved/plugin.yaml" ]; then
+        printf '%s' "$_prd_resolved"
+        return 0
+      fi
+      return 1
+    fi
+  elif command -v yaml_get_plugin_config >/dev/null 2>&1; then
+    _prd_path="$(yaml_get_plugin_config "$_prd_name" "path" 2>/dev/null || true)"
+    if [ -n "$_prd_path" ]; then
+      case "$_prd_path" in
+        */plugin.yaml) _prd_path="${_prd_path%/plugin.yaml}" ;;
+        plugin.yaml)   _prd_path="." ;;
+      esac
+      _prd_path="$(strip_trailing_slashes "$_prd_path")"
       case "$_prd_path" in
         /*) _prd_full="$_prd_path" ;;
         *)
@@ -736,7 +812,11 @@ validate_configured_plugins() {
     fi
 
     # Invoke optional plugin-defined Fail-Fast config validator contract (hooks/validate_config.sh)
+    # Under RNEX_IGNORE_HOOKS=1, skip validators for non-builtin (untrusted/external) plugins.
     if command -v yaml_plugin_enabled >/dev/null 2>&1 && yaml_plugin_enabled "$_vcp_name" 2>/dev/null; then
+      if [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && ! _plugin_is_builtin "$_vcp_name" "$_vcp_dir"; then
+        continue
+      fi
       _vcp_ws="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
       _vcp_validator=""
       if [ -f "$_vcp_dir/hooks/validate_config.sh" ]; then

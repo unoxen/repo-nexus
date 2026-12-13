@@ -50,18 +50,65 @@ RNEX_LLM_WIKI_BTREE_HELPERS_SH_SOURCED=1
 # @returns: 0 on success.
 # @sideEffects: Creates ${RNEX_WIKI_ROOT}/repo-nexus.md if no repo-nexus* shard exists.
 # -----------------------------------------------------------------------------
+_validate_wiki_base_id() {
+    _vwb_id="${1:-}"
+    case "$_vwb_id" in
+        ''|.|..|*..*|-*|*/*|*\\*|*[!a-z0-9._-]*)
+            return 1
+            ;;
+        repo-nexus|repo-nexus-[a-z0-9._-]*|repos-[a-z0-9._-]*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+_assert_wiki_target_safe() {
+    _awt_path="${1:-}"
+    [ -n "$_awt_path" ] || return 1
+    case "/$_awt_path/" in
+        */../*) return 1 ;;
+    esac
+    [ ! -L "$_awt_path" ] || return 1
+    if [ -e "$_awt_path" ] && [ ! -f "$_awt_path" ]; then
+        return 1
+    fi
+    _awt_w_canon="$(cd -P -- "$RNEX_WIKI_ROOT" 2>/dev/null && pwd -P)" || return 1
+    _awt_p_dir="$(dirname -- "$_awt_path")"
+    _awt_p_canon="$(cd -P -- "$_awt_p_dir" 2>/dev/null && pwd -P)" || return 1
+    _awt_full="${_awt_p_canon}/$(basename -- "$_awt_path")"
+    case "$_awt_full" in
+        "${_awt_w_canon}"/?*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 ensure_baseline_flat_shards() {
     mkdir -p "$RNEX_WIKI_ROOT"
     _has_nexus_shard=0
     for _nf in "${RNEX_WIKI_ROOT}"/repo-nexus*.md; do
+        if [ -L "$_nf" ]; then
+            printf 'Error [wiki]: Refusing to operate on symbolic link shard: %s\n' "$_nf" >&2
+            return 1
+        fi
         [ -f "$_nf" ] && { _has_nexus_shard=1; break; }
     done
     if [ "$_has_nexus_shard" -eq 0 ]; then
-        cat <<'EOF' > "${RNEX_WIKI_ROOT}/repo-nexus.md"
+        _eb_target="${RNEX_WIKI_ROOT}/repo-nexus.md"
+        _assert_wiki_target_safe "$_eb_target" || {
+            printf 'Error [wiki]: Refusing unsafe baseline shard target: %s\n' "$_eb_target" >&2
+            return 1
+        }
+        _eb_tmp="$(mktemp "${RNEX_WIKI_ROOT}/.tmp.rn.XXXXXX")" || return 1
+        cat <<'EOF' > "$_eb_tmp"
 # Wiki Shard: repo-nexus
 
 - *(No source pages indexed for `repo-nexus` yet.)*
 EOF
+        chmod 0644 "$_eb_tmp" 2>/dev/null || true
+        mv "$_eb_tmp" "$_eb_target" || { rm -f "$_eb_tmp"; return 1; }
     fi
     return 0
 }
@@ -84,8 +131,18 @@ write_btree_shard_entries() {
     _wb_source="$3"
     _wb_is_file="${4:-0}"
 
-    _wb_sid="$(basename "$_wb_file" .md)"
-    _wb_merged="${_wb_file}.mrg.$$"
+    _assert_wiki_target_safe "$_wb_file" || {
+        printf 'Error [wiki]: Refusing unsafe shard target: %s\n' "$_wb_file" >&2
+        return 1
+    }
+    _validate_wiki_base_id "$_wb_base_id" || {
+        printf 'Error [wiki]: Refusing unsafe base shard id: %s\n' "$_wb_base_id" >&2
+        return 1
+    }
+
+    _wb_dir="$(dirname -- "$_wb_file")"
+    _wb_sid="$(basename -- "$_wb_file" .md)"
+    _wb_merged="$(mktemp "${_wb_dir}/.tmp.mrg.XXXXXX")" || return 1
     : > "$_wb_merged"
 
     if [ -f "$_wb_file" ]; then
@@ -100,11 +157,12 @@ write_btree_shard_entries() {
 
     atomic_sort_unique_file "$_wb_merged" || true
 
-    _wb_tmp="${_wb_file}.tmp.$$"
+    _wb_tmp="$(mktemp "${_wb_dir}/.tmp.wb.XXXXXX")" || { rm -f "$_wb_merged"; return 1; }
     printf '# Wiki Index Shard: %s\n<!-- base: %s -->\n\n' "$_wb_sid" "$_wb_base_id" > "$_wb_tmp"
     cat "$_wb_merged" >> "$_wb_tmp"
     rm -f "$_wb_merged"
-    mv "$_wb_tmp" "$_wb_file"
+    chmod 0644 "$_wb_tmp" 2>/dev/null || true
+    mv "$_wb_tmp" "$_wb_file" || { rm -f "$_wb_tmp"; return 1; }
     return 0
 }
 
@@ -477,14 +535,24 @@ append_wiki_log_entry() {
     _action="$(sanitize_single_line_text "$1")"
     _details="$(sanitize_single_line_text "$2")"
     mkdir -p "$RNEX_WIKI_ROOT"
-    if [ ! -f "$RNEX_WIKI_LOG_FILE" ]; then
-        cat <<'EOF' > "$RNEX_WIKI_LOG_FILE"
+    _assert_wiki_target_safe "$RNEX_WIKI_LOG_FILE" || {
+        printf 'Error [wiki]: Refusing unsafe log target: %s\n' "$RNEX_WIKI_LOG_FILE" >&2
+        return 1
+    }
+    _awl_log_dir="$(dirname -- "$RNEX_WIKI_LOG_FILE")"
+    _awl_log_tmp="$(mktemp "${_awl_log_dir}/.tmp.log.XXXXXX")" || return 1
+    if [ -f "$RNEX_WIKI_LOG_FILE" ]; then
+        cat "$RNEX_WIKI_LOG_FILE" > "$_awl_log_tmp"
+    else
+        cat <<'EOF' > "$_awl_log_tmp"
 # Wiki Operational Log
 
 EOF
     fi
     _utc_date="$(get_iso_utc_date)"
-    printf -- '- **%s** | `%s` | %s\n' "$_utc_date" "$_action" "$_details" >> "$RNEX_WIKI_LOG_FILE"
+    printf -- '- **%s** | `%s` | %s\n' "$_utc_date" "$_action" "$_details" >> "$_awl_log_tmp"
+    chmod 0644 "$_awl_log_tmp" 2>/dev/null || true
+    mv "$_awl_log_tmp" "$RNEX_WIKI_LOG_FILE" || { rm -f "$_awl_log_tmp"; return 1; }
     trim_wiki_log_records "$RNEX_WIKI_LOG_FILE" "${RNEX_WIKI_LOG_MAX_RECORDS:-1000}"
     return 0
 }
@@ -995,9 +1063,9 @@ derive_base_id_for_shard() {
     esac
 
     # 2. Read embedded metadata tag if present (for synthetic/unmounted test shards)
-    if [ -f "$_shard_path" ]; then
+    if [ -f "$_shard_path" ] && [ ! -L "$_shard_path" ]; then
         _meta_base="$(LC_ALL=C sed -n 's/^<!-- base: \(.*\) -->$/\1/p' "$_shard_path" 2>/dev/null | head -n 1)"
-        if [ -n "$_meta_base" ]; then
+        if [ -n "$_meta_base" ] && _validate_wiki_base_id "$_meta_base"; then
             printf '%s\n' "$_meta_base"
             return 0
         fi
@@ -1021,7 +1089,9 @@ derive_base_id_for_shard() {
             print s
         }
     ')"
-    printf '%s\n' "${_stripped:-$_sid}"
+    _final_base="${_stripped:-$_sid}"
+    _validate_wiki_base_id "$_final_base" || return 1
+    printf '%s\n' "$_final_base"
     return 0
 }
 
@@ -1452,12 +1522,17 @@ remove_wiki_entries_for_paths() {
 # -----------------------------------------------------------------------------
 touch_base_shard_if_siblings_exist() {
     _tbs_base="$1"
+    _validate_wiki_base_id "$_tbs_base" || return 1
     for _tbs_sib in "${RNEX_WIKI_ROOT}/${_tbs_base}-"*.md; do
-        if [ -f "$_tbs_sib" ]; then
+        if [ -f "$_tbs_sib" ] && [ ! -L "$_tbs_sib" ]; then
             _tbs_base_file="${RNEX_WIKI_ROOT}/${_tbs_base}.md"
+            _assert_wiki_target_safe "$_tbs_base_file" || return 1
             if [ ! -f "$_tbs_base_file" ]; then
+                _tbs_tmp="$(mktemp "${RNEX_WIKI_ROOT}/.tmp.tbs.XXXXXX")" || return 1
                 printf '# Wiki Index Shard: %s\n<!-- base: %s -->\n\n' \
-                    "$_tbs_base" "$_tbs_base" > "$_tbs_base_file"
+                    "$_tbs_base" "$_tbs_base" > "$_tbs_tmp"
+                chmod 0644 "$_tbs_tmp" 2>/dev/null || true
+                mv "$_tbs_tmp" "$_tbs_base_file" || { rm -f "$_tbs_tmp"; return 1; }
             fi
             break
         fi

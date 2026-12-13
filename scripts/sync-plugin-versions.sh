@@ -24,6 +24,13 @@ if [ -z "$VERSION" ]; then
   printf 'Error: Unable to extract version from %s\n' "$PKG_JSON" >&2
   exit 1
 fi
+case "$VERSION" in
+  *"
+"*|*"$(printf '\r')"*)
+    printf 'Error: Invalid semver version "%s"\n' "$VERSION" >&2
+    exit 1
+    ;;
+esac
 if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
   printf 'Error: Invalid semver version "%s"\n' "$VERSION" >&2
   exit 1

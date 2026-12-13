@@ -48,7 +48,13 @@ _rnex_completions() {
       COMPREPLY=( $(compgen -W "list info enable install update disable help $plugins" -- "$cur") )
       return 0
       ;;
-    remove|clone|status|exec|set)
+    set)
+      local repos
+      repos=$(rnex list 2>/dev/null | awk '/^[a-zA-Z0-9._-]/ && $1 != "NAME" && $1 !~ /^-+$/ {print $1}')
+      COMPREPLY=( $(compgen -W "$repos --enable --disable --readonly --readwrite --global --local" -- "$cur") )
+      return 0
+      ;;
+    remove|clone|status|exec)
       local repos
       repos=$(rnex list 2>/dev/null | awk '/^[a-zA-Z0-9._-]/ && $1 != "NAME" && $1 !~ /^-+$/ {print $1}')
       COMPREPLY=( $(compgen -W "$repos" -- "$cur") )
@@ -72,7 +78,7 @@ _rnex_auto_sync() {
   local _stamp=".rnex/sync_stamp"
   if [ ! -f "$_stamp" ] || [ "$_cfg" -nt "$_stamp" ] || \
      { [ -f .local.rnex.yaml ] && [ .local.rnex.yaml -nt "$_stamp" ]; }; then
-    rnex sync -y --quiet || true
+    rnex --ignore-hooks sync -y --quiet || true
   fi
   return "$_prev_rc"
 }
@@ -178,7 +184,7 @@ _rnex_auto_sync() {
   local _stamp=".rnex/sync_stamp"
   if [ ! -f "$_stamp" ] || [ "$_cfg" -nt "$_stamp" ] || \
      { [ -f .local.rnex.yaml ] && [ .local.rnex.yaml -nt "$_stamp" ]; }; then
-    rnex sync -y --quiet || true
+    rnex --ignore-hooks sync -y --quiet || true
   fi
   return "$_prev_rc"
 }
@@ -217,7 +223,7 @@ function _rnex_auto_sync --on-event fish_prompt
   test -f rnex.yaml; or return 0
   set -l _stamp .rnex/sync_stamp
   if not test -f "$_stamp"; or test rnex.yaml -nt "$_stamp"; or test -f .local.rnex.yaml -a .local.rnex.yaml -nt "$_stamp"
-    rnex sync -y --quiet
+    rnex --ignore-hooks sync -y --quiet; or true
   end
 end
 EOF

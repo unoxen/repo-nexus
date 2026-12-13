@@ -233,10 +233,16 @@ run_test "Shell completion generator (bash, zsh, fish) including readonly"
 _zsh_comp="$("$TEST_WORKSPACE/rnex" completion zsh 2>&1)"
 echo "$_zsh_comp" | grep -q "compdef rnex" || { fail "zsh completion missing compdef"; exit 1; }
 echo "$_zsh_comp" | grep -q "readonly" || { fail "zsh completion missing readonly"; exit 1; }
+if command -v zsh >/dev/null 2>&1; then
+  printf '%s\n' "$_zsh_comp" | zsh -n || { fail "zsh completion produced invalid zsh syntax"; exit 1; }
+fi
 _bash_comp="$("$TEST_WORKSPACE/rnex" completion bash 2>&1)"
 echo "$_bash_comp" | grep -q "complete -F _rnex_completions" || { fail "bash completion missing complete -F"; exit 1; }
+echo "$_bash_comp" | grep -q "readonly" || { fail "bash completion missing readonly"; exit 1; }
+echo "$_bash_comp" | grep -q -- "--ignore-hooks sync" || { fail "bash prompt auto-sync missing --ignore-hooks"; exit 1; }
 _fish_comp="$("$TEST_WORKSPACE/rnex" completion fish 2>&1)"
 echo "$_fish_comp" | grep -q "readonly" || { fail "fish completion missing readonly"; exit 1; }
+echo "$_fish_comp" | grep -q -- "--ignore-hooks sync" || { fail "fish prompt auto-sync missing --ignore-hooks"; exit 1; }
 set +e
 "$TEST_WORKSPACE/rnex" completion tcsh >/dev/null 2>&1
 _bad_shell_rc=$?
@@ -301,6 +307,7 @@ _gitkeep_count="$(git -C "$DIR" ls-files "*.gitkeep" 2>/dev/null | wc -l | tr -d
 TEST_CLI_INST_BIN="$TEST_TMP/test-cli-inst-bin"
 TEST_CLI_INST_SHARE="$TEST_TMP/test-cli-inst-share"
 mkdir -p "$TEST_CLI_INST_BIN" "$TEST_CLI_INST_SHARE/editors/vscode"
+touch "$TEST_CLI_INST_SHARE/rnex"
 RNEX_INSTALL_DIR="$TEST_CLI_INST_SHARE" "$DIR/rnex" install "$TEST_CLI_INST_BIN" >/dev/null
 [ -x "$TEST_CLI_INST_BIN/rnex" ] || { fail "rnex install did not create executable in bin dir"; exit 1; }
 [ -d "$TEST_CLI_INST_SHARE/lib" ] || { fail "rnex install did not copy lib/ to install dir"; exit 1; }

@@ -16,8 +16,13 @@ if [ -z "$DIR" ] || [ ! -f "$DIR/rnex" ]; then
   done
 fi
 CLI="$DIR/rnex"
-export RNEX_LIB_DIR="$DIR/lib"
-export PATH="$DIR:$PATH"
+
+# Isolate test execution from host Git config and ambient RNEX_* variables
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL=/dev/null
+unset RNEX_LIB_DIR RNEX_ROOT RNEX_CONFIG RNEX_IGNORE_HOOKS RNEX_QUIET \
+      RNEX_PLUGINS_DIR RNEX_SKILLS_DIR RNEX_INSTALL_DIR RNEX_BIN_DIR \
+      NEXUS_DIR WORKSPACE_YAML WORKSPACE_LOCAL_YAML SKIP_VERSION_BUMP SKIP_GIT_TAG
 
 # Configure git identity for test repository commits
 export GIT_AUTHOR_NAME="Test Runner"
