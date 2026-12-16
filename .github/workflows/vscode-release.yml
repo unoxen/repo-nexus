@@ -96,9 +96,11 @@ jobs:
           fi
 
           # Validate strict single-line numeric vscode-vX.Y.Z semantic tag syntax (VS Marketplace rejects hyphenated prereleases)
+          _nl="$(printf '\nx')"
+          _nl="${_nl%x}"
+          _cr="$(printf '\r')"
           case "$EFFECTIVE_TAG" in
-            *"
-"*|*"$(printf '\r')"*)
+            *"$_nl"*|*"$_cr"*)
               printf '::error::Invalid VS Code extension tag (newlines not permitted): "%s"\n' "$EFFECTIVE_TAG"
               exit 1
               ;;
