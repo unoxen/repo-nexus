@@ -77,7 +77,7 @@ jobs:
             echo "::error::Forbidden source, test, sourcemap, or node_modules files detected in VSIX allowlist."
             exit 1
           fi
-          for req in package.json dist/extension.js LICENSE; do
+          for req in package.json dist/extension.js LICENSE schemas/rnex.schema.json schemas/local.rnex.schema.json media/rnex-activity.svg; do
             if ! printf '%s\n' "$MANIFEST_FILES" | grep -Fxq -- "$req"; then
               printf '::error::Required VSIX entry missing: %s\n' "$req"
               exit 1

@@ -32,11 +32,271 @@
     "vscode": "^1.90.0"
   },
   "main": "./dist/extension.js",
-  "activationEvents": [],
-  "contributes": {},
+  "activationEvents": [
+    "workspaceContains:rnex.yaml",
+    "workspaceContains:.rnex.yaml",
+    "workspaceContains:.local.rnex.yaml"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Repo Nexus",
+      "properties": {
+        "rnex.cliPath": {
+          "type": "string",
+          "default": "rnex",
+          "description": "Path to the rnex executable (validated against path traversal and shell metacharacters)."
+        },
+        "rnex.status.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the Repo Nexus status indicator in the Status Bar."
+        },
+        "rnex.status.pollIntervalSeconds": {
+          "type": "integer",
+          "default": 60,
+          "minimum": 0,
+          "maximum": 3600,
+          "description": "Background status refresh interval in seconds (0 disables polling and relies on file watchers only)."
+        },
+        "rnex.status.showCounts": {
+          "type": "boolean",
+          "default": true,
+          "description": "Display active/total and dirty repository counts in the Status Bar."
+        },
+        "rnex.exec.timeoutSeconds": {
+          "type": "integer",
+          "default": 120,
+          "minimum": 5,
+          "maximum": 3600,
+          "description": "Maximum execution timeout in seconds for rnex exec and rnex clone operations."
+        },
+        "rnex.exec.revealOutputOnRun": {
+          "type": "string",
+          "enum": [
+            "always",
+            "onError",
+            "never"
+          ],
+          "default": "onError",
+          "description": "Output channel reveal policy when running Repo Nexus commands."
+        },
+        "rnex.workspace.autoSyncOnManifestSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically run rnex sync when rnex.yaml or .local.rnex.yaml is saved."
+        },
+        "rnex.logging.level": {
+          "type": "string",
+          "enum": [
+            "error",
+            "warn",
+            "info",
+            "debug"
+          ],
+          "default": "info",
+          "description": "Diagnostic log verbosity for the Repo Nexus Output Channel."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "rnex.init",
+        "title": "Repo Nexus: Initialize Workspace",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "rnex.clone",
+        "title": "Repo Nexus: Clone All Member Repositories",
+        "icon": "$(repo-clone)"
+      },
+      {
+        "command": "rnex.sync",
+        "title": "Repo Nexus: Sync Workspace & AI Context",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "rnex.status",
+        "title": "Repo Nexus: Refresh & Show Status",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "rnex.repo.add",
+        "title": "Repo Nexus: Add Member Repository",
+        "icon": "$(add)"
+      },
+      {
+        "command": "rnex.repo.clone",
+        "title": "Repo Nexus: Clone Member Repository",
+        "icon": "$(repo-clone)"
+      },
+      {
+        "command": "rnex.repo.toggleLocal",
+        "title": "Repo Nexus: Toggle Repository (Local Override)",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "rnex.repo.openInTerminal",
+        "title": "Repo Nexus: Open Repository in Terminal",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "rnex.repo.revealInExplorer",
+        "title": "Repo Nexus: Reveal Repository in Explorer",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "rnex.exec",
+        "title": "Repo Nexus: Run Batch Command Across Repos",
+        "icon": "$(terminal-bash)"
+      },
+      {
+        "command": "rnex.openManifest",
+        "title": "Repo Nexus: Open Shared Manifest (rnex.yaml)",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "rnex.openLocalManifest",
+        "title": "Repo Nexus: Open Local Manifest (.local.rnex.yaml)",
+        "icon": "$(file-symlink-file)"
+      },
+      {
+        "command": "rnex.openOutput",
+        "title": "Repo Nexus: Show Output Logs",
+        "icon": "$(output)"
+      },
+      {
+        "command": "rnex.statusMenu",
+        "title": "Repo Nexus: Open Quick Status Menu"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "rnex-explorer",
+          "title": "Nexus Explorer",
+          "icon": "media/rnex-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "rnex-explorer": [
+        {
+          "id": "rnex.reposView",
+          "name": "Member Repositories"
+        },
+        {
+          "id": "rnex.pluginsContextView",
+          "name": "Plugins & Context"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "rnex.reposView",
+        "contents": "No Repo Nexus workspace (`rnex.yaml`) detected in this folder.\n[Initialize Workspace](command:rnex.init)",
+        "when": "!rnex.hasWorkspace"
+      },
+      {
+        "view": "rnex.reposView",
+        "contents": "Repo Nexus CLI (`rnex`) was not found on PATH.\n[Setup Repo Nexus CLI](command:rnex.statusMenu)",
+        "when": "rnex.cliMissing"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "rnex.status",
+          "when": "view == rnex.reposView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "rnex.sync",
+          "when": "view == rnex.reposView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "rnex.clone",
+          "when": "view == rnex.reposView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "rnex.repo.add",
+          "when": "view == rnex.reposView",
+          "group": "navigation@4"
+        },
+        {
+          "command": "rnex.status",
+          "when": "view == rnex.pluginsContextView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "rnex.openManifest",
+          "when": "view == rnex.pluginsContextView",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "rnex.repo.openInTerminal",
+          "when": "view == rnex.reposView && viewItem =~ /^rnexRepo\\.(cloned|dirty)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "rnex.repo.revealInExplorer",
+          "when": "view == rnex.reposView && viewItem =~ /^rnexRepo\\.(cloned|dirty)$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "rnex.repo.toggleLocal",
+          "when": "view == rnex.reposView && viewItem =~ /^rnexRepo\\.(cloned|dirty)$/",
+          "group": "inline@3"
+        },
+        {
+          "command": "rnex.repo.clone",
+          "when": "view == rnex.reposView && viewItem == rnexRepo.uncloned",
+          "group": "inline@1"
+        },
+        {
+          "command": "rnex.repo.toggleLocal",
+          "when": "view == rnex.reposView && viewItem == rnexRepo.uncloned",
+          "group": "inline@2"
+        },
+        {
+          "command": "rnex.repo.toggleLocal",
+          "when": "view == rnex.reposView && viewItem == rnexRepo.disabled",
+          "group": "inline@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "rnex.statusMenu",
+          "when": "false"
+        }
+      ]
+    },
+    "yamlValidation": [
+      {
+        "fileMatch": [
+          "rnex.yaml",
+          ".rnex.yaml",
+          "**/rnex.yaml",
+          "**/.rnex.yaml"
+        ],
+        "url": "./schemas/rnex.schema.json"
+      },
+      {
+        "fileMatch": [
+          ".local.rnex.yaml",
+          "**/.local.rnex.yaml"
+        ],
+        "url": "./schemas/local.rnex.schema.json"
+      }
+    ]
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node esbuild.config.mjs",
+    "compile": "npm run typecheck && npm run build",
     "test": "node --test tests/*.test.mjs",
     "package": "vsce package --no-dependencies",
     "vscode:prepublish": "npm run build"

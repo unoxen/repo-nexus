@@ -30,6 +30,11 @@ const BUILD_CONFIG = Object.freeze({
   outfilePath: resolve(EXTENSION_ROOT, 'dist', 'extension.js'),
   rootLicensePath: resolve(EXTENSION_ROOT, '..', '..', 'LICENSE'),
   localLicensePath: resolve(EXTENSION_ROOT, 'LICENSE'),
+  requiredAssetPaths: Object.freeze([
+    resolve(EXTENSION_ROOT, 'schemas', 'rnex.schema.json'),
+    resolve(EXTENSION_ROOT, 'schemas', 'local.rnex.schema.json'),
+    resolve(EXTENSION_ROOT, 'media', 'rnex-activity.svg'),
+  ]),
   nodeTarget: 'node20',
   platform: 'node',
   format: 'cjs',
@@ -55,6 +60,13 @@ function assertRequiredInputs(config) {
   // Verify the canonical root LICENSE exists so `.vsix` packages remain compliant.
   if (!existsSync(config.rootLicensePath)) {
     throw new Error(`Missing repository root LICENSE: ${config.rootLicensePath}`);
+  }
+
+  // Verify required static extension assets (schemas & Activity Bar icon) exist.
+  for (const assetPath of config.requiredAssetPaths) {
+    if (!existsSync(assetPath)) {
+      throw new Error(`Missing required extension asset: ${assetPath}`);
+    }
   }
 }
 

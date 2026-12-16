@@ -1,6 +1,6 @@
 # ============================================================================
 # .vscodeignore — Deny-by-default VSIX packaging allowlist
-# Ships strictly runtime bundle and Marketplace metadata.
+# Ships strictly runtime bundle, schemas, media, and Marketplace metadata.
 # ============================================================================
 **
 !package.json
@@ -9,4 +9,7 @@
 !LICENSE
 !dist/extension.js
 !dist/extension.js.LEGAL.txt
+!schemas/rnex.schema.json
+!schemas/local.rnex.schema.json
+!media/rnex-activity.svg
 dist/**/*.map

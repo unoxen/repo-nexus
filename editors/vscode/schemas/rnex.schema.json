@@ -1,0 +1,230 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://unoxen.github.io/repo-nexus/schemas/rnex.schema.json",
+  "title": "Repo Nexus Workspace Manifest (rnex.yaml)",
+  "description": "Shared team manifest for a Repo Nexus (rnex) multi-repository workspace.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Human-readable workspace identifier."
+    },
+    "description": {
+      "type": "string",
+      "description": "Short summary of the multi-repository workspace."
+    },
+    "reposDir": {
+      "type": "string",
+      "default": "repos",
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$",
+      "description": "Workspace-relative directory where member repositories are cloned (default: repos)."
+    },
+    "git": {
+      "type": "object",
+      "description": "Git integration settings for .gitignore rules and managed Git hooks.",
+      "additionalProperties": false,
+      "properties": {
+        "ignore": {
+          "type": "array",
+          "description": "Entries managed inside the REPO-NEXUS block of .gitignore.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hooks": {
+          "type": "object",
+          "description": "Declarative Git hook commands installed by rnex sync.",
+          "properties": {
+            "post-merge": { "$ref": "#/definitions/commandList" },
+            "post-checkout": { "$ref": "#/definitions/commandList" },
+            "post-commit": { "$ref": "#/definitions/commandList" },
+            "pre-commit": { "$ref": "#/definitions/commandList" },
+            "pre-push": { "$ref": "#/definitions/commandList" }
+          },
+          "additionalProperties": { "$ref": "#/definitions/commandList" }
+        }
+      }
+    },
+    "rnexHooks": {
+      "type": "object",
+      "description": "Opt-in Repo Nexus CLI lifecycle hooks.",
+      "additionalProperties": false,
+      "properties": {
+        "beforeInit": { "$ref": "#/definitions/commandList" },
+        "afterInit": { "$ref": "#/definitions/commandList" },
+        "beforeSync": { "$ref": "#/definitions/commandList" },
+        "afterSync": { "$ref": "#/definitions/commandList" },
+        "beforeClone": { "$ref": "#/definitions/commandList" },
+        "afterClone": { "$ref": "#/definitions/commandList" },
+        "beforeRepoAdd": { "$ref": "#/definitions/commandList" },
+        "afterRepoAdd": { "$ref": "#/definitions/commandList" },
+        "beforeRepoRemove": { "$ref": "#/definitions/commandList" },
+        "afterRepoRemove": { "$ref": "#/definitions/commandList" },
+        "beforeRepoSet": { "$ref": "#/definitions/commandList" },
+        "afterRepoSet": { "$ref": "#/definitions/commandList" },
+        "beforePluginEnable": { "$ref": "#/definitions/commandList" },
+        "afterPluginEnable": { "$ref": "#/definitions/commandList" },
+        "beforePluginDisable": { "$ref": "#/definitions/commandList" },
+        "afterPluginDisable": { "$ref": "#/definitions/commandList" },
+        "beforePluginCommand": { "$ref": "#/definitions/commandList" },
+        "afterPluginCommand": { "$ref": "#/definitions/commandList" },
+        "beforeExec": { "$ref": "#/definitions/commandList" },
+        "afterExec": { "$ref": "#/definitions/commandList" }
+      }
+    },
+    "repos": {
+      "type": ["object", "null"],
+      "description": "Member repositories managed by Repo Nexus.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/repoEntry"
+      }
+    },
+    "plugins": {
+      "type": ["object", "null"],
+      "description": "Scoped plugins and AI provider integrations enabled in this workspace.",
+      "properties": {
+        "claude": { "$ref": "#/definitions/aiProviderPlugin" },
+        "cursor": { "$ref": "#/definitions/aiProviderPlugin" },
+        "codex": { "$ref": "#/definitions/aiProviderPlugin" },
+        "gemini": { "$ref": "#/definitions/aiProviderPlugin" },
+        "windsurf": { "$ref": "#/definitions/aiProviderPlugin" },
+        "copilot": { "$ref": "#/definitions/aiProviderPlugin" },
+        "vscode": { "$ref": "#/definitions/vscodePlugin" },
+        "llm-wiki": { "$ref": "#/definitions/llmWikiPlugin" }
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/genericPlugin"
+      }
+    }
+  },
+  "definitions": {
+    "commandList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "repoEntry": {
+      "type": ["object", "null"],
+      "description": "Configuration for a single member repository.",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Git remote URL (SSH or HTTPS) used by rnex clone."
+        },
+        "path": {
+          "type": "string",
+          "description": "Optional custom relative or local path for the member repository."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Optional target Git branch checked out when cloning."
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether this repository is active for clone, sync, and exec."
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Marks the repository as read-only for AI instructions and workspace integrations."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short summary of the repository's role included in AI context."
+        }
+      }
+    },
+    "aiProviderPlugin": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "skills": {
+          "type": "boolean",
+          "default": true,
+          "description": "Project workspace skills for this AI provider."
+        },
+        "hooks": {
+          "type": "object",
+          "description": "Opt-in native assistant lifecycle hooks.",
+          "properties": {
+            "SessionStart": { "$ref": "#/definitions/commandList" }
+          },
+          "additionalProperties": { "$ref": "#/definitions/commandList" }
+        }
+      }
+    },
+    "vscodePlugin": {
+      "type": ["object", "null"],
+      "description": "Built-in vscode plugin configuration for generating <name>.code-workspace.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "codeWorkspace": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "default": "rnex",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "description": "Base filename for <name>.code-workspace at the workspace root."
+            },
+            "includeReadonlyRepos": {
+              "type": "boolean",
+              "default": true,
+              "description": "Include enabled, cloned read-only repositories in workspace folders."
+            },
+            "settings": {
+              "type": "object",
+              "description": "VS Code workspace settings object written to <name>.code-workspace."
+            }
+          }
+        }
+      }
+    },
+    "llmWikiPlugin": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "wikiDir": { "type": "string", "default": ".rnex/wiki" },
+        "indexFile": { "type": "string", "default": "index.md" },
+        "logFile": { "type": "string", "default": "log.md" },
+        "btreeRootMaxLines": { "type": "integer", "minimum": 1 },
+        "btreeShardMaxEntries": { "type": "integer", "minimum": 1 },
+        "sources": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "genericPlugin": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "path": {
+          "type": "string",
+          "description": "Relative directory or plugin.yaml path for a custom external plugin."
+        }
+      }
+    }
+  }
+}

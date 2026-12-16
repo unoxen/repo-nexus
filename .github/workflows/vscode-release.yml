@@ -165,6 +165,17 @@ jobs:
           npm run typecheck
           npm run build
           npm test
+          MANIFEST_FILES="$(npx --no-install @vscode/vsce ls)"
+          if printf '%s\n' "$MANIFEST_FILES" | grep -Eq '^(node_modules|src|tests)/|\.map$|\.vsix$'; then
+            echo "::error::Forbidden source, test, sourcemap, or node_modules files detected in VSIX allowlist."
+            exit 1
+          fi
+          for req in package.json dist/extension.js LICENSE schemas/rnex.schema.json schemas/local.rnex.schema.json media/rnex-activity.svg; do
+            if ! printf '%s\n' "$MANIFEST_FILES" | grep -Fxq -- "$req"; then
+              printf '::error::Required VSIX entry missing: %s\n' "$req"
+              exit 1
+            fi
+          done
           if [ "$IS_PRERELEASE" = "true" ]; then
             npx --no-install @vscode/vsce package --no-dependencies --pre-release
           else

@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://unoxen.github.io/repo-nexus/schemas/local.rnex.schema.json",
+  "title": "Repo Nexus Local Override Manifest (.local.rnex.yaml)",
+  "description": "Machine-specific gitignored overrides for Repo Nexus (rnex). Takes highest priority over rnex.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Optional local workspace name override."
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional local workspace description override."
+    },
+    "reposDir": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$",
+      "description": "Local override for member repository clone directory."
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ignore": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "hooks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "rnexHooks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string" }
+      }
+    },
+    "repos": {
+      "type": ["object", "null"],
+      "description": "Per-repository local overrides (e.g., enabled: false, readonly: true, or local URL/branch).",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*$"
+      },
+      "additionalProperties": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": {
+          "url": { "type": "string" },
+          "path": { "type": "string" },
+          "branch": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "readonly": { "type": "boolean" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "plugins": {
+      "type": ["object", "null"],
+      "description": "Per-plugin local overrides (e.g., enabled: false or custom codeWorkspace settings).",
+      "additionalProperties": {
+        "type": ["object", "null"],
+        "additionalProperties": true,
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "path": { "type": "string" }
+        }
+      }
+    }
+  }
+}
