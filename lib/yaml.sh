@@ -2529,13 +2529,14 @@ rnex_yaml_extract_nested_block() {
 #   paths (e.g., plugins.<plugin>.<section>.<subsection>...) in pure POSIX awk.
 # ==============================================================================
 
-# Internal engine for rnex_yaml_has_path, rnex_yaml_extract_path_block, and
-# rnex_yaml_is_path_mapping. Supports block mappings and inline `{...}` flow maps
-# at any depth without cross-branch or grandchild key shadowing.
-# @param $1 mode ("has"|"extract"|"is_map")
+# Internal engine for rnex_yaml_has_path, rnex_yaml_extract_path_block,
+# rnex_yaml_is_path_mapping, and rnex_yaml_is_path_sequence. Supports block
+# mappings/sequences and inline `{...}`/`[...]` flow structures at any depth
+# without cross-branch or grandchild key shadowing.
+# @param $1 mode ("has"|"extract"|"is_map"|"is_seq")
 # @param $2 file_path
 # @param $3... Path segments <key1> [<key2> ...]
-# @returns 0 if matched (and valid for mode); 1 if absent; 2 if type mismatch ("is_map").
+# @returns 0 if matched (and valid for mode); 1 if absent; 2 if type mismatch ("is_map"|"is_seq").
 # @pure
 _rnex_yaml_path_query() {
   [ $# -ge 3 ] && [ -f "$2" ] || return 1
@@ -2587,6 +2588,10 @@ _rnex_yaml_path_query() {
                 if (rv == "" || (substr(rv, 1, 1) == "{" && substr(rv, length(rv), 1) == "}")) exit 0
                 bad_type = 1; exit 2
               }
+              if (MODE == "is_seq") {
+                if (rv == "" || (substr(rv, 1, 1) == "[" && substr(rv, length(rv), 1) == "]")) exit 0
+                bad_type = 1; exit 2
+              }
               if (MODE == "extract" && rv != "") print rv
               exit 0
             }
@@ -2623,6 +2628,15 @@ _rnex_yaml_path_query() {
           if (ind == ext_ind && is_seq_line(tr)) { bad_type = 1; exit 2 }
           exit 0
         }
+        if (MODE == "is_seq") {
+          if (ws ~ /\t/) { bad_type = 1; exit 2 }
+          if (ind > ext_ind) {
+            if (is_seq_line(tr)) exit 0
+            bad_type = 1; exit 2
+          }
+          if (ind == ext_ind && is_seq_line(tr)) exit 0
+          exit 0
+        }
         if (ws ~ /\t/ || ind > ext_ind || (ind == ext_ind && is_seq_line(tr))) {
           print cl; next
         }
@@ -2657,6 +2671,11 @@ _rnex_yaml_path_query() {
         if (MODE == "is_map") {
           if (val == "") { in_ext = 1; ext_ind = ind; next }
           if (substr(val, 1, 1) == "{" && substr(val, length(val), 1) == "}") exit 0
+          bad_type = 1; exit 2
+        }
+        if (MODE == "is_seq") {
+          if (val == "") { in_ext = 1; ext_ind = ind; next }
+          if (substr(val, 1, 1) == "[" && substr(val, length(val), 1) == "]") exit 0
           bad_type = 1; exit 2
         }
         if (val != "") { print val; exit 0 }
@@ -2707,6 +2726,15 @@ rnex_yaml_is_path_mapping() {
   _rnex_yaml_path_query "is_map" "$@"
 }
 
+# Verify that an N-level key path (if declared) resolves to a YAML sequence (or empty block).
+# @param $1 file_path
+# @param $2... Path segments <key1> [<key2> ...]
+# @returns 0 if sequence/empty; 1 if absent; 2 if non-sequence (scalar, mapping, or tab-indented).
+# @pure
+rnex_yaml_is_path_sequence() {
+  _rnex_yaml_path_query "is_seq" "$@"
+}
+
 # Extract and unquote a single-line scalar value at an N-level key path.
 # Distinguishes absent keys (exit 1) from explicitly empty scalars `""` (exit 0)
 # and malformed/non-scalar values such as maps, arrays, or unclosed quotes (exit 2).
@@ -2740,52 +2768,79 @@ rnex_yaml_get_path_scalar() {
 # shellcheck disable=SC2016
 _RNEX_YAML_AWK_TO_JSON='
 function fail(ln, msg) { ERR = 1; EMSG = sprintf("YAML error (line %d): %s", ln, msg); exit 1 }
-function mk_node(t, v,    id) { id = ++NC; NT[id] = t; NV[id] = v; ML[id] = 0; SL[id] = 0; return id }
-function map_put(mid, k, cid,    idx, n) {
+function mk_node(t, v,    id) {
+  id = ++NC; NT[id] = t; NV[id] = v; ML[id] = 0; SL[id] = 0
+  if (t == "scalar") { NRV[id] = LAST_RAW; NST[id] = LAST_SCALAR_KIND }
+  return id
+}
+function map_put(mid, k, rk, cid,    n) {
   if ((mid SUBSEP k) in MKI) { MC[mid, MKI[mid, k]] = cid; return }
-  n = ++ML[mid]; MK[mid, n] = k; MC[mid, n] = cid; MKI[mid, k] = n
+  n = ++ML[mid]; MK[mid, n] = k; MRK[mid, n] = rk; MC[mid, n] = cid; MKI[mid, k] = n; MRKI[mid, rk] = n
 }
 function seq_push(sid, cid) { SC[sid, ++SL[sid]] = cid }
 function j_esc(c) { return (c in ESC) ? ESC[c] : c }
 function j_plain(s,    i, n, o) { n = length(s); o = ""; for (i = 1; i <= n; i++) o = o j_esc(substr(s, i, 1)); return DQ o DQ }
 
-function j_dquote(raw, ln,    n, inn, m, i, c, e, h, o) {
+function hex4_to_int(h,    i, d, v) {
+  v = 0
+  for (i = 1; i <= 4; i++) {
+    d = index("0123456789abcdef", tolower(substr(h, i, 1))) - 1
+    if (d < 0) return -1
+    v = v * 16 + d
+  }
+  return v
+}
+
+function j_dquote(raw, ln,    n, inn, m, i, c, e, h, hv, o, ro) {
   n = length(raw)
   if (n < 2 || substr(raw, 1, 1) != DQ || substr(raw, n, 1) != DQ) fail(ln, "unterminated double-quoted string")
-  inn = substr(raw, 2, n - 2); m = length(inn); o = ""
+  inn = substr(raw, 2, n - 2); m = length(inn); o = ""; ro = ""
   for (i = 1; i <= m; i++) {
     c = substr(inn, i, 1)
     if (c == BS) {
       if (i == m) fail(ln, "unterminated escape")
       i++; e = substr(inn, i, 1)
-      if (e == DQ) o = o BS DQ
-      else if (e == BS) o = o BS BS
-      else if (e == "/") o = o "/"
-      else if (e == "b" || e == "f" || e == "n" || e == "r" || e == "t") o = o BS e
-      else if (e == "0") o = o "\\u0000"
-      else if (e == " ") o = o " "
+      if (e == DQ) { o = o BS DQ; ro = ro DQ }
+      else if (e == BS) { o = o BS BS; ro = ro BS }
+      else if (e == "/") { o = o "/"; ro = ro "/" }
+      else if (e == "b") { o = o BS "b"; ro = ro sprintf("%c", 8) }
+      else if (e == "f") { o = o BS "f"; ro = ro sprintf("%c", 12) }
+      else if (e == "n") { o = o BS "n"; ro = ro "\n" }
+      else if (e == "r") { o = o BS "r"; ro = ro "\r" }
+      else if (e == "t") { o = o BS "t"; ro = ro "\t" }
+      else if (e == "0") {
+        if (OUT_MODE == "seq_records") fail(ln, "NUL byte not allowed")
+        o = o "\\u0000"
+      }
+      else if (e == " ") { o = o " "; ro = ro " " }
       else if (e == "u") {
         h = substr(inn, i + 1, 4)
         if (length(h) != 4 || h !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) fail(ln, "invalid \\uXXXX escape")
-        o = o "\\u" h; i += 4
+        o = o "\\u" h
+        hv = hex4_to_int(h)
+        if (hv >= 32 && hv <= 126) ro = ro sprintf("%c", hv)
+        else ro = ro "\\u" h
+        i += 4
       } else fail(ln, "unsupported escape " BS e)
     } else if (c == DQ) fail(ln, "unexpected quote in double-quoted string")
-    else o = o j_esc(c)
+    else { o = o j_esc(c); ro = ro c }
   }
+  LAST_RAW = ro
   return DQ o DQ
 }
 
-function j_squote(raw, ln,    n, inn, m, i, c, o) {
+function j_squote(raw, ln,    n, inn, m, i, c, o, ro) {
   n = length(raw)
   if (n < 2 || substr(raw, 1, 1) != SQ || substr(raw, n, 1) != SQ) fail(ln, "unterminated single-quoted string")
-  inn = substr(raw, 2, n - 2); m = length(inn); o = ""
+  inn = substr(raw, 2, n - 2); m = length(inn); o = ""; ro = ""
   for (i = 1; i <= m; i++) {
     c = substr(inn, i, 1)
     if (c == SQ) {
-      if (i < m && substr(inn, i + 1, 1) == SQ) { i++; o = o SQ }
+      if (i < m && substr(inn, i + 1, 1) == SQ) { i++; o = o SQ; ro = ro SQ }
       else fail(ln, "unexpected quote in single-quoted string")
-    } else o = o j_esc(c)
+    } else { o = o j_esc(c); ro = ro c }
   }
+  LAST_RAW = ro
   return DQ o DQ
 }
 
@@ -2797,21 +2852,23 @@ function parse_key(raw, ln,    k, fc) {
   if (k == "<<" || fc == "&" || fc == "*" || fc == "!" || fc == "{" || fc == "[" || fc == "}" || fc == "]") {
     fail(ln, "unsupported YAML key: " k)
   }
+  LAST_RAW = k
   return j_plain(k)
 }
 
 function parse_scalar(raw, ln,    v, fc) {
   v = trim(raw); fc = substr(v, 1, 1)
-  if (fc == DQ) return j_dquote(v, ln)
-  if (fc == SQ) return j_squote(v, ln)
+  if (fc == DQ) { LAST_SCALAR_KIND = "str"; return j_dquote(v, ln) }
+  if (fc == SQ) { LAST_SCALAR_KIND = "str"; return j_squote(v, ln) }
   if (fc == "&" || fc == "*" || fc == "!") fail(ln, "unsupported YAML anchor/alias/tag: " v)
   if (v ~ /^[|>]([-+0-9]*)?([ \t].*)?$/) fail(ln, "unsupported multiline block scalar: " v)
   if (fc == "}" || fc == "]") fail(ln, "unexpected closing delimiter: " fc)
-  if (v == "true" || v == "True" || v == "TRUE") return "true"
-  if (v == "false" || v == "False" || v == "FALSE") return "false"
-  if (v == "null" || v == "Null" || v == "NULL" || v == "~") return "null"
-  if (v ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) return v
+  if (v == "true" || v == "True" || v == "TRUE") { LAST_SCALAR_KIND = "bool"; LAST_RAW = "true"; return "true" }
+  if (v == "false" || v == "False" || v == "FALSE") { LAST_SCALAR_KIND = "bool"; LAST_RAW = "false"; return "false" }
+  if (v == "null" || v == "Null" || v == "NULL" || v == "~") { LAST_SCALAR_KIND = "null"; LAST_RAW = ""; return "null" }
+  if (v ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) { LAST_SCALAR_KIND = "num"; LAST_RAW = v; return v }
   if (find_colon(v) != 0) fail(ln, "invalid nested colon or unclosed quote: " v)
+  LAST_SCALAR_KIND = "str"; LAST_RAW = v
   return j_plain(v)
 }
 
@@ -2837,7 +2894,7 @@ function split_flow(inn, out_arr, ln,    n, i, c, sq, dq, d, st, cnt, exp_stk) {
   return cnt
 }
 
-function parse_flow(expr, ln,    n, i, c, sq, dq, d, fc, inn, id, cnt, seg, cp, rk, rv, estk, items) {
+function parse_flow(expr, ln,    n, i, c, sq, dq, d, fc, inn, id, cnt, seg, cp, rk, rkr, rv, estk, items) {
   expr = trim(expr); n = length(expr); fc = substr(expr, 1, 1)
   sq = 0; dq = 0; d = 0
   for (i = 1; i <= n; i++) {
@@ -2875,11 +2932,11 @@ function parse_flow(expr, ln,    n, i, c, sq, dq, d, fc, inn, id, cnt, seg, cp, 
     seg = trim(items[i])
     if (seg == "") { if (i == cnt && cnt > 1) continue; fail(ln, "empty map entry") }
     cp = find_colon(seg); if (cp <= 0) fail(ln, "expected key: value in flow map")
-    rk = parse_key(substr(seg, 1, cp - 1), ln); rv = trim(substr(seg, cp + 1))
-    if (rv == "") map_put(id, rk, mk_node("scalar", "null"))
+    rk = parse_key(substr(seg, 1, cp - 1), ln); rkr = LAST_RAW; rv = trim(substr(seg, cp + 1))
+    if (rv == "") { LAST_RAW = ""; LAST_SCALAR_KIND = "null"; map_put(id, rk, rkr, mk_node("scalar", "null")) }
     else {
       c = substr(rv, 1, 1)
-      map_put(id, rk, (c == "{" || c == "[") ? parse_flow(rv, ln) : mk_node("scalar", parse_scalar(rv, ln)))
+      map_put(id, rk, rkr, (c == "{" || c == "[") ? parse_flow(rv, ln) : mk_node("scalar", parse_scalar(rv, ln)))
     }
   }
   return id
@@ -2889,16 +2946,24 @@ function push_stk(nid, col, pcol, indless) {
   SP++; SN[SP] = nid; SI[SP] = col; SPI[SP] = pcol; SIL[SP] = indless
 }
 
-function add_map_entry(mid, mcol, entry, ln,    cp, kj, rv, fc, pid) {
+function add_map_entry(mid, mcol, entry, ln,    cp, kj, kr, rv, fc, pid) {
   cp = find_colon(entry)
   if (cp < 0) fail(ln, "unterminated quote in mapping")
   if (cp == 0) fail(ln, "expected key: value mapping")
   kj = parse_key(substr(entry, 1, cp - 1), ln)
+  kr = LAST_RAW
   rv = trim(substr(entry, cp + 1))
-  if (rv == "") { pid = mk_node("pending", ""); map_put(mid, kj, pid); push_stk(pid, -1, mcol, 0); return }
+  if (rv == "") { pid = mk_node("pending", ""); map_put(mid, kj, kr, pid); push_stk(pid, -1, mcol, 0); return }
   fc = substr(rv, 1, 1)
-  if (fc == "{" || fc == "[") map_put(mid, kj, parse_flow(rv, ln))
-  else map_put(mid, kj, mk_node("scalar", parse_scalar(rv, ln)))
+  if (fc == "{" || fc == "[") map_put(mid, kj, kr, parse_flow(rv, ln))
+  else map_put(mid, kj, kr, mk_node("scalar", parse_scalar(rv, ln)))
+}
+
+function check_rec_val(val) {
+  if (index(val, "\n") > 0 || index(val, "\r") > 0 || index(val, "\037") > 0) {
+    print "YAML error: control character not allowed in sequence record"
+    exit 1
+  }
 }
 
 function render(id, depth,    t, n, i, pad, cpad, o) {
@@ -2931,6 +2996,8 @@ BEGIN {
     else ESC[_c] = sprintf("\\u%04x", _i)
   }
   ESC[DQ] = BS DQ; ESC[BS] = BS BS
+  OUT_MODE = ENVIRON["_RNEX_YAML_OUT_MODE"]
+  LAST_RAW = ""; LAST_SCALAR_KIND = ""
   ERR = 0; NC = 0; ROOT = 0; LOCKED = 0; SP = 0
 }
 
@@ -2956,7 +3023,7 @@ BEGIN {
     if (ind == pi && is_seq_line(tr) && SP > 1 && NT[SN[SP - 1]] == "map") {
       NT[pn] = "seq"; SI[SP] = ind; SIL[SP] = 1; break
     }
-    NT[pn] = "scalar"; NV[pn] = "null"; SP--
+    NT[pn] = "scalar"; NV[pn] = "null"; NRV[pn] = ""; NST[pn] = "null"; SP--
   }
 
   # Unwind indentation stack on de-indent
@@ -2990,6 +3057,44 @@ BEGIN {
 
 END {
   if (ERR) { print EMSG; exit 1 }
+  if (OUT_MODE == "seq_records") {
+    if (ROOT == 0) exit 0
+    if (NT[ROOT] != "seq") { print "YAML error: expected sequence"; exit 1 }
+    nf = split(ENVIRON["_RNEX_YAML_REC_FIELDS"], RF, "\034")
+    for (i = 1; i <= SL[ROOT]; i++) {
+      cid = SC[ROOT, i]; ct = NT[cid]
+      if (ct == "pending" || (ct == "scalar" && NST[cid] == "null")) {
+        print "YAML error: null or empty sequence item"; exit 1
+      }
+      if (ct == "scalar") {
+        check_rec_val(NRV[cid])
+        printf "S\037%s\n", NRV[cid]
+      } else if (ct == "map") {
+        rec = "M"
+        for (j = 1; j <= nf; j++) {
+          fk = RF[j]
+          if ((cid SUBSEP fk) in MRKI) {
+            vid = MC[cid, MRKI[cid, fk]]
+            if (NT[vid] == "pending" || (NT[vid] == "scalar" && NST[vid] == "null")) {
+              rec = rec "\0370\037"
+            } else if (NT[vid] == "scalar") {
+              check_rec_val(NRV[vid])
+              rec = rec "\0371\037" NRV[vid]
+            } else {
+              printf "YAML error: expected scalar value for field \047%s\047\n", fk
+              exit 1
+            }
+          } else {
+            rec = rec "\0370\037"
+          }
+        }
+        printf "%s\n", rec
+      } else {
+        print "YAML error: unexpected nested sequence item"; exit 1
+      }
+    }
+    exit 0
+  }
   if (ROOT == 0) { print "{}"; exit 0 }
   print render(ROOT, 0)
 }
@@ -3011,5 +3116,43 @@ rnex_yaml_block_to_json() {
       exit 1
     fi
     printf '%s\n' "$_out"
+  )
+}
+
+# ------------------------------------------------------------------------------
+# Parse a YAML sequence block from stdin into \037-delimited scalar/map records.
+# Each sequence element emits one line:
+#   - Scalar element:  S\037<raw_value>
+#   - Mapping element: M\037<has_f1>\037<val_f1>[\037<has_f2>\037<val_f2>...]
+# Empty sequence (`[]` or empty block) emits nothing and exits 0.
+# @param $@ - One or more mapping field names to project for mapping items.
+# @param stdin - Extracted YAML sequence block.
+# @returns Record lines on stdout (exit 0), or error on stderr (exit 1).
+# @pure
+# ------------------------------------------------------------------------------
+rnex_yaml_seq_block_to_records() {
+  (
+    set +e
+    _rysr_sep="$(printf '\034')"
+    _rysr_fields=""
+    _rysr_cnt=0
+    for _rysr_f in "$@"; do
+      [ -n "$_rysr_f" ] || continue
+      _rysr_cnt=$((_rysr_cnt + 1))
+      if [ "$_rysr_cnt" -eq 1 ]; then
+        _rysr_fields="$_rysr_f"
+      else
+        _rysr_fields="${_rysr_fields}${_rysr_sep}${_rysr_f}"
+      fi
+    done
+    _out="$(LC_ALL=C _RNEX_YAML_OUT_MODE="seq_records" _RNEX_YAML_REC_FIELDS="$_rysr_fields" \
+      awk "${_RNEX_YAML_AWK_LEX}${_RNEX_YAML_AWK_TO_JSON}")"
+    _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+      printf '%b[✗]%b %s\n' "${_R:-}" "${_NC:-}" "${_out:-Invalid YAML sequence block}" >&2
+      exit 1
+    fi
+    [ -n "$_out" ] && printf '%s\n' "$_out"
+    exit 0
   )
 }

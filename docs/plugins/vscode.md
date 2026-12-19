@@ -7,7 +7,7 @@ description: Generate and reconcile a VS Code multi-root .code-workspace file fo
 
 The **`vscode`** plugin generates and reconciles a VS Code multi-root `<name>.code-workspace` file at the workspace root for enabled, cloned member repositories in a Repo Nexus workspace.
 
-All configuration lives exclusively under `plugins.vscode.codeWorkspace`, supporting two-level manifest merging (`.local.rnex.yaml` overriding `rnex.yaml`).
+All configuration lives under `plugins.vscode` (`folders` and `codeWorkspace`), supporting two-level manifest merging (`.local.rnex.yaml` overriding `rnex.yaml`).
 
 ---
 
@@ -74,6 +74,7 @@ plugins:
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `plugins.vscode.enabled` | `boolean` | `false` (opt-in plugin) | Enables or disables the `vscode` plugin lifecycle hooks and `.code-workspace` generation. |
+| `plugins.vscode.folders` | `list` | *(omitted — auto-generated)* | Optional list of folder path strings or `{ path, name }` objects. When declared, completely replaces the default workspace root and enabled repository folders (atomic replacement across `.local.rnex.yaml` > `rnex.yaml`). |
 | `plugins.vscode.codeWorkspace.name` | `string` | `"rnex"` | Base filename for `<name>.code-workspace` at the workspace root (`.code-workspace` suffix is optional and never duplicated). |
 | `plugins.vscode.codeWorkspace.includeReadonlyRepos` | `boolean` | `true` | Controls whether enabled, cloned read-only member repositories are included in `folders`. Set to `false` to include only enabled writable repositories. |
 | `plugins.vscode.codeWorkspace.settings` | `object` | `search.exclude` defaults | VS Code `"settings"` object serialized into the `.code-workspace` JSON file. When omitted, defaults to excluding `**/node_modules`, `**/.git`, and `**/.rnex`. |
@@ -90,6 +91,36 @@ Entries in the generated `"folders"` array strictly obey repository `enabled` st
 | `true` | Exists | Read-Only (`readonly: true`) | Included | Excluded |
 | `true` | Missing / Uncloned | Any | Excluded | Excluded |
 | `false` | Any | Any | Excluded | Excluded |
+
+---
+
+## Custom Folders Override (`plugins.vscode.folders`)
+
+By default, `rnex` populates `"folders"` with the workspace root (`.`) and all enabled, physically present member repositories. To take full control over the folder list, declare `plugins.vscode.folders` in `rnex.yaml` or `.local.rnex.yaml`:
+
+```yaml
+plugins:
+  vscode:
+    enabled: true
+    # Concise path list
+    folders:
+      - "."
+      - "repos/backend"
+      - "docs"
+
+    # Or structured entries with custom display names
+    # folders:
+    #   - path: "."
+    #     name: "Workspace Root"
+    #   - path: "repos/backend"
+    #     name: "Backend API"
+```
+
+* **Complete Replacement:** When `plugins.vscode.folders` is set, it completely replaces the default auto-generated folder list (including the workspace root and member repositories). Omitting `folders` preserves the default behavior.
+* **Mixed Entries:** Concise path strings emit `{ "path": "..." }`, while structured entries emit `{ "name": "...", "path": "..." }` (or `{ "path": "..." }` if `name` is omitted). Both forms can be mixed in the same list.
+* **Atomic Precedence (`.local.rnex.yaml` > `rnex.yaml`):** Defining `plugins.vscode.folders` in `.local.rnex.yaml` replaces `rnex.yaml` atomically with no partial merging.
+* **Empty List (`folders: []`):** Emits `"folders": []` with a non-fatal warning while preserving `"settings"`.
+* **Validation & Warnings:** Object entries missing `path` (or with an empty `path`) fail fast before any files are written. Configured paths that do not exist on disk emit a non-fatal warning and are still included in the generated `.code-workspace` file.
 
 ---
 

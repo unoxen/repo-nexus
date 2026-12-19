@@ -1,5 +1,5 @@
 name: vscode
-version: 0.10.21
+version: 0.10.22
 description: VS Code multi-root workspace integration (generates and reconciles <name>.code-workspace for enabled, cloned member repositories)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus
@@ -17,4 +17,5 @@ config_defaults:
 
 config_descriptions:
   enabled: "true|false        (enable or disable the vscode plugin lifecycle hooks)"
+  folders: "list              (optional custom VS Code folders list of paths or { path, name } objects; replaces auto-generated folders)"
   codeWorkspace: "object            (VS Code .code-workspace settings: name, includeReadonlyRepos, settings)"

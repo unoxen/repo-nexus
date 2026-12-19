@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Generates `<name>.code-workspace` (default: `rnex.code-workspace`) via `plugins.vscode.codeWorkspace` with atomic writes and deterministic JSON escaping.
   - Strictly includes only enabled, physically present (cloned) member repositories (`enabled: true` and directory exists on disk), skipping disabled or uncloned repositories, and supports excluding read-only repositories via `includeReadonlyRepos: false`.
   - Controlled solely at the `plugins.vscode` level (legacy `plugins.vscode.codeWorkspace.enabled` is rejected fail-fast), with two-level `.local.rnex.yaml` overrides (`name`, `includeReadonlyRepos` independently; `settings` full-replacement semantics), fail-fast schema validation, and dynamic `.gitignore` ownership with automatic cleanup on rename or disable.
+  - Added optional `plugins.vscode.folders` override supporting concise path strings and structured `{ path, name }` entries with atomic `.local.rnex.yaml` > `rnex.yaml` replacement precedence, `folders: []` empty-list handling with non-fatal warning, non-fatal missing-path warnings, pure POSIX JSON escaping, and fail-fast validation when an object entry omits `path`.
 
 ## [0.10.2] - 2026-11-17
 

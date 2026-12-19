@@ -817,6 +817,357 @@ _int_leaked="$(find "$TEST_INT_WS/repos" \( -name '.rnex' -o -name '*.code-works
 [ -z "$_int_leaked" ] || { fail "Found leaked files inside Phase 3 repos/: $_int_leaked"; exit 1; }
 pass
 
+# ------------------------------------------------------------------------------
+run_test "VS Code plugin: custom folders override (string list, structured objects, mixed list, and settings preservation)"
+TEST_CF_WS="$TEST_TMP/vscode-custom-folders-ws"
+mkdir -p "$TEST_CF_WS"
+setup_plugin_test_workspace vscode "$TEST_CF_WS"
+git -C "$TEST_CF_WS" init -q
+(cd "$TEST_CF_WS" && ./rnex init -y --plugin vscode "$TEST_CF_WS" >/dev/null)
+
+mkdir -p \
+  "$TEST_CF_WS/repos/backend" \
+  "$TEST_CF_WS/repos/frontend" \
+  "$TEST_CF_WS/docs"
+
+_cf_cw="$TEST_CF_WS/rnex.code-workspace"
+
+# 1. Concise string list completely replaces default root + enabled repos and preserves settings
+cat <<EOF_CF_STR > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+      - "."
+      - "repos/backend"
+      - "docs"
+    codeWorkspace:
+      settings:
+        editor.tabSize: 2
+        folders: "not-a-custom-override"
+repos:
+  backend:
+    url: "$TEST_REPO"
+    enabled: true
+  frontend:
+    url: "$TEST_REPO"
+    enabled: true
+EOF_CF_STR
+
+(cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_cf_cw" || { fail "Custom string folders produced invalid JSON"; exit 1; }
+! grep -qF "Workspace Root" "$_cf_cw" || { fail "Default Workspace Root entry leaked into custom string folders"; exit 1; }
+! grep -qF "frontend" "$_cf_cw" || { fail "Default enabled repo 'frontend' leaked into custom string folders"; exit 1; }
+grep -qF '"editor.tabSize": 2' "$_cf_cw" || { fail "Custom codeWorkspace.settings lost with custom folders"; exit 1; }
+if command -v node >/dev/null 2>&1; then
+  node - "$_cf_cw" <<'EOF_CF_STR_NODE' || { fail "String folders JSON structure mismatch (node)"; exit 1; }
+const assert = require("assert");
+const ws = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+assert.deepStrictEqual(ws.folders, [
+  { path: "." },
+  { path: "repos/backend" },
+  { path: "docs" }
+]);
+assert.strictEqual(ws.settings["editor.tabSize"], 2);
+EOF_CF_STR_NODE
+elif command -v python3 >/dev/null 2>&1; then
+  python3 - "$_cf_cw" <<'EOF_CF_STR_PY' || { fail "String folders JSON structure mismatch (python3)"; exit 1; }
+import json, sys
+ws = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+assert ws["folders"] == [
+    {"path": "."},
+    {"path": "repos/backend"},
+    {"path": "docs"},
+]
+assert ws["settings"]["editor.tabSize"] == 2
+EOF_CF_STR_PY
+fi
+
+# 2. Structured { path, name } objects (reversed key order, path-only object, inline flow, and mixed string)
+cat <<EOF_CF_OBJ > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+      - path: "."
+        name: "Workspace Root"
+      - name: "Backend API"
+        path: "repos/backend"
+      - path: "docs"
+      - { path: "repos/frontend", name: "Web Client" }
+      - "docs"
+repos:
+  backend:
+    url: "$TEST_REPO"
+    enabled: true
+  frontend:
+    url: "$TEST_REPO"
+    enabled: true
+EOF_CF_OBJ
+
+(cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_cf_cw" || { fail "Structured object folders produced invalid JSON"; exit 1; }
+if command -v node >/dev/null 2>&1; then
+  node - "$_cf_cw" <<'EOF_CF_OBJ_NODE' || { fail "Structured folders JSON structure mismatch (node)"; exit 1; }
+const assert = require("assert");
+const ws = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+assert.deepStrictEqual(ws.folders, [
+  { name: "Workspace Root", path: "." },
+  { name: "Backend API", path: "repos/backend" },
+  { path: "docs" },
+  { name: "Web Client", path: "repos/frontend" },
+  { path: "docs" }
+]);
+EOF_CF_OBJ_NODE
+elif command -v python3 >/dev/null 2>&1; then
+  python3 - "$_cf_cw" <<'EOF_CF_OBJ_PY' || { fail "Structured folders JSON structure mismatch (python3)"; exit 1; }
+import json, sys
+ws = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+assert ws["folders"] == [
+    {"name": "Workspace Root", "path": "."},
+    {"name": "Backend API", "path": "repos/backend"},
+    {"path": "docs"},
+    {"name": "Web Client", "path": "repos/frontend"},
+    {"path": "docs"},
+]
+EOF_CF_OBJ_PY
+fi
+
+# 3. Omitting plugins.vscode.folders (even with codeWorkspace.settings.folders present) restores default behavior
+cat <<EOF_CF_DEF > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    codeWorkspace:
+      settings:
+        folders: "settings-only-key"
+repos:
+  backend:
+    url: "$TEST_REPO"
+    enabled: true
+  frontend:
+    url: "$TEST_REPO"
+    enabled: true
+EOF_CF_DEF
+
+(cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_cf_cw" || { fail "Default folders after removing custom folders produced invalid JSON"; exit 1; }
+grep -qF '"vscode-custom-folders-ws (Workspace Root)"' "$_cf_cw" || { fail "Default Workspace Root not restored when folders omitted"; exit 1; }
+grep -qF '"name": "backend"' "$_cf_cw" || { fail "Default repo backend not restored when folders omitted"; exit 1; }
+grep -qF '"name": "frontend"' "$_cf_cw" || { fail "Default repo frontend not restored when folders omitted"; exit 1; }
+pass
+
+# ------------------------------------------------------------------------------
+run_test "VS Code plugin: custom folders .local.rnex.yaml atomic precedence, empty folders: [], and missing-path warning"
+# 1. .local.rnex.yaml overrides default behavior when rnex.yaml omits folders
+cat <<EOF_LOC_DEF > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+repos:
+  backend:
+    url: "$TEST_REPO"
+    enabled: true
+  frontend:
+    url: "$TEST_REPO"
+    enabled: true
+EOF_LOC_DEF
+
+cat <<'EOF_LOC_OVR1' > "$TEST_CF_WS/.local.rnex.yaml"
+plugins:
+  vscode:
+    folders:
+      - path: "docs"
+        name: "Local Docs"
+EOF_LOC_OVR1
+
+(cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_cf_cw" || { fail "Local override over default produced invalid JSON"; exit 1; }
+! grep -qF "backend" "$_cf_cw" || { fail "Default repo leaked through local custom folders override"; exit 1; }
+grep -qF '"name": "Local Docs"' "$_cf_cw" || { fail "Local Docs entry missing"; exit 1; }
+grep -qF '"path": "docs"' "$_cf_cw" || { fail "Local docs path missing"; exit 1; }
+
+# 2. .local.rnex.yaml atomically replaces rnex.yaml folders (no partial merging)
+cat <<EOF_BASE_CF > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+      - "."
+      - "repos/backend"
+repos:
+  backend:
+    url: "$TEST_REPO"
+    enabled: true
+EOF_BASE_CF
+
+cat <<'EOF_LOC_OVR2' > "$TEST_CF_WS/.local.rnex.yaml"
+plugins:
+  vscode:
+    folders:
+      - "repos/frontend"
+EOF_LOC_OVR2
+
+(cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null)
+_vscode_assert_valid_json "$_cf_cw" || { fail "Local atomic replacement produced invalid JSON"; exit 1; }
+! grep -qF '"repos/backend"' "$_cf_cw" || { fail "Base rnex.yaml folder leaked into .local.rnex.yaml override"; exit 1; }
+grep -qF '"path": "repos/frontend"' "$_cf_cw" || { fail "Local override folder repos/frontend missing"; exit 1; }
+
+# 3. .local.rnex.yaml changing codeWorkspace.name without declaring folders keeps rnex.yaml custom folders
+cat <<'EOF_LOC_NAME' > "$TEST_CF_WS/.local.rnex.yaml"
+plugins:
+  vscode:
+    codeWorkspace:
+      name: "local-named"
+EOF_LOC_NAME
+
+(cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null)
+_cf_named_cw="$TEST_CF_WS/local-named.code-workspace"
+_vscode_assert_valid_json "$_cf_named_cw" || { fail "local-named.code-workspace missing or invalid JSON"; exit 1; }
+grep -qF '"path": "repos/backend"' "$_cf_named_cw" || { fail "Base custom folders lost when .local.rnex.yaml only overrode codeWorkspace.name"; exit 1; }
+
+# 4. .local.rnex.yaml folders: [] atomically replaces non-empty rnex.yaml folders with [] and emits non-fatal warning
+cat <<'EOF_LOC_EMPTY' > "$TEST_CF_WS/.local.rnex.yaml"
+plugins:
+  vscode:
+    folders: []
+EOF_LOC_EMPTY
+
+_empty_out="$(cd "$TEST_CF_WS" && ./rnex sync -y 2>&1)"
+_vscode_assert_valid_json "$_cf_cw" || { fail "Empty folders: [] produced invalid JSON"; exit 1; }
+grep -qF '"folders": []' "$_cf_cw" || { fail "Expected \"folders\": [] in workspace JSON: $(cat "$_cf_cw")"; exit 1; }
+grep -qF '"**/node_modules": true' "$_cf_cw" || { fail "Default settings lost when folders: []"; exit 1; }
+echo "$_empty_out" | grep -qi "empty" || { fail "Expected non-fatal warning for empty folders: [], got: $_empty_out"; exit 1; }
+rm -f "$TEST_CF_WS/.local.rnex.yaml"
+
+# 5. Missing-on-disk path emits non-fatal warning and is still included in generated workspace
+cat <<EOF_MISS > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+      - "."
+      - "does/not/exist/yet"
+repos:
+EOF_MISS
+
+_miss_out="$(cd "$TEST_CF_WS" && ./rnex sync -y 2>&1)"
+_vscode_assert_valid_json "$_cf_cw" || { fail "Missing-path custom folders produced invalid JSON"; exit 1; }
+grep -qF '"path": "does/not/exist/yet"' "$_cf_cw" || { fail "Missing-on-disk path was unexpectedly omitted from workspace JSON"; exit 1; }
+echo "$_miss_out" | grep -qF "does/not/exist/yet" || { fail "Expected non-fatal warning for missing path, got: $_miss_out"; exit 1; }
+pass
+
+# ------------------------------------------------------------------------------
+run_test "VS Code plugin: custom folders JSON escaping (quotes, spaces, backslashes) and Fail-Fast validation"
+# 1. Special characters in string and object entries round-trip cleanly through JSON.parse
+cat <<'EOF_CF_ESC' > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+      - 'repos/dir "quoted" \ space'
+      - path: "repos/sub \"dir\" \\ 2"
+        name: "Sub \"Dir\" \\ #2"
+repos:
+EOF_CF_ESC
+
+(cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null 2>&1)
+_vscode_assert_valid_json "$_cf_cw" || { fail "Escaped custom folders produced invalid JSON"; exit 1; }
+if command -v node >/dev/null 2>&1; then
+  node - "$_cf_cw" <<'EOF_CF_ESC_NODE' || { fail "Escaped custom folders round-trip failed (node)"; exit 1; }
+const assert = require("assert");
+const ws = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+assert.deepStrictEqual(ws.folders, [
+  { path: 'repos/dir "quoted" \\ space' },
+  { name: 'Sub "Dir" \\ #2', path: 'repos/sub "dir" \\ 2' }
+]);
+EOF_CF_ESC_NODE
+elif command -v python3 >/dev/null 2>&1; then
+  python3 - "$_cf_cw" <<'EOF_CF_ESC_PY' || { fail "Escaped custom folders round-trip failed (python3)"; exit 1; }
+import json, sys
+ws = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+assert ws["folders"] == [
+    {"path": 'repos/dir "quoted" \\ space'},
+    {"name": 'Sub "Dir" \\ #2', "path": 'repos/sub "dir" \\ 2'},
+]
+EOF_CF_ESC_PY
+fi
+
+_cf_saved_cksum="$(cksum < "$_cf_cw")"
+
+# 2. Object entry missing required 'path' field must fail fast
+cat <<'EOF_BAD_NOPATH' > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+      - name: "Missing Path Only"
+repos:
+EOF_BAD_NOPATH
+set +e
+_np_err="$(cd "$TEST_CF_WS" && ./rnex sync -y 2>&1 >/dev/null)"
+_np_rc=$?
+set -e
+[ "$_np_rc" -ne 0 ] || { fail "Expected non-zero exit when custom folder object is missing 'path'"; exit 1; }
+echo "$_np_err" | grep -qF "path" || { fail "Expected 'path' error diagnostic, got: $_np_err"; exit 1; }
+
+# 3. Empty object {}, empty path "", empty string "", non-list scalar/map, nested array, and non-scalar path must fail fast
+for _bad_folders_yaml in \
+  '      - {}' \
+  '      - path: ""' \
+  '      - ""' \
+  '      - ["nested"]' \
+  '      - path: ["not-a-scalar"]'; do
+  cat <<EOF_BAD_ITEM > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+$_bad_folders_yaml
+repos:
+EOF_BAD_ITEM
+  set +e
+  (cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null 2>&1)
+  _bi_rc=$?
+  set -e
+  [ "$_bi_rc" -ne 0 ] || { fail "Expected non-zero exit for invalid folders item: $_bad_folders_yaml"; exit 1; }
+done
+
+for _bad_folders_type in \
+  '    folders: "repos/backend"' \
+  '    folders: { path: "." }'; do
+  cat <<EOF_BAD_TYPE > "$TEST_CF_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+$_bad_folders_type
+repos:
+EOF_BAD_TYPE
+  set +e
+  (cd "$TEST_CF_WS" && ./rnex sync -y >/dev/null 2>&1)
+  _bt_rc=$?
+  set -e
+  [ "$_bt_rc" -ne 0 ] || { fail "Expected non-zero exit for non-list folders: $_bad_folders_type"; exit 1; }
+done
+
+# Verify existing workspace file was untouched across all failed runs and zero temp files leaked
+[ "$(cksum < "$_cf_cw")" = "$_cf_saved_cksum" ] || { fail "Existing rnex.code-workspace was modified after failed custom folders validation"; exit 1; }
+if ls "$TEST_CF_WS/.rnex/plugins/vscode"/.tmp.* >/dev/null 2>&1; then
+  fail "Temp staging files leaked in .rnex/plugins/vscode/"
+  exit 1
+fi
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

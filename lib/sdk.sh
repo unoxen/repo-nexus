@@ -1856,6 +1856,56 @@ rnex_sdk_plugin_get_config_json() {
 }
 
 # ============================================================================
+# rnex_sdk_plugin_get_config_seq_records
+# ============================================================================
+# Resolves a nested YAML sequence at `plugins.<plugin>.<key1>...` with strict
+# atomic replacement precedence (`.local.rnex.yaml` > `rnex.yaml`).
+# Distinguishes omitted keys (exit 1) from explicitly empty lists `[]` (exit 0,
+# empty stdout) and malformed/non-sequence values (exit 2) for Fail-Fast checks.
+#
+# Each sequence element is emitted on stdout as a `\037`-delimited record:
+#   - Scalar element:  `S\037<raw_value>`
+#   - Mapping element: `M\037<has_f1>\037<val_f1>[\037<has_f2>\037<val_f2>...]`
+#
+# @param ws_root     (string) - Workspace root directory
+# @param plugin_name (string) - Target plugin identifier
+# @param fields_csv  (string) - Comma-separated mapping fields to project
+# @param keys...     (string) - Nested key path segments
+# @returns Record lines on stdout (exit 0); exit 1 if omitted; exit 2 if invalid
+# @pure
+# ============================================================================
+rnex_sdk_plugin_get_config_seq_records() {
+  [ $# -ge 4 ] || return 1
+  (
+    set +e
+    _sdk_resolve_ws_config_files "$1"
+    _sp_plugin="$2"
+    _sp_fields="$3"
+    shift 3
+    for _f in "$_sdk_wly" "$_sdk_wy"; do
+      [ -f "$_f" ] || continue
+      if rnex_yaml_has_path "$_f" "plugins" "$_sp_plugin" "$@"; then
+        rnex_yaml_is_path_sequence "$_f" "plugins" "$_sp_plugin" "$@"
+        _src=$?
+        [ "$_src" -eq 0 ] || exit 2
+        _blk="$(rnex_yaml_extract_path_block "$_f" "plugins" "$_sp_plugin" "$@")" || exit 2
+        _old_ifs="$IFS"
+        set -f
+        IFS=','
+        # shellcheck disable=SC2086
+        set -- $_sp_fields
+        IFS="$_old_ifs"
+        set +f
+        _recs="$(printf '%s\n' "$_blk" | rnex_yaml_seq_block_to_records "$@" 2>/dev/null)" || exit 2
+        [ -n "$_recs" ] && printf '%s\n' "$_recs"
+        exit 0
+      fi
+    done
+    exit 1
+  )
+}
+
+# ============================================================================
 # rnex_sdk_list_repos
 # ============================================================================
 # Enumerates all configured member repository identifiers in declaration order

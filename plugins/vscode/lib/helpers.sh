@@ -41,6 +41,7 @@ RNEX_VSCODE_HELPERS_SH_SOURCED=1
 # ------------------------------------------------------------------------------
 VSCODE_PLUGIN_ID="vscode"
 VSCODE_CONFIG_SECTION="codeWorkspace"
+VSCODE_FOLDERS_KEY="folders"
 VSCODE_WORKSPACE_EXT=".code-workspace"
 VSCODE_DEFAULT_NAME="rnex"
 VSCODE_DEFAULT_INCLUDE_READONLY="true"
@@ -70,6 +71,14 @@ _vscode_log_ok() {
     log_ok "$1"
   elif [ "${RNEX_QUIET:-0}" -eq 0 ] && [ "${_sync_quiet:-0}" -eq 0 ]; then
     printf '[✓] %s\n' "$1"
+  fi
+}
+
+_vscode_log_warn() {
+  if command -v log_warn >/dev/null 2>&1; then
+    log_warn "$1" >&2
+  elif [ "${RNEX_QUIET:-0}" -eq 0 ] && [ "${_sync_quiet:-0}" -eq 0 ]; then
+    printf '[!] %s\n' "$1" >&2
   fi
 }
 
@@ -179,12 +188,20 @@ vscode_load_config() {
     _vlc_settings_json="$VSCODE_DEFAULT_SETTINGS_JSON"
   fi
 
-  # 8. Publish immutable runtime configuration contract variables
+  # 8. Validate optional plugins.vscode.folders override when declared (Fail-Fast)
+  _vlc_has_custom_folders="false"
+  if vscode_has_custom_folders "$_vlc_ws"; then
+    _vlc_has_custom_folders="true"
+    vscode_resolve_custom_folders "$_vlc_ws" "validate" >/dev/null || return 1
+  fi
+
+  # 9. Publish immutable runtime configuration contract variables
   VSCODE_CFG_WS_ROOT="$_vlc_ws"
   VSCODE_CFG_NAME="$_vlc_name"
   VSCODE_CFG_FILENAME="$_vlc_filename"
   VSCODE_CFG_INCLUDE_READONLY="$_vlc_include_ro"
   VSCODE_CFG_SETTINGS_JSON="$_vlc_settings_json"
+  VSCODE_CFG_HAS_CUSTOM_FOLDERS="$_vlc_has_custom_folders"
   return 0
 }
 
@@ -250,51 +267,200 @@ vscode_filter_workspace_repos() {
 }
 
 # ==============================================================================
+# vscode_has_custom_folders
+# ==============================================================================
+# Predicate returning 0 if `plugins.vscode.folders` is explicitly declared in
+# `.local.rnex.yaml` or `rnex.yaml` (including an explicit empty list `[]`),
+# and 1 when omitted from both manifests.
+#
+# @param $1 ws_root (string, optional) - Workspace root directory.
+# @returns 0 if custom folders are configured; 1 if omitted.
+# @pure Read-only SDK configuration check.
+# ==============================================================================
+vscode_has_custom_folders() {
+  _vhcf_ws="${1:-${VSCODE_CFG_WS_ROOT:-}}"
+  [ -n "$_vhcf_ws" ] || return 1
+  rnex_sdk_plugin_has_config "$_vhcf_ws" "$VSCODE_PLUGIN_ID" "$VSCODE_FOLDERS_KEY"
+}
+
+# ==============================================================================
+# vscode_resolve_default_folders
+# ==============================================================================
+# Resolves the default auto-generated folder list (workspace root `.` plus all
+# enabled, physically existing member repositories filtered by
+# `includeReadonlyRepos`) into canonical `\037`-delimited `<name>\037<path>` rows.
+#
+# @param $1 ws_root          (string) - Workspace root directory.
+# @param $2 include_readonly (string) - Normalized `"true"` or `"false"`.
+# @returns Newline-separated `<name>\037<path>` rows on stdout.
+# @pure Read-only resolution over SDK metadata.
+# ==============================================================================
+vscode_resolve_default_folders() {
+  _vrdf_ws="${1:-${VSCODE_CFG_WS_ROOT:-}}"
+  _vrdf_inc_ro="${2:-${VSCODE_CFG_INCLUDE_READONLY:-$VSCODE_DEFAULT_INCLUDE_READONLY}}"
+  [ -n "$_vrdf_ws" ] || return 1
+
+  _vrdf_root_label="$(basename "$_vrdf_ws")"
+  _vrdf_repos="$(vscode_filter_workspace_repos "$_vrdf_ws" "$_vrdf_inc_ro")" || return 1
+
+  printf '%s\037%s\n' "${_vrdf_root_label} (Workspace Root)" "."
+  if [ -n "$_vrdf_repos" ]; then
+    _vrdf_tab="$(printf '\t')"
+    printf '%s\n' "$_vrdf_repos" | while IFS= read -r _vrdf_row || [ -n "$_vrdf_row" ]; do
+      [ -n "$_vrdf_row" ] || continue
+      _vrdf_rname="${_vrdf_row%%"$_vrdf_tab"*}"
+      _vrdf_rpath="${_vrdf_row#*"$_vrdf_tab"}"
+      [ -n "$_vrdf_rpath" ] || continue
+      printf '%s\037%s\n' "$_vrdf_rname" "$_vrdf_rpath"
+    done
+  fi
+}
+
+# ==============================================================================
+# vscode_resolve_custom_folders
+# ==============================================================================
+# Resolves an explicitly declared `plugins.vscode.folders` list with atomic
+# `.local.rnex.yaml` > `rnex.yaml` precedence into canonical `\037`-delimited
+# `<name>\037<path>` rows (empty `<name>` for concise string entries or objects
+# without `name`).
+#
+# Fails fast on non-sequence values, malformed YAML, object entries missing
+# `path`, or empty `path` values. Emits non-fatal warnings to stderr when the
+# list is empty (`folders: []`) or a configured path does not exist on disk
+# (suppressed when `$2 == "validate"`).
+#
+# @param $1 ws_root (string)           - Workspace root directory.
+# @param $2 mode    (string, optional) - `"validate"` to skip warnings/output.
+# @returns Newline-separated `<name>\037<path>` rows on stdout (exit 0); exit 1 on error.
+# @pure Read-only resolution over SDK configuration and filesystem stat.
+# ==============================================================================
+vscode_resolve_custom_folders() {
+  _vrcf_ws="${1:-${VSCODE_CFG_WS_ROOT:-}}"
+  _vrcf_mode="${2:-resolve}"
+  [ -n "$_vrcf_ws" ] || return 1
+
+  _vrcf_rc=0
+  _vrcf_raw="$(rnex_sdk_plugin_get_config_seq_records "$_vrcf_ws" "$VSCODE_PLUGIN_ID" "path,name" "$VSCODE_FOLDERS_KEY")" || _vrcf_rc=$?
+  if [ "$_vrcf_rc" -eq 2 ]; then
+    _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_FOLDERS_KEY}: expected a YAML list of path strings or { path, name } objects."
+    return 1
+  elif [ "$_vrcf_rc" -ne 0 ]; then
+    return 1
+  fi
+
+  if [ -z "$_vrcf_raw" ]; then
+    if [ "$_vrcf_mode" != "validate" ]; then
+      _vscode_log_warn "vscode plugin: plugins.${VSCODE_PLUGIN_ID}.${VSCODE_FOLDERS_KEY} is empty; generating workspace with an empty folders list."
+    fi
+    return 0
+  fi
+
+  _vrcf_us="$(printf '\037')"
+  printf '%s\n' "$_vrcf_raw" | {
+    _vrcf_idx=0
+    while IFS= read -r _vrcf_line || [ -n "$_vrcf_line" ]; do
+      [ -n "$_vrcf_line" ] || continue
+      _vrcf_idx=$((_vrcf_idx + 1))
+      _vrcf_kind="${_vrcf_line%%"$_vrcf_us"*}"
+      _vrcf_rest="${_vrcf_line#*"$_vrcf_us"}"
+      _vrcf_path=""
+      _vrcf_name=""
+
+      case "$_vrcf_kind" in
+        S)
+          _vrcf_path="$_vrcf_rest"
+          if [ -z "$_vrcf_path" ]; then
+            _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_FOLDERS_KEY}[${_vrcf_idx}]: folder path must be a non-empty string."
+            exit 1
+          fi
+          ;;
+        M)
+          _vrcf_has_path="${_vrcf_rest%%"$_vrcf_us"*}"
+          _vrcf_rest="${_vrcf_rest#*"$_vrcf_us"}"
+          _vrcf_path="${_vrcf_rest%%"$_vrcf_us"*}"
+          _vrcf_rest="${_vrcf_rest#*"$_vrcf_us"}"
+          _vrcf_has_name="${_vrcf_rest%%"$_vrcf_us"*}"
+          _vrcf_name="${_vrcf_rest#*"$_vrcf_us"}"
+          if [ "$_vrcf_has_path" != "1" ]; then
+            _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_FOLDERS_KEY}[${_vrcf_idx}]: object entry is missing required 'path' field."
+            exit 1
+          fi
+          if [ -z "$_vrcf_path" ]; then
+            _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_FOLDERS_KEY}[${_vrcf_idx}]: 'path' must be a non-empty string."
+            exit 1
+          fi
+          [ "$_vrcf_has_name" = "1" ] || _vrcf_name=""
+          ;;
+        *)
+          _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_FOLDERS_KEY}[${_vrcf_idx}]: expected string or { path, name } object."
+          exit 1
+          ;;
+      esac
+
+      if [ "$_vrcf_mode" != "validate" ]; then
+        case "$_vrcf_path" in
+          /*) _vrcf_abs="$_vrcf_path" ;;
+          *)  _vrcf_abs="$_vrcf_ws/$_vrcf_path" ;;
+        esac
+        if [ ! -e "$_vrcf_abs" ]; then
+          _vscode_log_warn "vscode plugin: configured folder path '${_vrcf_path}' does not exist on disk."
+        elif [ ! -d "$_vrcf_abs" ]; then
+          _vscode_log_warn "vscode plugin: configured folder path '${_vrcf_path}' is not a directory."
+        fi
+        printf '%s\037%s\n' "$_vrcf_name" "$_vrcf_path"
+      fi
+    done
+  } || return 1
+}
+
+# ==============================================================================
 # vscode_render_workspace_json
 # ==============================================================================
 # Deterministically builds a strict RFC 8259 `.code-workspace` JSON document
-# (`"folders"` + `"settings"`) from a workspace root label, a tab-delimited
-# filtered repository list, and a validated `"settings"` JSON object.
+# (`"folders"` + `"settings"`) from canonical `\037`-delimited `<name>\037<path>`
+# folder records and a validated `"settings"` JSON object.
 # Uses `vscode_json_escape` on every folder name and path (OWASP A03).
 #
-# @param $1 root_label       (string) - Display name for workspace root folder.
-# @param $2 filtered_repos   (string) - Newline-separated `<name>\t<path>` rows (may be empty).
-# @param $3 settings_json    (string) - Pre-validated JSON object for `"settings"`.
+# @param $1 folders_records  (string) - Newline-separated `<name>\037<path>` rows (may be empty).
+# @param $2 settings_json    (string) - Pre-validated JSON object for `"settings"`.
 # @returns Complete formatted JSON document on stdout.
 # @pure Strictly pure builder with zero filesystem I/O or global state reads.
 # ==============================================================================
 vscode_render_workspace_json() {
-  _vrwj_root_label="$1"
-  _vrwj_repos_tsv="$2"
-  _vrwj_settings_json="$3"
-
-  _vrwj_root_esc="$(vscode_json_escape "$_vrwj_root_label")"
-  _vrwj_tab="$(printf '\t')"
+  _vrwj_folders="$1"
+  _vrwj_settings_json="$2"
+  _vrwj_us="$(printf '\037')"
 
   printf '{\n'
-  printf '  "folders": [\n'
-  printf '    {\n'
-  printf '      "name": "%s (Workspace Root)",\n' "$_vrwj_root_esc"
-  printf '      "path": "."\n'
-  printf '    }'
-
-  if [ -n "$_vrwj_repos_tsv" ]; then
-    printf '%s\n' "$_vrwj_repos_tsv" | while IFS= read -r _vrwj_row || [ -n "$_vrwj_row" ]; do
-      [ -n "$_vrwj_row" ] || continue
-      _vrwj_rname="${_vrwj_row%%"$_vrwj_tab"*}"
-      _vrwj_rpath="${_vrwj_row#*"$_vrwj_tab"}"
-      [ -n "$_vrwj_rname" ] || continue
-      _vrwj_rn_esc="$(vscode_json_escape "$_vrwj_rname")"
-      _vrwj_rp_esc="$(vscode_json_escape "$_vrwj_rpath")"
-      printf ',\n'
-      printf '    {\n'
-      printf '      "name": "%s",\n' "$_vrwj_rn_esc"
-      printf '      "path": "%s"\n' "$_vrwj_rp_esc"
-      printf '    }'
-    done
+  if [ -z "$_vrwj_folders" ]; then
+    printf '  "folders": [],\n'
+  else
+    printf '  "folders": [\n'
+    printf '%s\n' "$_vrwj_folders" | {
+      _vrwj_first=1
+      while IFS= read -r _vrwj_row || [ -n "$_vrwj_row" ]; do
+        [ -n "$_vrwj_row" ] || continue
+        _vrwj_fname="${_vrwj_row%%"$_vrwj_us"*}"
+        _vrwj_fpath="${_vrwj_row#*"$_vrwj_us"}"
+        [ -n "$_vrwj_fpath" ] || continue
+        if [ "$_vrwj_first" -eq 1 ]; then
+          _vrwj_first=0
+        else
+          printf ',\n'
+        fi
+        _vrwj_fp_esc="$(vscode_json_escape "$_vrwj_fpath")"
+        printf '    {\n'
+        if [ -n "$_vrwj_fname" ]; then
+          _vrwj_fn_esc="$(vscode_json_escape "$_vrwj_fname")"
+          printf '      "name": "%s",\n' "$_vrwj_fn_esc"
+        fi
+        printf '      "path": "%s"\n' "$_vrwj_fp_esc"
+        printf '    }'
+      done
+    }
+    printf '\n  ],\n'
   fi
 
-  printf '\n  ],\n'
   # Indent the serialized settings object by 2 spaces under top-level "settings"
   printf '%s\n' "$_vrwj_settings_json" | awk '
     NR == 1 { print "  \"settings\": " $0; next }
@@ -510,12 +676,15 @@ vscode_reconcile_workspace() {
     return 0
   fi
 
-  # Step 3: Filter member repositories according to enabled & includeReadonlyRepos rules
-  _vrw_repos="$(vscode_filter_workspace_repos "$VSCODE_CFG_WS_ROOT" "$VSCODE_CFG_INCLUDE_READONLY")" || return 1
+  # Step 3: Resolve workspace folders (custom override vs default enabled repos)
+  if vscode_has_custom_folders "$VSCODE_CFG_WS_ROOT"; then
+    _vrw_folders="$(vscode_resolve_custom_folders "$VSCODE_CFG_WS_ROOT")" || return 1
+  else
+    _vrw_folders="$(vscode_resolve_default_folders "$VSCODE_CFG_WS_ROOT" "$VSCODE_CFG_INCLUDE_READONLY")" || return 1
+  fi
 
   # Step 4: Deterministically render RFC 8259 JSON document
-  _vrw_root_label="$(basename "$VSCODE_CFG_WS_ROOT")"
-  _vrw_json="$(vscode_render_workspace_json "$_vrw_root_label" "$_vrw_repos" "$VSCODE_CFG_SETTINGS_JSON")" || return 1
+  _vrw_json="$(vscode_render_workspace_json "$_vrw_folders" "$VSCODE_CFG_SETTINGS_JSON")" || return 1
 
   # Step 5: Atomically stage under .rnex/plugins/vscode/ and move to workspace root
   vscode_write_workspace_atomic "$VSCODE_CFG_WS_ROOT" "$VSCODE_CFG_FILENAME" "$_vrw_json"

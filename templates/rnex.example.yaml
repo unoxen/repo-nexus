@@ -128,11 +128,23 @@ plugins:
       SessionStart:
         - "rnex sync --quiet"
   # VS Code multi-root workspace integration (.code-workspace generation & .gitignore ownership)
+  # - folders: Optional explicit folder list (replaces default root + enabled repos; atomic .local.rnex.yaml > rnex.yaml)
   # - codeWorkspace.name: Base filename for <name>.code-workspace (default: "rnex")
   # - codeWorkspace.includeReadonlyRepos: Include enabled, cloned read-only repos in folders (default: true)
   # - codeWorkspace.settings: VS Code "settings" JSON object (atomic replacement across .local.rnex.yaml > rnex.yaml)
   vscode:
     enabled: true
+    # Optional custom folders override (replaces default workspace root + enabled repos)
+    # folders:
+    #   - "."
+    #   - "repos/backend"
+    #   - "docs"
+    # Or structured entries with custom display names:
+    # folders:
+    #   - path: "."
+    #     name: "Workspace Root"
+    #   - path: "repos/backend"
+    #     name: "Backend API"
     codeWorkspace:
       name: "rnex"
       includeReadonlyRepos: true
