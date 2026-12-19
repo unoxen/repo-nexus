@@ -5,10 +5,13 @@
 # ============================================================================
 
 # ---- Terminal Colours (auto-detected) -------------------------------------
-# ANSI color codes enabled only when stdout is an interactive terminal (TTY)
+# ANSI color codes enabled only when stdout is an interactive terminal (TTY).
+# Stored as real ESC bytes so log_* can safely format user messages with %s
+# without interpreting backslash escapes (\n, \t, \0) in untrusted text.
 if [ -t 1 ]; then
-  _R='\033[0;31m' _G='\033[0;32m' _Y='\033[1;33m' _B='\033[0;34m' _C='\033[0;36m'
-  _BOLD='\033[1m' _DIM='\033[2m' _NC='\033[0m'
+  _ESC="$(printf '\033')"
+  _R="${_ESC}[0;31m" _G="${_ESC}[0;32m" _Y="${_ESC}[1;33m" _B="${_ESC}[0;34m" _C="${_ESC}[0;36m"
+  _BOLD="${_ESC}[1m" _DIM="${_ESC}[2m" _NC="${_ESC}[0m"
 else
   _R='' _G='' _Y='' _B='' _C='' _BOLD='' _DIM='' _NC=''
 fi
@@ -17,22 +20,29 @@ fi
 # Standardized CLI messages with symbol prefixes, respecting quiet flags.
 
 # Print green success checkmark [✓]
-log_ok()   { [ "${RNEX_QUIET:-0}" -eq 1 ] || [ "${_sync_quiet:-0}" -eq 1 ] && return 0; printf '%b[✓]%b %b\n' "$_G" "$_NC" "$1"; }
+log_ok()   { [ "${RNEX_QUIET:-0}" -eq 1 ] || [ "${_sync_quiet:-0}" -eq 1 ] && return 0; printf '%s[✓]%s %s\n' "$_G" "$_NC" "$1"; }
 
 # Print yellow warning indicator [!]
-log_warn() { [ "${RNEX_QUIET:-0}" -eq 1 ] || [ "${_sync_quiet:-0}" -eq 1 ] && return 0; printf '%b[!]%b %b\n' "$_Y" "$_NC" "$1"; }
+log_warn() { [ "${RNEX_QUIET:-0}" -eq 1 ] || [ "${_sync_quiet:-0}" -eq 1 ] && return 0; printf '%s[!]%s %s\n' "$_Y" "$_NC" "$1"; }
 
 # Print red failure cross [✗] to stderr
-log_err()  { printf '%b[✗]%b %b\n' "$_R" "$_NC" "$1" >&2; }
+log_err()  { printf '%s[✗]%s %s\n' "$_R" "$_NC" "$1" >&2; }
 
 # Print cyan information notice [i]
-log_info() { [ "${RNEX_QUIET:-0}" -eq 1 ] || [ "${_sync_quiet:-0}" -eq 1 ] && return 0; printf '%b[i]%b %b\n' "$_C" "$_NC" "$1"; }
+log_info() { [ "${RNEX_QUIET:-0}" -eq 1 ] || [ "${_sync_quiet:-0}" -eq 1 ] && return 0; printf '%s[i]%s %s\n' "$_C" "$_NC" "$1"; }
 
 # Print dimmed indented detail text
-log_dim()  { [ "${RNEX_QUIET:-0}" -eq 1 ] || [ "${_sync_quiet:-0}" -eq 1 ] && return 0; printf '%b    %b%b\n' "$_DIM" "$1" "$_NC"; }
+log_dim()  { [ "${RNEX_QUIET:-0}" -eq 1 ] || [ "${_sync_quiet:-0}" -eq 1 ] && return 0; printf '%s    %s%s\n' "$_DIM" "$1" "$_NC"; }
 
 # Log fatal error message to stderr and terminate with non-zero exit code
 die()      { log_err "$1"; exit 1; }
+
+# Redact embedded userinfo credentials (user:pass@ or token@) from URI-style URLs
+# (e.g., https://user:secret@github.com/org/repo.git -> https://***@github.com/org/repo.git).
+# Preserves SCP-style SSH URLs (git@github.com:org/repo.git) and local paths unchanged.
+sanitize_url_credentials() {
+  printf '%s' "${1:-}" | sed 's#\([a-zA-Z][a-zA-Z0-9+.-]*://\)[^/]*@#\1***@#g'
+}
 
 # ---- Path Utilities --------------------------------------------------------
 
@@ -139,16 +149,77 @@ rnex_validate_safe_identifier() {
   return 0
 }
 
-# Create a unique temporary file inside a specific directory (same-filesystem staging).
+# Create a unique temporary file inside a specific directory (same-filesystem staging)
+# with owner-only 0600 permissions. Falls back to pure POSIX noclobber if mktemp is absent.
 rnex_mktemp_in() {
   _rmki_dir="$1"
   _rmki_prefix="${2:-.rnex_tmp}"
   mkdir -p "$_rmki_dir" || return 1
-  mktemp "$_rmki_dir/${_rmki_prefix}.XXXXXX"
+  if command -v mktemp >/dev/null 2>&1; then
+    (umask 077 && mktemp "$_rmki_dir/${_rmki_prefix}.XXXXXX")
+    return $?
+  fi
+  _rmki_i=0
+  _rmki_ts="$(_rnex_now_epoch)"
+  while [ "$_rmki_i" -lt 1000 ]; do
+    _rmki_i=$((_rmki_i + 1))
+    _rmki_cand="$_rmki_dir/${_rmki_prefix}.$$.${_rmki_ts}.${_rmki_i}"
+    if (umask 077; set -C; : > "$_rmki_cand") 2>/dev/null; then
+      printf '%s\n' "$_rmki_cand"
+      return 0
+    fi
+  done
+  return 1
 }
 
-# Atomically move a staged temporary file into place, preserving existing file permissions
-# (or applying an explicit chmod mode if provided). Removes the temp file on failure.
+# Extract exact 4-digit octal permission mode of an existing regular file using pure POSIX ls + awk.
+_rnex_file_mode_octal() {
+  _rfmo_path="$1"
+  [ -f "$_rfmo_path" ] && [ ! -L "$_rfmo_path" ] || return 1
+  LC_ALL=C ls -ld -- "$_rfmo_path" 2>/dev/null | awk '
+    NR == 1 && substr($1, 1, 1) == "-" {
+      m = substr($1, 2, 9)
+      sp = 0; u = 0; g = 0; o = 0
+      if (substr(m, 1, 1) == "r") u += 4
+      if (substr(m, 2, 1) == "w") u += 2
+      c = substr(m, 3, 1); if (c == "x") u += 1; else if (c == "s") { u += 1; sp += 4 } else if (c == "S") sp += 4
+      if (substr(m, 4, 1) == "r") g += 4
+      if (substr(m, 5, 1) == "w") g += 2
+      c = substr(m, 6, 1); if (c == "x") g += 1; else if (c == "s") { g += 1; sp += 2 } else if (c == "S") sp += 2
+      if (substr(m, 7, 1) == "r") o += 4
+      if (substr(m, 8, 1) == "w") o += 2
+      c = substr(m, 9, 1); if (c == "x") o += 1; else if (c == "t") { o += 1; sp += 1 } else if (c == "T") sp += 1
+      printf "%d%d%d%d\n", sp, u, g, o
+    }
+  '
+}
+
+# Compute default creation mode (0666 & ~umask) in pure POSIX awk.
+_rnex_default_file_mode() {
+  _rdfm_um="$(umask 2>/dev/null || printf '0022')"
+  printf '%s\n' "$_rdfm_um" | awk '
+    {
+      s = $1
+      gsub(/[^0-7]/, "", s)
+      while (length(s) < 3) s = "0" s
+      s = substr(s, length(s) - 2, 3)
+      out = "0"
+      for (i = 1; i <= 3; i++) {
+        d = substr(s, i, 1) + 0
+        b = 6
+        if (d >= 4) { b -= 4; d -= 4 }
+        if (d >= 2) { b -= 2 }
+        out = out b
+      }
+      print out
+    }
+  '
+}
+
+# Atomically move a staged temporary file into place, preserving existing regular-file
+# permission bits (never silently widening 0600 -> 0644 or degrading 0644 -> 0600),
+# or applying an explicit chmod mode / umask-respecting default for new files.
+# Removes the temp file on failure.
 rnex_atomic_write_file() {
   _rawf_target="$1"
   _rawf_tmp="$2"
@@ -157,82 +228,180 @@ rnex_atomic_write_file() {
 
   if [ -n "$_rawf_mode" ]; then
     chmod "$_rawf_mode" "$_rawf_tmp" 2>/dev/null || true
-  elif [ -f "$_rawf_target" ]; then
-    if [ -x "$_rawf_target" ]; then
-      chmod 0755 "$_rawf_tmp" 2>/dev/null || true
+  elif [ -f "$_rawf_target" ] && [ ! -L "$_rawf_target" ]; then
+    _rawf_existing_mode="$(_rnex_file_mode_octal "$_rawf_target" 2>/dev/null || true)"
+    if [ -n "$_rawf_existing_mode" ]; then
+      chmod "$_rawf_existing_mode" "$_rawf_tmp" 2>/dev/null || true
     else
-      chmod 0644 "$_rawf_tmp" 2>/dev/null || true
+      _rawf_def_mode="$(_rnex_default_file_mode 2>/dev/null || printf '0644')"
+      chmod "$_rawf_def_mode" "$_rawf_tmp" 2>/dev/null || true
     fi
   else
-    chmod 0644 "$_rawf_tmp" 2>/dev/null || true
+    _rawf_def_mode="$(_rnex_default_file_mode 2>/dev/null || printf '0644')"
+    chmod "$_rawf_def_mode" "$_rawf_tmp" 2>/dev/null || true
   fi
 
-  if ! mv "$_rawf_tmp" "$_rawf_target"; then
+  if ! mv -f "$_rawf_tmp" "$_rawf_target"; then
     rm -f "$_rawf_tmp"
     return 1
   fi
   return 0
 }
 
+# Return current UNIX epoch seconds in pure POSIX shell (date +%s with awk srand fallback).
+_rnex_now_epoch() {
+  _rne_val="$(date +%s 2>/dev/null || true)"
+  case "$_rne_val" in
+    ''|*[!0-9]*)
+      _rne_val="$(awk 'BEGIN { srand(); print srand() }' 2>/dev/null || true)"
+      case "$_rne_val" in
+        ''|*[!0-9]*) printf '0' ;;
+        *) printf '%s' "$_rne_val" ;;
+      esac
+      ;;
+    *)
+      printf '%s' "$_rne_val"
+      ;;
+  esac
+}
+
+# Resolve current process PID accurately even inside subshells (POSIX $PPID of child sh).
+_rnex_current_pid() {
+  _rcp_pid="$(sh -c 'printf "%s\n" "$PPID"' 2>/dev/null || true)"
+  case "$_rcp_pid" in
+    ''|*[!0-9]*) printf '%s' "$$" ;;
+    *) printf '%s' "$_rcp_pid" ;;
+  esac
+}
+
+# Test whether a numeric PID is alive (returns 0 if alive or EPERM; 1 if confirmed dead).
+_rnex_pid_is_alive() {
+  _rpia_pid="${1:-}"
+  case "$_rpia_pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  _rpia_err=""
+  if _rpia_err="$(LC_ALL=C kill -0 "$_rpia_pid" 2>&1)"; then
+    return 0
+  fi
+  case "$_rpia_err" in
+    *[Pp]erm*|*EPERM*) return 0 ;;
+  esac
+  return 1
+}
+
+# Portable short sleep for lock backoff (caches whether fractional sleep is supported).
+_rnex_sleep_short() {
+  if [ -z "${_RNEX_SHORT_SLEEP_OK:-}" ]; then
+    if sleep 0.05 2>/dev/null; then
+      _RNEX_SHORT_SLEEP_OK=1
+      return 0
+    fi
+    _RNEX_SHORT_SLEEP_OK=0
+    sleep 1
+    return 0
+  fi
+  if [ "$_RNEX_SHORT_SLEEP_OK" -eq 1 ]; then
+    sleep 0.05 2>/dev/null || sleep 1
+  else
+    sleep 1
+  fi
+}
+
+# Recover a stale .reclaim coordinator directory left behind if a previous reclaimer crashed.
+_rnex_maybe_recover_reclaim() {
+  _rmrr_reclaim="$1"
+  [ -d "$_rmrr_reclaim" ] || return 0
+  _rmrr_rpid="$(cat "$_rmrr_reclaim/pid" 2>/dev/null || true)"
+  case "$_rmrr_rpid" in
+    ''|*[!0-9]*)
+      _rla_rec_empty_hits=$((_rla_rec_empty_hits + 1))
+      _rla_rec_dead_pid=""
+      _rla_rec_dead_hits=0
+      # Reclaim directory without a pid file for >=2s (or 20 polls) indicates crashed reclaimer
+      if [ "$_rla_rec_empty_hits" -ge 20 ] || \
+         { [ "$_rla_rec_first_empty" -gt 0 ] && [ "$(_rnex_now_epoch)" -ge $((_rla_rec_first_empty + 2)) ]; }; then
+        rm -rf "${_rmrr_reclaim:?}" 2>/dev/null || true
+        _rla_rec_empty_hits=0
+        _rla_rec_first_empty=0
+      elif [ "$_rla_rec_first_empty" -eq 0 ]; then
+        _rla_rec_first_empty="$(_rnex_now_epoch)"
+      fi
+      ;;
+    *)
+      _rla_rec_empty_hits=0
+      _rla_rec_first_empty=0
+      if ! _rnex_pid_is_alive "$_rmrr_rpid"; then
+        if [ "$_rmrr_rpid" = "$_rla_rec_dead_pid" ]; then
+          _rla_rec_dead_hits=$((_rla_rec_dead_hits + 1))
+        else
+          _rla_rec_dead_pid="$_rmrr_rpid"
+          _rla_rec_dead_hits=1
+        fi
+        if [ "$_rla_rec_dead_hits" -ge 2 ]; then
+          rm -rf "${_rmrr_reclaim:?}" 2>/dev/null || true
+          _rla_rec_dead_pid=""
+          _rla_rec_dead_hits=0
+        fi
+      else
+        _rla_rec_dead_pid=""
+        _rla_rec_dead_hits=0
+      fi
+      ;;
+  esac
+}
+
 # Pure POSIX directory-based mutex with atomic stale-lock reclamation (eliminates
-# two-waiter lock-stealing TOCTOU races) and wall-clock timeout cap.
+# two-waiter lock-stealing TOCTOU races), stale .reclaim deadlock recovery,
+# owner-nonce verification, and wall-clock timeout cap.
 rnex_lock_acquire() {
   _rla_dir="$1"
   _rla_timeout="${2:-30}"
   mkdir -p "$(dirname -- "$_rla_dir")" || return 1
   _rla_reclaim="${_rla_dir}.reclaim"
-  _rla_start="$(date +%s 2>/dev/null || printf '0')"
+  _rla_start="$(_rnex_now_epoch)"
+  _rla_my_pid="$(_rnex_current_pid)"
   _rla_attempts=0
   _rla_empty_hits=0
+  _rla_empty_since=0
   _rla_dead_pid=""
   _rla_dead_hits=0
+  _rla_rec_empty_hits=0
+  _rla_rec_first_empty=0
+  _rla_rec_dead_pid=""
+  _rla_rec_dead_hits=0
   while ! mkdir "$_rla_dir" 2>/dev/null; do
     _rla_attempts=$((_rla_attempts + 1))
     if [ -f "$_rla_dir/pid" ]; then
       _rla_empty_hits=0
+      _rla_empty_since=0
       _rla_holder="$(cat "$_rla_dir/pid" 2>/dev/null || true)"
       case "$_rla_holder" in
         *[!0-9]*|'') ;;
         *)
-          _rla_kill_err=""
-          if ! _rla_kill_err="$(LC_ALL=C kill -0 "$_rla_holder" 2>&1)"; then
-            case "$_rla_kill_err" in
-              *[Pp]erm*|*EPERM*) ;;
-              *)
-                if [ "$_rla_holder" = "$_rla_dead_pid" ]; then
-                  _rla_dead_hits=$((_rla_dead_hits + 1))
-                else
-                  _rla_dead_pid="$_rla_holder"
-                  _rla_dead_hits=1
+          if ! _rnex_pid_is_alive "$_rla_holder"; then
+            if [ "$_rla_holder" = "$_rla_dead_pid" ]; then
+              _rla_dead_hits=$((_rla_dead_hits + 1))
+            else
+              _rla_dead_pid="$_rla_holder"
+              _rla_dead_hits=1
+            fi
+            if [ "$_rla_dead_hits" -ge 2 ]; then
+              if mkdir "$_rla_reclaim" 2>/dev/null; then
+                printf '%s\n' "$_rla_my_pid" > "$_rla_reclaim/pid" 2>/dev/null || true
+                _rla_c_pid="$(cat "$_rla_dir/pid" 2>/dev/null || true)"
+                if [ -n "$_rla_c_pid" ] && [ "$_rla_c_pid" = "$_rla_dead_pid" ] && ! _rnex_pid_is_alive "$_rla_c_pid"; then
+                  rm -rf "${_rla_dir:?}" 2>/dev/null || true
                 fi
-                if [ "$_rla_dead_hits" -ge 2 ]; then
-                  if mkdir "$_rla_reclaim" 2>/dev/null; then
-                    _rla_c_pid="$(cat "$_rla_dir/pid" 2>/dev/null || true)"
-                    _rla_c_alive=0
-                    case "$_rla_c_pid" in
-                      *[!0-9]*|'') ;;
-                      *)
-                        _rla_c_err=""
-                        if _rla_c_err="$(LC_ALL=C kill -0 "$_rla_c_pid" 2>&1)"; then
-                          _rla_c_alive=1
-                        else
-                          case "$_rla_c_err" in
-                            *[Pp]erm*|*EPERM*) _rla_c_alive=1 ;;
-                          esac
-                        fi
-                        ;;
-                    esac
-                    if [ "$_rla_c_alive" -eq 0 ] && [ -n "$_rla_c_pid" ] && [ "$_rla_c_pid" = "$_rla_dead_pid" ]; then
-                      rm -rf "${_rla_dir:?}" 2>/dev/null || true
-                    fi
-                    rmdir "$_rla_reclaim" 2>/dev/null || true
-                  fi
-                  _rla_dead_pid=""
-                  _rla_dead_hits=0
-                  continue
-                fi
-                ;;
-            esac
+                rm -f "$_rla_reclaim/pid" 2>/dev/null || true
+                rmdir "$_rla_reclaim" 2>/dev/null || true
+              else
+                _rnex_maybe_recover_reclaim "$_rla_reclaim"
+              fi
+              _rla_dead_pid=""
+              _rla_dead_hits=0
+              continue
+            fi
           fi
           ;;
       esac
@@ -240,50 +409,63 @@ rnex_lock_acquire() {
       _rla_dead_pid=""
       _rla_dead_hits=0
       _rla_empty_hits=$((_rla_empty_hits + 1))
-      if [ "$_rla_empty_hits" -ge 40 ]; then
+      _rla_now_e="$(_rnex_now_epoch)"
+      [ "$_rla_empty_since" -gt 0 ] || _rla_empty_since="$_rla_now_e"
+      if [ "$_rla_empty_hits" -ge 40 ] || \
+         { [ "$_rla_empty_since" -gt 0 ] && [ "$_rla_now_e" -ge $((_rla_empty_since + 2)) ]; }; then
         if mkdir "$_rla_reclaim" 2>/dev/null; then
+          printf '%s\n' "$_rla_my_pid" > "$_rla_reclaim/pid" 2>/dev/null || true
           if [ -d "$_rla_dir" ] && [ ! -f "$_rla_dir/pid" ]; then
             rm -rf "${_rla_dir:?}" 2>/dev/null || true
           fi
+          rm -f "$_rla_reclaim/pid" 2>/dev/null || true
           rmdir "$_rla_reclaim" 2>/dev/null || true
+        else
+          _rnex_maybe_recover_reclaim "$_rla_reclaim"
         fi
         _rla_empty_hits=0
+        _rla_empty_since=0
         continue
       fi
     fi
-    _rla_now="$(date +%s 2>/dev/null || printf '0')"
-    if [ "$_rla_start" -gt 0 ] && [ "$_rla_now" -ge $((_rla_start + _rla_timeout)) ]; then
+    _rla_now="$(_rnex_now_epoch)"
+    if [ "$_rla_start" -gt 0 ]; then
+      if [ "$_rla_now" -ge $((_rla_start + _rla_timeout)) ]; then
+        return 1
+      fi
+    elif [ "$_rla_attempts" -ge $((_rla_timeout * 20)) ]; then
       return 1
     fi
-    if [ "$_rla_attempts" -ge 600 ]; then
-      return 1
-    fi
-    sleep 0.05 2>/dev/null || sleep 1
+    _rnex_sleep_short
   done
+
+  _RNEX_LOCK_SEQ=$((${_RNEX_LOCK_SEQ:-0} + 1))
+  _rla_owner_token="${_rla_my_pid}:$(_rnex_now_epoch):${_RNEX_LOCK_SEQ}"
   _rla_pid_tmp="$_rla_dir/.pid.tmp.$$"
-  if ! sh -c 'echo "$PPID"' > "$_rla_pid_tmp" 2>/dev/null || [ ! -s "$_rla_pid_tmp" ]; then
-    if ! printf '%s\n' "$$" > "$_rla_pid_tmp"; then
-      rm -f "$_rla_pid_tmp" "$_rla_dir/pid" 2>/dev/null || true
-      rmdir "$_rla_dir" 2>/dev/null || true
-      return 1
-    fi
-  fi
-  if ! mv "$_rla_pid_tmp" "$_rla_dir/pid" 2>/dev/null; then
-    rm -f "$_rla_pid_tmp" "$_rla_dir/pid" 2>/dev/null || true
+  _rla_own_tmp="$_rla_dir/.owner.tmp.$$"
+  if ! printf '%s\n' "$_rla_my_pid" > "$_rla_pid_tmp" 2>/dev/null || \
+     ! printf '%s\n' "$_rla_owner_token" > "$_rla_own_tmp" 2>/dev/null || \
+     ! mv "$_rla_own_tmp" "$_rla_dir/owner" 2>/dev/null || \
+     ! mv "$_rla_pid_tmp" "$_rla_dir/pid" 2>/dev/null; then
+    rm -f "$_rla_pid_tmp" "$_rla_own_tmp" "$_rla_dir/pid" "$_rla_dir/owner" 2>/dev/null || true
     rmdir "$_rla_dir" 2>/dev/null || true
     return 1
   fi
-  _RNEX_LOCK_OWNER="$(cat "$_rla_dir/pid" 2>/dev/null || true)"
+  _RNEX_LOCK_OWNER="$_rla_owner_token"
   return 0
 }
 
 rnex_lock_release() {
   _rlr_dir="$1"
   [ -d "$_rlr_dir" ] || return 0
-  _rlr_holder="$(cat "$_rlr_dir/pid" 2>/dev/null || true)"
-  if [ -n "${_RNEX_LOCK_OWNER:-}" ] && [ "$_rlr_holder" = "$_RNEX_LOCK_OWNER" ]; then
-    rm -f "$_rlr_dir/pid" 2>/dev/null || true
-    rmdir "$_rlr_dir" 2>/dev/null || true
+  if [ -n "${_RNEX_LOCK_OWNER:-}" ]; then
+    _rlr_owner="$(cat "$_rlr_dir/owner" 2>/dev/null || true)"
+    _rlr_holder="$(cat "$_rlr_dir/pid" 2>/dev/null || true)"
+    if [ "$_rlr_owner" = "$_RNEX_LOCK_OWNER" ] || \
+       { [ -z "$_rlr_owner" ] && [ "$_rlr_holder" = "$_RNEX_LOCK_OWNER" ]; }; then
+      rm -f "$_rlr_dir/pid" "$_rlr_dir/owner" 2>/dev/null || true
+      rmdir "$_rlr_dir" 2>/dev/null || true
+    fi
   fi
   _RNEX_LOCK_OWNER=""
   return 0

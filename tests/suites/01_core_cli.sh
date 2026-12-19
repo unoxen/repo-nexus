@@ -373,6 +373,170 @@ _img_src="$(head -n 10 "$DIR/README.md" | grep '<img ' | sed 's/.*src="\([^"]*\)
 [ -f "$DIR/$_img_src" ] || { fail "Hero image '$_img_src' referenced in README.md does not exist"; exit 1; }
 pass
 
+# --------------------------------------------------------------------------
+run_test "Phase 1 hardening: safe logging, atomic permissions, URL redaction, lock .reclaim recovery, symlink checks, global flag passthrough, and prune/worktree guards"
+# 1. log_* uses %s (literal \n and \t are never expanded into control chars)
+_log_out="$(sh -c '. "$1/lib/core.sh"; log_info "dir\\nwith\\ttab"' _ "$DIR")"
+[ "$_log_out" = '[i] dir\nwith\ttab' ] || { fail "log_info expanded escape sequences: got '$_log_out'"; exit 1; }
+
+# 2. sanitize_url_credentials redacts URI userinfo while preserving SSH SCP & scoped paths
+_u1="$(sh -c '. "$1/lib/core.sh"; sanitize_url_credentials "https://alice:s3cr3t@github.com/org/repo.git"' _ "$DIR")"
+[ "$_u1" = "https://***@github.com/org/repo.git" ] || { fail "Failed to redact user:pass URL: $_u1"; exit 1; }
+_u2="$(sh -c '. "$1/lib/core.sh"; sanitize_url_credentials "https://u:p@ss@github.com/org/repo.git"' _ "$DIR")"
+[ "$_u2" = "https://***@github.com/org/repo.git" ] || { fail "Failed to redact password with @: $_u2"; exit 1; }
+_u3="$(sh -c '. "$1/lib/core.sh"; sanitize_url_credentials "https://github.com/org/@scoped/repo.git"' _ "$DIR")"
+[ "$_u3" = "https://github.com/org/@scoped/repo.git" ] || { fail "Corrupted scoped URL path: $_u3"; exit 1; }
+_u4="$(sh -c '. "$1/lib/core.sh"; sanitize_url_credentials "git@github.com:org/repo.git"' _ "$DIR")"
+[ "$_u4" = "git@github.com:org/repo.git" ] || { fail "Corrupted SSH SCP URL: $_u4"; exit 1; }
+
+# 3. rnex_atomic_write_file preserves 0600 & 0755 permissions and respects umask for new files
+_perm_dir="$TEST_TMP/p1-perm"
+mkdir -p "$_perm_dir"
+printf 'old\n' > "$_perm_dir/secret.yaml"
+chmod 0600 "$_perm_dir/secret.yaml"
+printf 'exec\n' > "$_perm_dir/script.sh"
+chmod 0755 "$_perm_dir/script.sh"
+sh -c '
+  . "$1/lib/core.sh"
+  t1="$(rnex_mktemp_in "$2" ".t1")" && printf "new\n" > "$t1" && rnex_atomic_write_file "$2/secret.yaml" "$t1"
+  t2="$(rnex_mktemp_in "$2" ".t2")" && printf "new\n" > "$t2" && rnex_atomic_write_file "$2/script.sh" "$t2"
+  umask 0077
+  t3="$(rnex_mktemp_in "$2" ".t3")" && printf "priv\n" > "$t3" && rnex_atomic_write_file "$2/newpriv.yaml" "$t3"
+' _ "$DIR" "$_perm_dir"
+_m_sec="$(sh -c '. "$1/lib/core.sh"; _rnex_file_mode_octal "$2/secret.yaml"' _ "$DIR" "$_perm_dir")"
+_m_exe="$(sh -c '. "$1/lib/core.sh"; _rnex_file_mode_octal "$2/script.sh"' _ "$DIR" "$_perm_dir")"
+_m_new="$(sh -c '. "$1/lib/core.sh"; _rnex_file_mode_octal "$2/newpriv.yaml"' _ "$DIR" "$_perm_dir")"
+[ "$_m_sec" = "0600" ] || { fail "rnex_atomic_write_file altered 0600 mode to $_m_sec"; exit 1; }
+[ "$_m_exe" = "0755" ] || { fail "rnex_atomic_write_file altered 0755 mode to $_m_exe"; exit 1; }
+[ "$_m_new" = "0600" ] || { fail "rnex_atomic_write_file ignored umask 0077 (got $_m_new)"; exit 1; }
+
+# 4. rnex_lock_acquire recovers from stale .reclaim deadlock & protects owner nonce
+_lock_dir="$TEST_TMP/p1-lock/test.lock"
+mkdir -p "$_lock_dir" "${_lock_dir}.reclaim"
+printf '999999\n' > "$_lock_dir/pid"
+printf '999998\n' > "${_lock_dir}.reclaim/pid"
+sh -c '
+  . "$1/lib/core.sh"
+  rnex_lock_acquire "$2" 5 || exit 1
+  # Simulate wrong owner calling release — must NOT remove active lock
+  _saved="$_RNEX_LOCK_OWNER"
+  _RNEX_LOCK_OWNER="wrong-owner-nonce"
+  rnex_lock_release "$2"
+  [ -d "$2" ] || exit 2
+  _RNEX_LOCK_OWNER="$_saved"
+  rnex_lock_release "$2"
+  [ ! -d "$2" ] || exit 3
+' _ "$DIR" "$_lock_dir" || { fail "Lock .reclaim recovery or owner-nonce release check failed ($?)"; exit 1; }
+
+# 5. rnex_has_symlink_component & rnex_is_path_within_root detect escapes
+_sym_ws="$TEST_TMP/p1-sym-ws"
+_sym_out="$TEST_TMP/p1-sym-out"
+mkdir -p "$_sym_ws/.claude" "$_sym_out"
+ln -s "$_sym_out" "$_sym_ws/.claude/skills"
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/workspace.sh"
+  rnex_has_symlink_component "$2" ".claude/skills/foo.md" || exit 1
+  ! rnex_has_symlink_component "$2" ".claude/real/foo.md" || exit 2
+  ! rnex_is_path_within_root ".claude/skills/foo.md" "$2" || exit 3
+  ! rnex_is_path_within_root "../p1-sym-out/x" "$2" || exit 4
+  rnex_is_path_within_root "docs/sub/page.md" "$2" || exit 5
+' _ "$DIR" "$_sym_ws" || { fail "Symlink/containment helper check failed ($?)"; exit 1; }
+
+# 6. Global option parsing: leading '--', plugin subcommand -c/-H passthrough, dangling -c error
+_p1_ws="$TEST_TMP/p1-opt-ws"
+mkdir -p "$_p1_ws"
+cp "$CLI" "$_p1_ws/rnex"
+chmod +x "$_p1_ws/rnex"
+cp "$DIR/package.json" "$_p1_ws/package.json"
+cp -R "$DIR/lib" "$_p1_ws/lib"
+cp -R "$DIR/templates" "$_p1_ws/templates"
+(cd "$_p1_ws" && ./rnex init -y >/dev/null)
+(cd "$_p1_ws" && ./rnex -- list >/dev/null) || { fail "rnex -- list failed"; exit 1; }
+set +e
+_dangling_out="$(cd "$_p1_ws" && ./rnex list -c 2>&1)"
+_dangling_rc=$?
+set -e
+[ "$_dangling_rc" -ne 0 ] || { fail "rnex list -c unexpectedly succeeded"; exit 1; }
+echo "$_dangling_out" | grep -q "requires a file path argument" || { fail "Unexpected error for dangling -c: $_dangling_out"; exit 1; }
+
+# Verify plugin subcommand receives -c and -H verbatim
+_ap_src="$_p1_ws/plugins/argprobe"
+mkdir -p "$_ap_src/commands"
+cat <<'EOF_AP_YAML' > "$_ap_src/plugin.yaml"
+name: argprobe
+version: 0.1.0
+description: Probe CLI argument forwarding
+commands:
+  echoargs: "Print received arguments"
+EOF_AP_YAML
+cat <<'EOF_AP_BIN' > "$_ap_src/commands/echoargs.sh"
+#!/bin/sh
+printf 'ARGS:%s\n' "$*"
+EOF_AP_BIN
+chmod +x "$_ap_src/commands/echoargs.sh"
+(cd "$_p1_ws" && ./rnex plugin enable argprobe >/dev/null)
+_ap_out="$(cd "$_p1_ws" && ./rnex plugin argprobe echoargs -c foo -H 2>&1)"
+echo "$_ap_out" | grep -q 'ARGS:-c foo -H' || { fail "Global option parser hijacked plugin args: $_ap_out"; exit 1; }
+
+# 7. Auto-sync skips uninitialized workspaces & custom non-default --config, and never prunes
+_uninit_ws="$TEST_TMP/p1-uninit-ws"
+mkdir -p "$_uninit_ws"
+printf 'repos: {}\nplugins: {}\n' > "$_uninit_ws/rnex.yaml"
+(cd "$_uninit_ws" && "$CLI" list >/dev/null)
+[ ! -d "$_uninit_ws/.rnex" ] || { fail "rnex list mutated uninitialized workspace without .rnex/sync_stamp"; exit 1; }
+
+# Dirty/unpushed unlisted git repos survive rnex list AND rnex sync; git worktree recognized
+_wt_src="$TEST_TMP/p1-wt-src"
+mkdir -p "$_wt_src"
+git -C "$_wt_src" init -q
+git -C "$_wt_src" config user.email "t@example.com"
+git -C "$_wt_src" config user.name "Test"
+printf 'v1\n' > "$_wt_src/a.txt"
+git -C "$_wt_src" add a.txt
+git -C "$_wt_src" commit -q -m "init"
+git -C "$_wt_src" branch wt-branch
+
+# Clean unlisted clone + dirty unlisted clone + unpushed unlisted clone + git worktree
+git clone -q "$_wt_src" "$_p1_ws/repos/unlisted-clean"
+git clone -q "$_wt_src" "$_p1_ws/repos/unlisted-dirty"
+printf 'wip\n' > "$_p1_ws/repos/unlisted-dirty/wip.txt"
+git clone -q "$_wt_src" "$_p1_ws/repos/unlisted-unpushed"
+git -C "$_p1_ws/repos/unlisted-unpushed" config user.email "t@example.com"
+git -C "$_p1_ws/repos/unlisted-unpushed" config user.name "Test"
+printf 'local\n' > "$_p1_ws/repos/unlisted-unpushed/local.txt"
+git -C "$_p1_ws/repos/unlisted-unpushed" add local.txt
+git -C "$_p1_ws/repos/unlisted-unpushed" commit -q -m "unpushed"
+git -C "$_wt_src" worktree add -q "$_p1_ws/repos/wt-member" wt-branch
+
+# Invalidate stamp and run rnex list (auto-sync) -> MUST NOT prune even unlisted-clean
+printf '# trigger auto-sync\n' >> "$_p1_ws/rnex.yaml"
+(cd "$_p1_ws" && ./rnex list >/dev/null)
+[ -d "$_p1_ws/repos/unlisted-clean" ] || { fail "auto-sync via rnex list pruned unlisted-clean"; exit 1; }
+[ -d "$_p1_ws/repos/unlisted-dirty" ] || { fail "auto-sync via rnex list pruned unlisted-dirty"; exit 1; }
+[ -d "$_p1_ws/repos/unlisted-unpushed" ] || { fail "auto-sync via rnex list pruned unlisted-unpushed"; exit 1; }
+
+# Custom non-default --config must not trigger auto-sync or prune
+printf 'repos: {}\nplugins: {}\n' > "$_p1_ws/alt.yaml"
+(cd "$_p1_ws" && ./rnex -c "$_p1_ws/alt.yaml" list >/dev/null)
+[ -d "$_p1_ws/repos/unlisted-clean" ] || { fail "rnex -c alt.yaml list pruned unlisted-clean"; exit 1; }
+
+# Explicit rnex sync prunes clean unlisted clone, preserves dirty & unpushed repos
+(cd "$_p1_ws" && ./rnex sync -y --quiet)
+[ ! -d "$_p1_ws/repos/unlisted-clean" ] || { fail "rnex sync did not prune clean unlisted clone"; exit 1; }
+[ -f "$_p1_ws/repos/unlisted-dirty/wip.txt" ] || { fail "rnex sync deleted dirty unlisted repo"; exit 1; }
+[ -f "$_p1_ws/repos/unlisted-unpushed/local.txt" ] || { fail "rnex sync deleted unpushed unlisted repo"; exit 1; }
+
+# is_git_repo_dir recognizes linked git worktree (.git file)
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/repos.sh"
+  is_git_repo_dir "$2/repos/wt-member" || exit 1
+  _b="$(get_repo_active_branch "$2/repos/wt-member")"
+  [ "$_b" = "wt-branch" ] || exit 2
+' _ "$DIR" "$_p1_ws" || { fail "is_git_repo_dir / get_repo_active_branch failed on git worktree ($?)"; exit 1; }
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

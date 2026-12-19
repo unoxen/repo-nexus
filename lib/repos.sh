@@ -24,13 +24,56 @@ repo_name_from_path() {
   printf '%s' "$_rn_base"
 }
 
+# Check whether a directory is a valid Git repository working tree (supports both
+# standard .git directories and linked git worktrees / submodules with a .git file).
+# @param $1 Directory path.
+# @returns 0 if a Git working tree; 1 otherwise.
+# @pure
+is_git_repo_dir() {
+  _igrd_dir="${1:-}"
+  [ -n "$_igrd_dir" ] && [ -d "$_igrd_dir" ] || return 1
+  if [ -d "$_igrd_dir/.git" ]; then
+    return 0
+  fi
+  if [ -f "$_igrd_dir/.git" ]; then
+    git -C "$_igrd_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1
+    return $?
+  fi
+  return 1
+}
+
+# Check whether a cloned Git repository has uncommitted changes, untracked files,
+# stashes, or commits not pushed to any remote. Fails closed (returns 0 = unsafe)
+# if the path is missing, not a Git repo, or any git inspection command fails.
+# @param $1 Cloned repository directory path.
+# @returns 0 if dirty/unpushed/unsafe; 1 if confirmed clean and fully pushed.
+# @pure
+is_repo_dirty_or_unpushed() {
+  _irdu_dir="${1:-}"
+  [ -n "$_irdu_dir" ] && [ -d "$_irdu_dir" ] || return 0
+  is_git_repo_dir "$_irdu_dir" || return 0
+
+  _irdu_status="$(git -C "$_irdu_dir" status --porcelain 2>/dev/null)" || return 0
+  [ -z "$_irdu_status" ] || return 0
+
+  _irdu_stash="$(git -C "$_irdu_dir" stash list 2>/dev/null)" || return 0
+  [ -z "$_irdu_stash" ] || return 0
+
+  if git -C "$_irdu_dir" rev-parse --verify HEAD >/dev/null 2>&1; then
+    _irdu_unpushed="$(git -C "$_irdu_dir" log --branches HEAD --not --remotes --oneline 2>/dev/null)" || return 0
+    [ -z "$_irdu_unpushed" ] || return 0
+  fi
+
+  return 1
+}
+
 # Resolve the active Git branch name (or short commit SHA if detached) for a cloned repository.
 # @param $1 Cloned repository directory path.
 # @returns Branch name or short SHA on stdout (empty if unreadable).
 # @pure
 get_repo_active_branch() {
   _grab_dir="$1"
-  [ -d "$_grab_dir/.git" ] || [ -e "$_grab_dir/.git" ] || return 0
+  is_git_repo_dir "$_grab_dir" || return 0
   git -C "$_grab_dir" symbolic-ref --short HEAD 2>/dev/null || git -C "$_grab_dir" rev-parse --short HEAD 2>/dev/null || true
 }
 
@@ -43,10 +86,11 @@ get_repo_active_branch() {
 # @sideEffects Clones git repository into $3 and logs progress.
 git_clone_member_repo() {
   _gcm_name="$1"; _gcm_url="$2"; _gcm_dest="$3"; _gcm_branch="${4:-}"
+  _gcm_safe_url="$(sanitize_url_credentials "$_gcm_url")"
   case "$_gcm_url" in
     ''|-*|ext::*|*"
 "*)
-      log_err "Unsafe Git URL rejected for '$_gcm_name': $_gcm_url"
+      log_err "Unsafe Git URL rejected for '$_gcm_name': $_gcm_safe_url"
       return 1
       ;;
   esac
@@ -58,10 +102,10 @@ git_clone_member_repo() {
       ;;
   esac
   if [ -n "$_gcm_branch" ]; then
-    log_info "Cloning $_gcm_name (branch: $_gcm_branch) from $_gcm_url into $_gcm_dest..."
+    log_info "Cloning $_gcm_name (branch: $_gcm_branch) from $_gcm_safe_url into $_gcm_dest..."
     git clone --branch "$_gcm_branch" -- "$_gcm_url" "$_gcm_dest"
   else
-    log_info "Cloning $_gcm_name from $_gcm_url into $_gcm_dest..."
+    log_info "Cloning $_gcm_name from $_gcm_safe_url into $_gcm_dest..."
     git clone -- "$_gcm_url" "$_gcm_dest"
   fi
 }
@@ -212,26 +256,53 @@ ensure_repos_dir() {
   [ -f "$REPOS_DIR/.gitkeep" ] || touch "$REPOS_DIR/.gitkeep"
 }
 
+# Pure POSIX check whether a directory contains zero entries (including dotfiles).
+_rnex_dir_is_empty() {
+  _rdie_dir="$1"
+  [ -d "$_rdie_dir" ] || return 1
+  for _rdie_entry in "$_rdie_dir"/* "$_rdie_dir"/.[!.]* "$_rdie_dir"/..?*; do
+    if [ -e "$_rdie_entry" ] || [ -L "$_rdie_entry" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
 # Reconcile the repositories root directory (<reposDir>) by detecting and
-# pruning unlisted or deleted repository directories so that <reposDir>
-# contains strictly the repositories currently declared in configuration.
-#
-# Responsibility:
-#   Audits all subdirectories within the active <reposDir>. Any directory
-#   that does not match the resolved path of a repository registered in
-#   rnex.yaml or .local.rnex.yaml is recognized as deleted/unlisted and purged.
+# safely pruning unlisted or deleted repository directories.
 #
 # Safety Invariants:
+#   - Skipped completely when _RNEX_NO_PRUNE=1 or --no-prune is set (e.g. auto-sync).
 #   - Preserves .gitkeep and all dotfiles/hidden directories.
+#   - Refuses to delete dirty/unpushed/stashed git repos, non-empty non-git dirs,
+#     or regular files unless --force (or _RNEX_PRUNE_FORCE=1) is explicitly passed.
+#   - Unlinks stray symlinks without traversing their targets.
 #   - Strictly validates target paths to prevent accidental deletion of
 #     workspace root, root directory '/', or empty variable expansions.
-#   - Operates idempotently across repeated invocations.
 #
-# @param $1  Optional path to repositories root directory (defaults to $REPOS_DIR)
+# @param $@  Optional repos_dir path and flags: [--prune] [--no-prune] [--force]
 # @returns 0 on successful reconciliation
-# @sideEffects Removes orphaned directories and outputs informational log messages
 prune_unlisted_repos() {
-  _pur_rd="${1:-$REPOS_DIR}"
+  _pur_rd=""
+  _pur_no_prune="${_RNEX_NO_PRUNE:-0}"
+  _pur_force="${_RNEX_PRUNE_FORCE:-0}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-prune) _pur_no_prune=1 ;;
+      --prune)    _pur_no_prune=0 ;;
+      --force)    _pur_force=1 ;;
+      *)
+        if [ -z "$_pur_rd" ]; then
+          _pur_rd="$1"
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  [ "$_pur_no_prune" -eq 0 ] || return 0
+
+  [ -n "$_pur_rd" ] || _pur_rd="${REPOS_DIR:-}"
   [ -n "$_pur_rd" ] || _pur_rd="$(get_repos_root)"
   _pur_rd="$(strip_trailing_slashes "$_pur_rd")"
   [ -d "$_pur_rd" ] || return 0
@@ -292,8 +363,31 @@ EOF_PUR_LISTED
        [ "$_pur_clean_entry" != "$_pur_ws_root" ] && \
        [ "$_pur_clean_entry" != "$_pur_rd_canon" ] && \
        validate_repo_target_path "$_pur_clean_entry" "$_pur_ws_root" 1; then
-      rm -rf "${_pur_clean_entry:?}"
-      log_ok "Removed deleted repo directory '$_pur_base' from $(basename -- "$_pur_rd_canon")"
+      if [ -L "$_pur_clean_entry" ]; then
+        rm -f -- "${_pur_clean_entry:?}"
+        log_ok "Removed unlisted symlink '$_pur_base' from $(basename -- "$_pur_rd_canon")"
+      elif is_git_repo_dir "$_pur_clean_entry"; then
+        if [ "$_pur_force" -eq 0 ] && is_repo_dirty_or_unpushed "$_pur_clean_entry"; then
+          log_warn "Preserving unlisted repository '$_pur_base' (has uncommitted changes, stashes, or unpushed commits; commit/push or pass --force)"
+          continue
+        fi
+        rm -rf "${_pur_clean_entry:?}"
+        log_ok "Removed deleted repo directory '$_pur_base' from $(basename -- "$_pur_rd_canon")"
+      elif [ -d "$_pur_clean_entry" ]; then
+        if [ "$_pur_force" -eq 0 ] && ! _rnex_dir_is_empty "$_pur_clean_entry"; then
+          log_warn "Preserving unlisted non-empty directory '$_pur_base' in $(basename -- "$_pur_rd_canon") (remove manually or pass --force)"
+          continue
+        fi
+        rm -rf "${_pur_clean_entry:?}"
+        log_ok "Removed deleted repo directory '$_pur_base' from $(basename -- "$_pur_rd_canon")"
+      else
+        if [ "$_pur_force" -eq 0 ]; then
+          log_warn "Preserving unlisted file '$_pur_base' in $(basename -- "$_pur_rd_canon") (remove manually or pass --force)"
+          continue
+        fi
+        rm -f -- "${_pur_clean_entry:?}"
+        log_ok "Removed unlisted file '$_pur_base' from $(basename -- "$_pur_rd_canon")"
+      fi
     fi
   done
   return 0

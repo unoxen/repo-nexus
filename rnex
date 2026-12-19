@@ -9,8 +9,8 @@
 # ============================================================================
 set -e
 
-# Resolve location of this script (follows symlinks)
-resolve_script_path() {
+# Resolve canonical file path of this script (follows symlinks)
+resolve_script_file() {
   _source="$1"
   while [ -L "$_source" ]; do
     _dir="$(cd "$(dirname "$_source")" 2>/dev/null && pwd -P)"
@@ -20,10 +20,13 @@ resolve_script_path() {
       *)  _source="$_dir/$_source" ;;
     esac
   done
-  cd "$(dirname "$_source")" 2>/dev/null && pwd -P
+  _dir="$(cd "$(dirname "$_source")" 2>/dev/null && pwd -P)"
+  printf '%s/%s' "$_dir" "$(basename -- "$_source")"
 }
 
-SCRIPT_LOCATION="$(resolve_script_path "$0")"
+RNEX_BIN_PATH="$(resolve_script_file "$0")"
+export RNEX_BIN_PATH
+SCRIPT_LOCATION="$(dirname -- "$RNEX_BIN_PATH")"
 
 # Locate lib directory
 find_lib_dir() {
@@ -70,16 +73,18 @@ CUSTOM_CONFIG=""
 RNEX_IGNORE_HOOKS="${RNEX_IGNORE_HOOKS:-0}"
 export RNEX_IGNORE_HOOKS
 
-# Parse global options (--config / -c, --ignore-hooks / -H) while preserving all other arguments in order
+# Parse global options (--config / -c, --ignore-hooks / -H) while preserving all other arguments in order.
+# Stops intercepting global flags once entering passthrough contexts (exec, repo exec,
+# plugin <name> <subcmd>, or after '--'). Strips a leading '--' placed before the subcommand.
 ORIG_COUNT=$#
 i=0
 _seen_double_dash=0
-_in_exec_cmd=0
+_in_passthrough=0
 _first_pos=""
 _second_pos=""
 while [ "$i" -lt "$ORIG_COUNT" ]; do
   i=$((i + 1))
-  if [ "$_seen_double_dash" -eq 1 ]; then
+  if [ "$_seen_double_dash" -eq 1 ] || [ "$_in_passthrough" -eq 1 ]; then
     _arg="$1"
     shift
     set -- "$@" "$_arg"
@@ -88,64 +93,46 @@ while [ "$i" -lt "$ORIG_COUNT" ]; do
   case "$1" in
     --)
       _seen_double_dash=1
-      _arg="$1"
-      shift
-      set -- "$@" "$_arg"
+      if [ -z "$_first_pos" ]; then
+        # Leading '--' separates global rnex options from the subcommand name
+        shift
+      else
+        # Preserve '--' for downstream subcommands (e.g. rnex exec -- cmd)
+        _arg="$1"
+        shift
+        set -- "$@" "$_arg"
+      fi
       ;;
     --config=*)
-      if [ "$_in_exec_cmd" -eq 0 ]; then
-        CUSTOM_CONFIG="${1#*=}"
-        [ -n "$CUSTOM_CONFIG" ] || die "Option --config requires a file path argument"
-        shift
-      else
-        _arg="$1"
-        shift
-        set -- "$@" "$_arg"
-      fi
+      CUSTOM_CONFIG="${1#*=}"
+      [ -n "$CUSTOM_CONFIG" ] || die "Option --config requires a file path argument"
+      shift
       ;;
     --config|-c)
-      if [ "$_in_exec_cmd" -eq 0 ]; then
-        [ -n "${2:-}" ] || die "Option $1 requires a file path argument"
-        CUSTOM_CONFIG="$2"
-        shift 2
-        i=$((i + 1))
-      else
-        _arg="$1"
-        shift
-        set -- "$@" "$_arg"
-      fi
+      [ "$i" -lt "$ORIG_COUNT" ] && [ -n "${2:-}" ] || die "Option $1 requires a file path argument"
+      CUSTOM_CONFIG="$2"
+      shift 2
+      i=$((i + 1))
       ;;
-    --ignore-hooks)
-      if [ "$_in_exec_cmd" -eq 0 ]; then
-        RNEX_IGNORE_HOOKS=1
-        export RNEX_IGNORE_HOOKS
-        shift
-      else
-        _arg="$1"
-        shift
-        set -- "$@" "$_arg"
-      fi
-      ;;
-    -H)
-      if [ "$_in_exec_cmd" -eq 0 ]; then
-        RNEX_IGNORE_HOOKS=1
-        export RNEX_IGNORE_HOOKS
-        shift
-      else
-        _arg="$1"
-        shift
-        set -- "$@" "$_arg"
-      fi
+    --ignore-hooks|-H)
+      RNEX_IGNORE_HOOKS=1
+      export RNEX_IGNORE_HOOKS
+      shift
       ;;
     *)
       _arg="$1"
       if [ -z "$_first_pos" ]; then
         _first_pos="$_arg"
-        [ "$_first_pos" = "exec" ] && _in_exec_cmd=1
+        [ "$_first_pos" = "exec" ] && _in_passthrough=1
       elif [ -z "$_second_pos" ]; then
         _second_pos="$_arg"
         if [ "$_first_pos" = "repo" ] && [ "$_second_pos" = "exec" ]; then
-          _in_exec_cmd=1
+          _in_passthrough=1
+        elif [ "$_first_pos" = "plugin" ]; then
+          case "$_second_pos" in
+            list|info|enable|install|update|disable|uninstall|remove|help|-h|--help) ;;
+            *) _in_passthrough=1 ;;
+          esac
         fi
       fi
       shift

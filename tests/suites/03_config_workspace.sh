@@ -328,13 +328,16 @@ mv "$TEST_REPO_OPS_WS/rnex.yaml.tmp" "$TEST_REPO_OPS_WS/rnex.yaml"
 ! grep -q "api:" "$TEST_REPO_OPS_WS/rnex.yaml" || { fail "api still present in rnex.yaml"; exit 1; }
 [ -d "$TEST_REPO_OPS_WS/repos/api" ] || { fail "repos/api should still exist prior to rnex sync"; exit 1; }
 
-# Also create an unlisted directory in repos/
-mkdir -p "$TEST_REPO_OPS_WS/repos/unlisted-dir"
+# Also create a non-empty unlisted non-git directory and an empty unlisted directory in repos/
+mkdir -p "$TEST_REPO_OPS_WS/repos/unlisted-dir" "$TEST_REPO_OPS_WS/repos/empty-unlisted"
 touch "$TEST_REPO_OPS_WS/repos/unlisted-dir/rogue.txt"
 
 (cd "$TEST_REPO_OPS_WS" && ./rnex sync -y >/dev/null)
-[ ! -d "$TEST_REPO_OPS_WS/repos/api" ] || { fail "rnex sync did not delete unlisted repo api from repos dir"; exit 1; }
-[ ! -d "$TEST_REPO_OPS_WS/repos/unlisted-dir" ] || { fail "rnex sync did not delete unlisted directory from repos dir"; exit 1; }
+[ ! -d "$TEST_REPO_OPS_WS/repos/api" ] || { fail "rnex sync did not delete clean unlisted repo api from repos dir"; exit 1; }
+[ ! -d "$TEST_REPO_OPS_WS/repos/empty-unlisted" ] || { fail "rnex sync did not delete empty unlisted directory from repos dir"; exit 1; }
+[ -f "$TEST_REPO_OPS_WS/repos/unlisted-dir/rogue.txt" ] || { fail "rnex sync silently deleted non-empty non-git directory without --force"; exit 1; }
+(cd "$TEST_REPO_OPS_WS" && _RNEX_PRUNE_FORCE=1 ./rnex sync -y >/dev/null)
+[ ! -d "$TEST_REPO_OPS_WS/repos/unlisted-dir" ] || { fail "rnex sync did not delete non-empty unlisted directory when forced"; exit 1; }
 [ -f "$TEST_REPO_OPS_WS/repos/.gitkeep" ] || { fail "rnex sync removed .gitkeep from repos dir"; exit 1; }
 pass
 

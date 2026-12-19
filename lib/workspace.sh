@@ -114,20 +114,158 @@ try_find_workspace() {
 }
 
 # ----------------------------------------------------------------------------
+# rnex_has_symlink_component
+# Summary: Walks every path segment of a relative path under <root> and
+#          returns 0 if ANY existing segment (intermediate dir or leaf) is a
+#          symlink, or if the relative path is empty/absolute/contains '..'.
+#          Returns 1 when the path is clean (contains no symlink components).
+# @param $1: root - Base directory path.
+# @param $2: rel_path - Relative path beneath <root>.
+# @returns: 0 if a symlink or unsafe path is detected; 1 if clean.
+# @pure (Read-only filesystem inspection)
+# ----------------------------------------------------------------------------
+rnex_has_symlink_component() {
+  _rhsc_root="${1:-}"
+  _rhsc_rel="${2:-}"
+  [ -n "$_rhsc_root" ] && [ -d "$_rhsc_root" ] || return 0
+  [ -n "$_rhsc_rel" ] || return 0
+  case "$_rhsc_rel" in
+    /*) return 0 ;;
+  esac
+  case "/$_rhsc_rel/" in
+    */../*) return 0 ;;
+  esac
+
+  _rhsc_clean="$(clean_rel_subpath "$_rhsc_rel")"
+  [ -n "$_rhsc_clean" ] || return 0
+
+  _rhsc_cur="$(strip_trailing_slashes "$_rhsc_root")"
+  _rhsc_rem="$_rhsc_clean"
+  while [ -n "$_rhsc_rem" ]; do
+    case "$_rhsc_rem" in
+      */*)
+        _rhsc_seg="${_rhsc_rem%%/*}"
+        _rhsc_rem="${_rhsc_rem#*/}"
+        ;;
+      *)
+        _rhsc_seg="$_rhsc_rem"
+        _rhsc_rem=""
+        ;;
+    esac
+    [ -n "$_rhsc_seg" ] && [ "$_rhsc_seg" != "." ] || continue
+    [ "$_rhsc_seg" != ".." ] || return 0
+    if [ "$_rhsc_cur" = "/" ]; then
+      _rhsc_cur="/$_rhsc_seg"
+    else
+      _rhsc_cur="$_rhsc_cur/$_rhsc_seg"
+    fi
+    if [ -L "$_rhsc_cur" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ----------------------------------------------------------------------------
+# rnex_is_path_within_root
+# Summary: Verifies that <candidate> (relative to <root> or absolute) resolves
+#          canonically within <root>, rejecting '..' segments and symlinks
+#          that escape <root> (including symlinks to non-existent external files).
+# @param $1: candidate - Path to validate.
+# @param $2: root - Canonical containment root directory.
+# @param $3: allow_equal - Optional "1" to permit candidate == root (default 0).
+# @returns: 0 if contained within <root>; 1 otherwise.
+# @pure (Read-only filesystem inspection)
+# ----------------------------------------------------------------------------
+rnex_is_path_within_root() {
+  _riw_cand="${1:-}"
+  _riw_root="${2:-}"
+  _riw_allow_eq="${3:-0}"
+  [ -n "$_riw_cand" ] && [ -n "$_riw_root" ] || return 1
+
+  case "/$_riw_cand/" in
+    */../*) return 1 ;;
+  esac
+
+  _riw_root_canon="$(cd -P -- "$_riw_root" 2>/dev/null && pwd -P)" || return 1
+  case "$_riw_cand" in
+    /*) _riw_abs="$_riw_cand" ;;
+    *)
+      if [ "$_riw_root_canon" = "/" ]; then
+        _riw_abs="/$_riw_cand"
+      else
+        _riw_abs="$_riw_root_canon/$_riw_cand"
+      fi
+      ;;
+  esac
+  _riw_abs="$(strip_trailing_slashes "$_riw_abs")"
+  [ -n "$_riw_abs" ] || return 1
+
+  # Walk up to longest existing directory ancestor; fail closed on non-dir symlinks
+  _riw_probe="$_riw_abs"
+  _riw_tail=""
+  while [ ! -d "$_riw_probe" ]; do
+    [ ! -L "$_riw_probe" ] || return 1
+    _riw_b="$(basename -- "$_riw_probe")"
+    _riw_p="$(dirname -- "$_riw_probe")"
+    [ "$_riw_p" != "$_riw_probe" ] || return 1
+    if [ "$_riw_b" != "." ]; then
+      _riw_tail="${_riw_b}${_riw_tail:+/$_riw_tail}"
+    fi
+    _riw_probe="$_riw_p"
+  done
+  _riw_anc_canon="$(cd -P -- "$_riw_probe" 2>/dev/null && pwd -P)" || return 1
+  if [ "$_riw_anc_canon" = "/" ]; then
+    _riw_resolved="/${_riw_tail}"
+  else
+    _riw_resolved="${_riw_anc_canon}${_riw_tail:+/$_riw_tail}"
+  fi
+  _riw_resolved="$(strip_trailing_slashes "$_riw_resolved")"
+
+  if [ "$_riw_allow_eq" -eq 1 ] && [ "$_riw_resolved" = "$_riw_root_canon" ]; then
+    return 0
+  fi
+  if [ "$_riw_root_canon" = "/" ]; then
+    case "$_riw_resolved" in
+      /?*) return 0 ;;
+      *)   return 1 ;;
+    esac
+  fi
+  case "$_riw_resolved" in
+    "$_riw_root_canon"/?*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# ----------------------------------------------------------------------------
 # check_auto_sync
 # Summary: Compares the current configuration checksum against .rnex/sync_stamp
-#          and triggers a silent reconciliation (`cmd_sync -y --quiet`) if stale.
+#          and triggers a silent, non-pruning reconciliation if stale.
+#          Skips custom non-default --config files and uninitialized workspaces
+#          (no .rnex/sync_stamp) so read-like commands never mutate untrusted
+#          checkouts or prune member repos.
 # @returns: 0 on success.
 # @sideEffects: May invoke cmd_sync if configuration checksum changed.
 # ----------------------------------------------------------------------------
 check_auto_sync() {
+  if [ -n "${CUSTOM_CONFIG:-}" ]; then
+    _cas_cfg_base="$(basename -- "$CUSTOM_CONFIG")"
+    case "$_cas_cfg_base" in
+      "$RNEX_CONFIG_FILE"|".rnex.yaml") ;;
+      *) return 0 ;;
+    esac
+  fi
   _ws="$(try_find_workspace 2>/dev/null || true)"
   [ -n "$_ws" ] || return 0
   _stamp="$_ws/.rnex/sync_stamp"
-  if [ ! -f "$_stamp" ] || [ "$(get_config_sum "$_ws")" != "$(cat "$_stamp" 2>/dev/null)" ]; then
+  # Only auto-reconcile workspaces already initialized/synced by the user
+  [ -f "$_stamp" ] || return 0
+  if [ "$(get_config_sum "$_ws")" != "$(cat "$_stamp" 2>/dev/null)" ]; then
     _prev_ignore="${RNEX_IGNORE_HOOKS:-0}"
+    _prev_no_prune="${_RNEX_NO_PRUNE:-0}"
     RNEX_IGNORE_HOOKS=1
-    export RNEX_IGNORE_HOOKS
+    _RNEX_NO_PRUNE=1
+    export RNEX_IGNORE_HOOKS _RNEX_NO_PRUNE
     _cas_rc=0
     if cmd_sync -y --quiet; then
       if command -v run_internal_plugin_hooks >/dev/null 2>&1; then
@@ -137,7 +275,8 @@ check_auto_sync() {
       _cas_rc=$?
     fi
     RNEX_IGNORE_HOOKS="$_prev_ignore"
-    export RNEX_IGNORE_HOOKS
+    _RNEX_NO_PRUNE="$_prev_no_prune"
+    export RNEX_IGNORE_HOOKS _RNEX_NO_PRUNE
     return "$_cas_rc"
   fi
 }
