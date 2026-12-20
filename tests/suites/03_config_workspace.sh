@@ -1283,6 +1283,7 @@ sh -c '
   . "$1/lib/yaml.sh"
   NEXUS_DIR="$2"; RNEX_ROOT="$2"
   WORKSPACE_YAML="$2/rnex.yaml"; WORKSPACE_LOCAL_YAML="$2/.local.rnex.yaml"
+  rm -f "$WORKSPACE_LOCAL_YAML"
   cat <<'\''EOF_YQUOTE'\'' > "$WORKSPACE_YAML"
 git:
   ignore: ["./a,b", "keep # hash"]
