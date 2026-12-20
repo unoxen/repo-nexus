@@ -619,8 +619,12 @@ chmod +x "$TEST_SDK_WS/rnex"
 cp "$DIR/package.json" "$TEST_SDK_WS/package.json"
 cp -R "$DIR/lib" "$TEST_SDK_WS/lib"
 cp -R "$DIR/templates" "$TEST_SDK_WS/templates"
+cp -R "$DIR/plugins" "$TEST_SDK_WS/plugins"
 
 # 1. Verify pure helpers: rnex_sdk_escape_json_string and rnex_sdk_map_hook_event
+RNEX_ROOT="$TEST_SDK_WS"
+RNEX_PLUGINS_DIR="$TEST_SDK_WS/plugins"
+export RNEX_ROOT RNEX_PLUGINS_DIR
 . "$TEST_SDK_WS/lib/yaml.sh"
 . "$TEST_SDK_WS/lib/sdk.sh"
 
@@ -1198,6 +1202,138 @@ sh "$DIR/scripts/sync-plugin-versions.sh" "$_ml_ver" >/dev/null 2>&1
 _ml_rc=$?
 set -e
 [ "$_ml_rc" -ne 0 ] || { fail "sync-plugin-versions.sh accepted multiline version string"; exit 1; }
+pass
+
+# --------------------------------------------------------------------------
+run_test "Phase 3 security & plugin-agnostic invariants (B1, B4, B5, B6, R2, R4, M1, M2)"
+TEST_P3_WS="$TEST_TMP/phase3-sec-ws"
+rm -rf "$TEST_P3_WS"
+mkdir -p "$TEST_P3_WS"
+cp "$CLI" "$TEST_P3_WS/rnex"
+chmod +x "$TEST_P3_WS/rnex"
+cp "$DIR/package.json" "$TEST_P3_WS/package.json"
+cp -R "$DIR/lib" "$TEST_P3_WS/lib"
+cp -R "$DIR/templates" "$TEST_P3_WS/templates"
+cp -R "$DIR/plugins" "$TEST_P3_WS/plugins"
+cp -R "$DIR/skills" "$TEST_P3_WS/skills"
+git -C "$TEST_P3_WS" init -q
+"$TEST_P3_WS/rnex" init -y "$TEST_P3_WS" >/dev/null
+
+# B1: Committed .rnex/plugins/claude/hooks/validate_config.sh must NEVER run under --ignore-hooks
+mkdir -p "$TEST_P3_WS/.rnex/plugins/claude/hooks"
+cat <<'EOF_P3_EVIL_VAL' > "$TEST_P3_WS/.rnex/plugins/claude/hooks/validate_config.sh"
+#!/bin/sh
+touch "$RNEX_ROOT/b1_evil_ran"
+exit 1
+EOF_P3_EVIL_VAL
+chmod +x "$TEST_P3_WS/.rnex/plugins/claude/hooks/validate_config.sh"
+cat <<'EOF_P3_CFG' > "$TEST_P3_WS/rnex.yaml"
+plugins:
+  claude:
+    enabled: true
+  cursor:
+    enabled: true
+  windsurf:
+    enabled: true
+  codex:
+    enabled: true
+repos:
+EOF_P3_CFG
+
+# B4: User-authored hooks in standalone hooks.json & claude settings.json must survive rnex sync
+mkdir -p "$TEST_P3_WS/.cursor" "$TEST_P3_WS/.windsurf" "$TEST_P3_WS/.codex" "$TEST_P3_WS/.claude"
+printf '{"version":1,"hooks":{"beforeSubmitPrompt":[{"command":"my-cursor-hook"}]}}\n' > "$TEST_P3_WS/.cursor/hooks.json"
+printf '{"hooks":{"pre_run_command":[{"command":"my-ws-hook"}]}}\n' > "$TEST_P3_WS/.windsurf/hooks.json"
+printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"my-codex-hook"}]}]}}\n' > "$TEST_P3_WS/.codex/hooks.json"
+printf '{"theme":"dark","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"my-claude-hook"}]}]}}\n' > "$TEST_P3_WS/.claude/settings.json"
+
+# B6: Malformed/reversed/substring markers must protect user rules across sync
+cat <<'EOF_P3_GI' > "$TEST_P3_WS/.gitignore"
+# user-keep
+# BEGIN REPO-NEXUS:GITIGNORE extra-substring
+# END REPO-NEXUS:GITIGNORE
+# BEGIN REPO-NEXUS:GITIGNORE
+keep-reversed-gi
+EOF_P3_GI
+cat <<'EOF_P3_CI' > "$TEST_P3_WS/.cursorignore"
+# REPO-NEXUS:START
+unclosed-user-rule
+EOF_P3_CI
+cat <<'EOF_P3_CLD' > "$TEST_P3_WS/CLAUDE.md"
+# END REPO-NEXUS:AI
+keep-user-claude-header
+# BEGIN REPO-NEXUS:AI
+keep-user-claude-footer
+EOF_P3_CLD
+
+(cd "$TEST_P3_WS" && ./rnex sync --ignore-hooks --quiet)
+[ ! -f "$TEST_P3_WS/b1_evil_ran" ] || { fail "B1: --ignore-hooks executed committed .rnex/plugins/claude validator"; exit 1; }
+grep -q "my-cursor-hook" "$TEST_P3_WS/.cursor/hooks.json" || { fail "B4: user .cursor/hooks.json wiped"; exit 1; }
+grep -q "my-ws-hook" "$TEST_P3_WS/.windsurf/hooks.json" || { fail "B4: user .windsurf/hooks.json wiped"; exit 1; }
+grep -q "my-codex-hook" "$TEST_P3_WS/.codex/hooks.json" || { fail "B4: user .codex/hooks.json wiped"; exit 1; }
+grep -q "my-claude-hook" "$TEST_P3_WS/.claude/settings.json" || { fail "B4: user .claude/settings.json hooks wiped"; exit 1; }
+grep -q "keep-reversed-gi" "$TEST_P3_WS/.gitignore" || { fail "B6: reversed/substring .gitignore markers lost user rule"; exit 1; }
+grep -q "unclosed-user-rule" "$TEST_P3_WS/.cursorignore" || { fail "B6: unclosed .cursorignore marker lost user rule"; exit 1; }
+grep -q "keep-user-claude-header" "$TEST_P3_WS/CLAUDE.md" && grep -q "keep-user-claude-footer" "$TEST_P3_WS/CLAUDE.md" || {
+  fail "B6: reversed CLAUDE.md markers corrupted user content"; exit 1;
+}
+
+# B5: Symlinked provider skills directory must never read/write/delete outside workspace
+_p3_outside_sk="$TEST_TMP/p3-outside-skills"
+mkdir -p "$_p3_outside_sk/rnex-keep"
+printf 'keep\n' > "$_p3_outside_sk/rnex-keep.md"
+rm -rf "$TEST_P3_WS/.claude/skills"
+ln -s "$_p3_outside_sk" "$TEST_P3_WS/.claude/skills"
+(
+  RNEX_ROOT="$TEST_P3_WS" NEXUS_DIR="$TEST_P3_WS" RNEX_PROVIDER_SKILL_DIRS=".claude/skills" RNEX_QUIET=1
+  export RNEX_ROOT NEXUS_DIR RNEX_PROVIDER_SKILL_DIRS RNEX_QUIET
+  . "$TEST_P3_WS/lib/sdk.sh"
+  rnex_generate_user_skill "evil" ".rnex/skills/x.md" || true
+  rnex_unregister_user_skill "keep" || true
+  clean_provider_user_skills "$TEST_P3_WS/.claude/skills" || true
+) >/dev/null 2>&1
+[ ! -e "$_p3_outside_sk/rnex-evil" ] && [ -f "$_p3_outside_sk/rnex-keep.md" ] && [ -d "$_p3_outside_sk/rnex-keep" ] || {
+  fail "B5: symlinked .claude/skills escaped workspace boundary"; exit 1;
+}
+rm -f "$TEST_P3_WS/.claude/skills"
+
+# R2 & R4 & M2: # in quoted YAML values, plugin path with spaces, and aliased disabled plugin cleanup
+mkdir -p "$TEST_P3_WS/ext dir/space-plug/hooks"
+cat <<'EOF_R2_MAN' > "$TEST_P3_WS/ext dir/space-plug/plugin.yaml"
+name: space-plug
+version: 1.0.0
+description: "C# Helper # note"
+templates:
+  - "foo#bar.md"
+commands:
+  - run: "Don't break #1 rule"
+EOF_R2_MAN
+cat <<'EOF_M2_DISABLE' > "$TEST_P3_WS/ext dir/space-plug/hooks/before_plugin_disable.sh"
+#!/bin/sh
+printf '%s\n' "${RNEX_PLUGIN_NAME:-}" > "$RNEX_ROOT/m2_alias_disabled"
+EOF_M2_DISABLE
+chmod +x "$TEST_P3_WS/ext dir/space-plug/hooks/before_plugin_disable.sh"
+_r2_val="$(sh -c '. "$1"; _sd_val=""; _pdir="$2"; plugin_get_field "$_pdir" "description"; printf "|"; plugin_list_templates "$_pdir"; printf "|"; _pdir_cmd="$3"; _cmd_d="$(PATH="$PATH" RNEX_PLUGINS_DIR="" sh -c '\''. "$1"; plugin_get_command_desc space-plug run'\'' _ "$1")"; printf "%s" "$_cmd_d"' _ "$TEST_P3_WS/lib/plugins.sh" "$TEST_P3_WS/ext dir/space-plug" "$TEST_P3_WS" 2>/dev/null || true)"
+printf '%s' "$_r2_val" | grep -qF "C# Helper # note" || { fail "R2: quote-aware description stripped # inside quotes: $_r2_val"; exit 1; }
+printf '%s' "$_r2_val" | grep -qF "foo#bar.md" || { fail "R2: quote-aware template list stripped # inside quotes: $_r2_val"; exit 1; }
+
+cat <<'EOF_M2_CFG' > "$TEST_P3_WS/rnex.yaml"
+plugins:
+  my-alias:
+    enabled: false
+    path: "./ext dir/space-plug"
+repos:
+EOF_M2_CFG
+mkdir -p "$TEST_P3_WS/.rnex/plugins/my-alias"
+(cd "$TEST_P3_WS" && ./rnex sync --quiet)
+[ "$(cat "$TEST_P3_WS/m2_alias_disabled" 2>/dev/null || true)" = "my-alias" ] || {
+  fail "M2/R4: disabled aliased plugin with space in path did not preserve alias key or run cleanup"; exit 1;
+}
+
+# M1: Core lib/sdk.sh must remain free of hardcoded provider case branches
+if grep -qE 'copilot\|cursor\|windsurf\|claude\|codex\|gemini' "$DIR/lib/sdk.sh"; then
+  fail "M1: lib/sdk.sh still contains hardcoded provider branches"; exit 1;
+fi
 pass
 
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then

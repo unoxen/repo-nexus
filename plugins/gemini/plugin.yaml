@@ -1,10 +1,14 @@
 name: gemini
-version: 0.10.27
+version: 0.10.28
 description: Google Gemini and Antigravity integration (maintains GEMINI.md instructions and generates user skills in .agents/skills/)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus
 instruction_file: GEMINI.md
 skill_dir: .agents/skills
+hooks_file: .gemini/settings.json
+hooks_mode: merge_settings
+hooks_style: envelope
+hooks_events: "sessionStart:SessionStart SessionStart:SessionStart sessionEnd:SessionEnd SessionEnd:SessionEnd userPromptSubmit:UserPromptSubmit UserPromptSubmit:UserPromptSubmit preToolUse:PreToolUse PreToolUse:PreToolUse postToolUse:PostToolUse PostToolUse:PostToolUse stop:Stop Stop:Stop"
 ignore_file: .geminiignore
 ignore_comment: "Gemini CLI file discovery un-ignore for member repos"
 ignore_message: "Created .geminiignore (enabling Gemini CLI file discovery for member repos)"

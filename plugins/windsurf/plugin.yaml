@@ -1,10 +1,14 @@
 name: windsurf
-version: 0.10.27
+version: 0.10.28
 description: Windsurf IDE integration (maintains .windsurfrules and generates user skills in .windsurf/rules/)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus
 instruction_file: .windsurfrules
 skill_dir: .windsurf/rules
+hooks_file: .windsurf/hooks.json
+hooks_mode: standalone
+hooks_style: flat
+hooks_events: "SessionStart:pre_user_prompt sessionStart:pre_user_prompt UserPromptSubmit:pre_user_prompt userPromptSubmit:pre_user_prompt pre_user_prompt:pre_user_prompt PreToolUse:pre_run_command preToolUse:pre_run_command pre_run_command:pre_run_command PostToolUse:post_run_command postToolUse:post_run_command post_run_command:post_run_command"
 
 config_defaults:
   skills: true

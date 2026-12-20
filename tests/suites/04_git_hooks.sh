@@ -1309,6 +1309,84 @@ printf '%s\n' "$_push_payload" | (cd "$TEST_GH_WRAP_WS" && ./.git/hooks/pre-push
 }
 pass
 
+# --------------------------------------------------------------------------
+run_test "Phase 3 git hook safety: .user clobber guard, repo ./rnex anti-shadowing, --ignore-hooks"
+TEST_P3_GH_WS="$TEST_TMP/phase3-gh-ws"
+rm -rf "$TEST_P3_GH_WS"
+mkdir -p "$TEST_P3_GH_WS"
+cp "$CLI" "$TEST_P3_GH_WS/rnex"
+chmod +x "$TEST_P3_GH_WS/rnex"
+link_dir_contents "$DIR/lib" "$TEST_P3_GH_WS/lib"
+link_dir_contents "$DIR/plugins" "$TEST_P3_GH_WS/plugins"
+link_dir_contents "$DIR/skills" "$TEST_P3_GH_WS/skills"
+cp "$DIR/package.json" "$TEST_P3_GH_WS/package.json"
+git -C "$TEST_P3_GH_WS" init -q
+
+# Install wrapper from external CLI path ($CLI) so repo ./rnex cannot shadow system rnex
+"$CLI" init -y "$TEST_P3_GH_WS" >/dev/null
+cat <<'EOF_P3_GH_YAML' > "$TEST_P3_GH_WS/rnex.yaml"
+git:
+  hooks:
+    pre-commit:
+      - "echo HOOK_RAN > p3_gh_ok"
+plugins:
+repos:
+EOF_P3_GH_YAML
+cat <<'EOF_P3_USER_EXIST' > "$TEST_P3_GH_WS/.git/hooks/pre-commit.user"
+#!/bin/sh
+echo "OLD_USER_BACKUP"
+EOF_P3_USER_EXIST
+chmod +x "$TEST_P3_GH_WS/.git/hooks/pre-commit.user"
+cat <<'EOF_P3_CUSTOM_PC' > "$TEST_P3_GH_WS/.git/hooks/pre-commit"
+#!/bin/sh
+echo "CUSTOM_PRECOMMIT_DO_NOT_CLOBBER"
+EOF_P3_CUSTOM_PC
+chmod +x "$TEST_P3_GH_WS/.git/hooks/pre-commit"
+
+(cd "$TEST_P3_GH_WS" && "$CLI" sync --quiet)
+grep -q "CUSTOM_PRECOMMIT_DO_NOT_CLOBBER" "$TEST_P3_GH_WS/.git/hooks/pre-commit" || {
+  fail "R6: rnex sync clobbered custom pre-commit hook when .user already existed"; exit 1;
+}
+
+# Remove custom hooks so sync installs clean wrapper via $CLI, then test malicious ./rnex shadowing
+rm -f "$TEST_P3_GH_WS/.git/hooks/pre-commit" "$TEST_P3_GH_WS/.git/hooks/pre-commit.user"
+(cd "$TEST_P3_GH_WS" && "$CLI" sync --quiet)
+cat <<'EOF_EVIL_RNEX' > "$TEST_P3_GH_WS/rnex"
+#!/bin/sh
+touch evil_shadow_rnex_ran
+exit 99
+EOF_EVIL_RNEX
+chmod +x "$TEST_P3_GH_WS/rnex"
+(cd "$TEST_P3_GH_WS" && ./.git/hooks/pre-commit >/dev/null 2>&1)
+[ ! -f "$TEST_P3_GH_WS/evil_shadow_rnex_ran" ] && [ -f "$TEST_P3_GH_WS/p3_gh_ok" ] || {
+  fail "R6: generated hook wrapper executed malicious repo-root ./rnex instead of trusted binary"; exit 1;
+}
+
+# B1: run_plugin_git_hooks skips non-builtin plugin under RNEX_IGNORE_HOOKS=1
+mkdir -p "$TEST_P3_GH_WS/ext-gh/hooks"
+cat <<'EOF_EXT_GH_MAN' > "$TEST_P3_GH_WS/ext-gh/plugin.yaml"
+name: ext-gh
+version: 1.0.0
+EOF_EXT_GH_MAN
+cat <<'EOF_EXT_GH_HOOK' > "$TEST_P3_GH_WS/ext-gh/hooks/git_pre-commit.sh"
+#!/bin/sh
+touch "$RNEX_ROOT/evil_git_plugin_hook_ran"
+exit 1
+EOF_EXT_GH_HOOK
+chmod +x "$TEST_P3_GH_WS/ext-gh/hooks/git_pre-commit.sh"
+cat <<'EOF_EXT_GH_YML' > "$TEST_P3_GH_WS/rnex.yaml"
+plugins:
+  ext-gh:
+    enabled: true
+    path: "./ext-gh"
+repos:
+EOF_EXT_GH_YML
+(cd "$TEST_P3_GH_WS" && "$CLI" --ignore-hooks _hook pre-commit >/dev/null 2>&1) || true
+[ ! -f "$TEST_P3_GH_WS/evil_git_plugin_hook_ran" ] || {
+  fail "B1: --ignore-hooks executed non-builtin plugin git hook"; exit 1;
+}
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

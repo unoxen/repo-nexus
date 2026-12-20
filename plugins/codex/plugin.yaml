@@ -1,10 +1,14 @@
 name: codex
-version: 0.10.27
+version: 0.10.28
 description: OpenAI Codex and ChatGPT integration (maintains CODEX.md instructions and generates user skills in .codex/skills/)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus
 instruction_file: CODEX.md
 skill_dir: .codex/skills
+hooks_file: .codex/hooks.json
+hooks_mode: standalone
+hooks_style: envelope
+hooks_events: "sessionStart:SessionStart SessionStart:SessionStart sessionEnd:SessionEnd SessionEnd:SessionEnd userPromptSubmit:UserPromptSubmit UserPromptSubmit:UserPromptSubmit preToolUse:PreToolUse PreToolUse:PreToolUse postToolUse:PostToolUse PostToolUse:PostToolUse stop:Stop Stop:Stop"
 
 config_defaults:
   skills: true

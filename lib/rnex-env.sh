@@ -56,6 +56,7 @@ if [ -z "${RNEX_LIB_DIR:-}" ]; then
     "$RNEX_ROOT/lib"; do
     if [ -n "$_lib_cand" ] && [ -d "$_lib_cand" ] && [ -f "$_lib_cand/core.sh" ]; then
       RNEX_LIB_DIR="$(cd -- "$_lib_cand" 2>/dev/null && pwd -P)"
+      export RNEX_LIB_DIR
       break
     fi
   done
@@ -71,6 +72,10 @@ else
     . "$RNEX_LIB_DIR/core.sh" 2>/dev/null || true
     # shellcheck source=/dev/null
     [ -f "$RNEX_LIB_DIR/yaml.sh" ] && . "$RNEX_LIB_DIR/yaml.sh" 2>/dev/null || true
+    # shellcheck source=/dev/null
+    [ -f "$RNEX_LIB_DIR/workspace.sh" ] && . "$RNEX_LIB_DIR/workspace.sh" 2>/dev/null || true
+    # shellcheck source=/dev/null
+    [ -f "$RNEX_LIB_DIR/repos.sh" ] && . "$RNEX_LIB_DIR/repos.sh" 2>/dev/null || true
   fi
   RNEX_REPOS_DIR="${REPOS_DIR_REL:-repos}"
   [ -n "$RNEX_REPOS_DIR" ] || RNEX_REPOS_DIR="repos"

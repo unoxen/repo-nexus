@@ -1,10 +1,15 @@
 name: cursor
-version: 0.10.27
+version: 0.10.28
 description: Cursor IDE integration (maintains .cursorrules and generates user skills in .cursor/rules/)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus
 instruction_file: .cursorrules
 skill_dir: .cursor/rules
+hooks_file: .cursor/hooks.json
+hooks_mode: standalone
+hooks_style: flat
+hooks_version: 1
+hooks_events: "SessionStart:sessionStart sessionStart:sessionStart SessionEnd:sessionEnd sessionEnd:sessionEnd UserPromptSubmit:beforeSubmitPrompt userPromptSubmit:beforeSubmitPrompt beforeSubmitPrompt:beforeSubmitPrompt PreToolUse:preToolUse preToolUse:preToolUse PostToolUse:postToolUse postToolUse:postToolUse Stop:stop stop:stop"
 ignore_file: .cursorignore
 ignore_comment: "Cursor codebase indexing un-ignore for member repos"
 ignore_message: "Created .cursorignore (enabling Cursor indexing for member repos)"

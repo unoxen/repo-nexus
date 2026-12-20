@@ -1,10 +1,14 @@
 name: claude
-version: 0.10.27
+version: 0.10.28
 description: Anthropic Claude Code integration (maintains CLAUDE.md instructions and generates user skills in .claude/skills/)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus
 instruction_file: CLAUDE.md
 skill_dir: .claude/skills
+hooks_file: .claude/settings.json
+hooks_mode: merge_settings
+hooks_style: envelope
+hooks_events: "sessionStart:SessionStart SessionStart:SessionStart sessionEnd:SessionEnd SessionEnd:SessionEnd userPromptSubmit:UserPromptSubmit UserPromptSubmit:UserPromptSubmit preToolUse:PreToolUse PreToolUse:PreToolUse postToolUse:PostToolUse PostToolUse:PostToolUse stop:Stop Stop:Stop"
 
 config_defaults:
   skills: true

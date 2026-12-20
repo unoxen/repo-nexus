@@ -552,6 +552,27 @@ RNEX_AI_INSTRUCTIONS_RELPATH=".rnex/ai-instructions.md"
 RNEX_REPOS_INSTRUCTIONS_RELPATH=".rnex/repos-instructions.md"
 RNEX_PLUGIN_AI_FILENAME="ai-instructions.md"
 
+# Validate exact start/end block delimiters in a file.
+# Returns:
+#   0: valid delimited block present (1 start, 1 end, start line < end line)
+#   1: no start or end markers present
+#   2: malformed markers (missing pair, reversed order, or duplicate markers)
+rnex_check_marker_pair() {
+  _rcmp_file="$1"
+  _rcmp_start="$2"
+  _rcmp_end="$3"
+  [ -f "$_rcmp_file" ] || return 1
+  awk -v s="$_rcmp_start" -v e="$_rcmp_end" '
+    $0 == s { sc++; if (!s1) s1 = NR }
+    $0 == e { ec++; if (!e1) e1 = NR }
+    END {
+      if (sc == 0 && ec == 0) exit 1
+      if (sc == 1 && ec == 1 && s1 < e1) exit 0
+      exit 2
+    }
+  ' "$_rcmp_file"
+}
+
 # Compare two dot-separated version strings (e.g., "0.7.38" vs "0.7.39").
 # Returns:
 #   0 if $1 == $2

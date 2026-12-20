@@ -59,6 +59,11 @@ _resolve_plugin_hook_script() {
     done
   fi
 
+  # B1 security gate: under --ignore-hooks, never fall back to workspace-committed .rnex/plugins/ scripts
+  if [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ]; then
+    return 1
+  fi
+
   for _cand_name in "$@"; do
     if [ -f "$_rphs_scoped/$_cand_name" ]; then
       printf '%s' "$_rphs_scoped/$_cand_name"
@@ -139,7 +144,9 @@ _run_hook_internal() {
       _plugins="$(yaml_list_plugins 2>/dev/null || true)"
     fi
 
-    for _pname in $_plugins; do
+    _rhi_plugins_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_rhp" 2>/dev/null || mktemp)"
+    printf '%s\n' "$_plugins" > "$_rhi_plugins_tmp"
+    while IFS= read -r _pname || [ -n "$_pname" ]; do
       [ -n "$_pname" ] || continue
       if [ -z "$_hook_target_plugin" ]; then
         yaml_plugin_enabled "$_pname" 2>/dev/null || continue
@@ -176,7 +183,7 @@ _run_hook_internal() {
           RNEX_QUIET="$_hook_quiet"
           RNEX_PROVIDER_SKILL_DIRS="$_skill_dirs"
           RNEX_IGNORE_HOOKS=1
-          export RNEX_ROOT RNEX_CONFIG_MERGED RNEX_PLUGIN_DIR RNEX_CMD RNEX_ARGS RNEX_QUIET RNEX_PROVIDER_SKILL_DIRS RNEX_LIB_DIR RNEX_IGNORE_HOOKS
+          export RNEX_ROOT RNEX_CONFIG_MERGED RNEX_PLUGIN_DIR RNEX_PLUGINS_DIR RNEX_CMD RNEX_ARGS RNEX_QUIET RNEX_PROVIDER_SKILL_DIRS RNEX_LIB_DIR RNEX_IGNORE_HOOKS
           set -- "$@"
           # shellcheck source=/dev/null
           . "$_hook_script"
@@ -185,7 +192,8 @@ _run_hook_internal() {
         [ "$_ph_had_e" -eq 1 ] && set -e
         [ "$_ph_rc" -eq 0 ] || _plugin_hook_rc="$_ph_rc"
       fi
-    done
+    done < "$_rhi_plugins_tmp"
+    rm -f "$_rhi_plugins_tmp"
   fi
 
   # 2. Execute configured commands from rnexHooks.<hookName>
@@ -363,8 +371,9 @@ run_plugin_git_hooks() {
   fi
 
   _rpgh_rc=0
-  _plugins="$(yaml_list_plugins 2>/dev/null || true)"
-  for _pname in $_plugins; do
+  _rpgh_plugins_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_pgh" 2>/dev/null || mktemp)"
+  yaml_list_plugins > "$_rpgh_plugins_tmp" 2>/dev/null || true
+  while IFS= read -r _pname || [ -n "$_pname" ]; do
     [ -n "$_pname" ] || continue
     yaml_plugin_enabled "$_pname" 2>/dev/null || continue
 
@@ -372,6 +381,12 @@ run_plugin_git_hooks() {
     _h_cand="$(_resolve_plugin_hook_script "$RNEX_ROOT" "$_pname" "git_${_hook_name}.sh" "${_hook_name}.sh" || true)"
 
     if [ -n "$_h_cand" ] && [ -f "$_h_cand" ]; then
+      if [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && command -v _plugin_is_builtin >/dev/null 2>&1; then
+        _h_pdir="$(dirname -- "$(dirname -- "$_h_cand")")"
+        if ! _plugin_is_builtin "$_pname" "$_h_pdir"; then
+          continue
+        fi
+      fi
       chmod +x "$_h_cand" 2>/dev/null || true
       _rpgh_item_rc=0
       if [ -n "$_stdin_data" ]; then
@@ -383,10 +398,12 @@ run_plugin_git_hooks() {
         RNEX_ROOT="$RNEX_ROOT" \
         RNEX_CONFIG_MERGED="$RNEX_CONFIG_MERGED" \
         RNEX_PLUGIN_DIR="$RNEX_PLUGIN_DIR" \
+        RNEX_PLUGINS_DIR="${RNEX_PLUGINS_DIR:-}" \
         RNEX_CMD="$RNEX_CMD" \
         RNEX_ARGS="$RNEX_ARGS" \
         RNEX_QUIET="$RNEX_QUIET" \
         RNEX_LIB_DIR="${RNEX_LIB_DIR:-}" \
+        RNEX_IGNORE_HOOKS="${RNEX_IGNORE_HOOKS:-0}" \
         RNEX_CONFIG_FILE="${RNEX_CONFIG_FILE:-rnex.yaml}" \
         RNEX_LOCAL_CONFIG_FILE="${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}" \
         "$_h_cand" "$@" || _rpgh_item_rc=$?
@@ -394,7 +411,8 @@ run_plugin_git_hooks() {
         _rpgh_rc="$_rpgh_item_rc"
       fi
     fi
-  done
+  done < "$_rpgh_plugins_tmp"
+  rm -f "$_rpgh_plugins_tmp"
   return "$_rpgh_rc"
 }
 
@@ -477,11 +495,13 @@ hooks_install_wrapper() {
        ! grep -q "Managed automatically by rnex" "$_hiw_dst" 2>/dev/null; then
       _hook_cmds="$(yaml_get_git_hook_commands "$_hiw_hook" 2>/dev/null || true)"
       if [ -n "$_hook_cmds" ]; then
-        # Hook has configured rnex commands: preserve user hook as .user and chain (never clobber existing .user)
-        if [ ! -e "${_hiw_dst}.user" ]; then
-          mv "$_hiw_dst" "${_hiw_dst}.user"
-          chmod +x "${_hiw_dst}.user" 2>/dev/null || true
+        # Hook has configured rnex commands: preserve user hook as .user and chain (fail closed if .user already exists)
+        if [ -e "${_hiw_dst}.user" ]; then
+          log_warn "Refusing to overwrite custom git hook .git/hooks/$_hiw_hook because ${_hiw_hook}.user already exists"
+          return 0
         fi
+        mv "$_hiw_dst" "${_hiw_dst}.user" || return 1
+        chmod +x "${_hiw_dst}.user" 2>/dev/null || true
       else
         # Hook has no custom rnex commands: preserve custom wrapper untouched in place
         return 0
@@ -489,7 +509,11 @@ hooks_install_wrapper() {
     fi
   fi
 
-  _sub_tmp="$(mktemp "${_hiw_dst}.tmp.XXXXXX" 2>/dev/null || mktemp)"
+  _hiw_bin_esc=""
+  if [ -n "${RNEX_BIN_PATH:-}" ]; then
+    _hiw_bin_esc="$(printf '%s' "$RNEX_BIN_PATH" | sed "s/'/'\\\\''/g")"
+  fi
+  _sub_tmp="$(rnex_mktemp_in "$(dirname "$_hiw_dst")" ".rnex_hook" 2>/dev/null || mktemp "${_hiw_dst}.tmp.XXXXXX" 2>/dev/null || mktemp)" || return 1
   cat > "$_sub_tmp" <<HOOK_EOF
 #!/bin/sh
 # Repo Nexus Git Hook: $_hiw_hook
@@ -499,6 +523,7 @@ hooks_install_wrapper() {
 _dir="\$(git rev-parse --show-toplevel 2>/dev/null)"
 [ -n "\$_dir" ] || _dir="\$(cd "\$(dirname "\$0")/../.." 2>/dev/null && pwd -P)"
 _hooks_dir="\$(dirname "\$0")"
+_rnex_installed_bin='${_hiw_bin_esc}'
 _stdin_tmp=""
 if [ ! -t 0 ] && [ -x "\$_hooks_dir/${_hiw_hook}.user" ]; then
   _stdin_tmp="\$(mktemp)"
@@ -506,11 +531,11 @@ if [ ! -t 0 ] && [ -x "\$_hooks_dir/${_hiw_hook}.user" ]; then
   trap 'rm -f "\$_stdin_tmp"' EXIT
 fi
 
-if [ -x "\$_dir/rnex" ]; then
+if [ -n "\$_rnex_installed_bin" ] && [ -x "\$_rnex_installed_bin" ]; then
   if [ -n "\$_stdin_tmp" ]; then
-    "\$_dir/rnex" _hook $_hiw_hook "\$@" < "\$_stdin_tmp"
+    "\$_rnex_installed_bin" _hook $_hiw_hook "\$@" < "\$_stdin_tmp"
   else
-    "\$_dir/rnex" _hook $_hiw_hook "\$@"
+    "\$_rnex_installed_bin" _hook $_hiw_hook "\$@"
   fi
 elif command -v rnex >/dev/null 2>&1; then
   if [ -n "\$_stdin_tmp" ]; then
@@ -541,8 +566,10 @@ HOOK_EOF
     return 0
   fi
 
-  rnex_atomic_write_file "$_hiw_dst" "$_sub_tmp" 0755
-  return $?
+  _hiw_rc=0
+  rnex_atomic_write_file "$_hiw_dst" "$_sub_tmp" 0755 || _hiw_rc=$?
+  rm -f "$_sub_tmp"
+  return "$_hiw_rc"
 }
 
 # Synchronize all configured Git hooks into .git/hooks wrappers.
