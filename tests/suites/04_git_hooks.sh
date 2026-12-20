@@ -1387,6 +1387,41 @@ EOF_EXT_GH_YML
 }
 pass
 
+# --------------------------------------------------------------------------
+run_test "Phase 4 maintainer hook safety: pre-commit refuses auto-bump when version files have unstaged edits"
+_p4_hm_ws="$TEST_TMP/p4-maint-partial-ws"
+rm -rf "$_p4_hm_ws"
+mkdir -p "$_p4_hm_ws/scripts/githooks"
+cp "$DIR/scripts/githooks"/* "$_p4_hm_ws/scripts/githooks/"
+chmod +x "$_p4_hm_ws/scripts/githooks"/*
+git -C "$_p4_hm_ws" init -q
+git -C "$_p4_hm_ws" config user.email "t@example.com"
+git -C "$_p4_hm_ws" config user.name "Test"
+git -C "$_p4_hm_ws" config core.hooksPath scripts/githooks
+cat <<'EOF_P4_MPKG' > "$_p4_hm_ws/package.json"
+{
+  "name": "partial-test",
+  "version": "1.0.0"
+}
+EOF_P4_MPKG
+mkdir -p "$_p4_hm_ws/plugins/demo"
+printf 'name: demo\nversion: 1.0.0\n' > "$_p4_hm_ws/plugins/demo/plugin.yaml"
+git -C "$_p4_hm_ws" add package.json plugins/demo/plugin.yaml
+git -C "$_p4_hm_ws" commit -m "init" >/dev/null
+
+# Stage CLI edit while leaving unstaged working-tree edits in plugins/demo/plugin.yaml
+printf 'echo cli\n' > "$_p4_hm_ws/rnex"
+git -C "$_p4_hm_ws" add rnex
+printf 'name: demo\nversion: 1.0.0\ndescription: unstaged edit\n' > "$_p4_hm_ws/plugins/demo/plugin.yaml"
+set +e
+(cd "$_p4_hm_ws" && git commit -m "feat: partial stage guard" >/dev/null 2>&1)
+_p4_hc_rc=$?
+set -e
+[ "$_p4_hc_rc" -ne 0 ] && grep -q "unstaged edit" "$_p4_hm_ws/plugins/demo/plugin.yaml" || {
+  fail "R9: pre-commit auto-bumped/staged over unstaged working-tree edits"; exit 1;
+}
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

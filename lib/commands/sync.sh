@@ -11,33 +11,43 @@ _write_auto_sync_script() {
   _bin_dir="$_dir/.rnex/bin"
   mkdir -p "$_bin_dir"
   _script="$_bin_dir/rnex-auto-sync.sh"
-  cat > "$_script" <<'EOF'
+  _was_bin_esc=""
+  if [ -n "${RNEX_BIN_PATH:-}" ]; then
+    _was_bin_esc="$(printf '%s' "$RNEX_BIN_PATH" | sed "s/'/'\\\\''/g")"
+  fi
+  _was_tmp="$(rnex_mktemp_in "$_bin_dir" ".rnex_autosync")" || return 1
+  cat > "$_was_tmp" <<EOF
 #!/bin/sh
 set -e
-_ws="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd -P)"
+_ws="\$(cd "\$(dirname "\$0")/../.." 2>/dev/null && pwd -P)"
 _cfg=""
-if [ -f "$_ws/rnex.yaml" ]; then
+if [ -f "\$_ws/rnex.yaml" ]; then
   _cfg="rnex.yaml"
-elif [ -f "$_ws/.rnex.yaml" ]; then
+elif [ -f "\$_ws/.rnex.yaml" ]; then
   _cfg=".rnex.yaml"
 else
   exit 0
 fi
 
-_stamp="$_ws/.rnex/sync_stamp"
-_cur_sum="$(cd "$_ws" 2>/dev/null && cksum "$_cfg" .local.rnex.yaml 2>/dev/null | cksum | awk '{print $1, $2}')"
-_saved_sum=""
-[ -f "$_stamp" ] && _saved_sum="$(cat "$_stamp" 2>/dev/null)"
+_stamp="\$_ws/.rnex/sync_stamp"
+[ -f "\$_stamp" ] || exit 0
+_cur_sum="\$(cd "\$_ws" 2>/dev/null && cksum "\$_cfg" .local.rnex.yaml 2>/dev/null | cksum | awk '{print \$1, \$2}')"
+_saved_sum="\$(cat "\$_stamp" 2>/dev/null || true)"
+_rnex_installed_bin='${_was_bin_esc}'
 
-if [ ! -f "$_stamp" ] || [ "$_cur_sum" != "$_saved_sum" ]; then
-  if [ -x "$_ws/rnex" ]; then
-    "$_ws/rnex" --ignore-hooks sync -y --quiet
+if [ "\$_cur_sum" != "\$_saved_sum" ]; then
+  if [ -n "\$_rnex_installed_bin" ] && [ -x "\$_rnex_installed_bin" ]; then
+    "\$_rnex_installed_bin" --ignore-hooks --config "\$_ws/\$_cfg" sync --no-prune -y --quiet
   elif command -v rnex >/dev/null 2>&1; then
-    (cd "$_ws" && rnex --ignore-hooks sync -y --quiet)
+    (cd "\$_ws" && rnex --ignore-hooks sync --no-prune -y --quiet)
   fi
 fi
 EOF
-  chmod +x "$_script"
+  chmod +x "$_was_tmp"
+  _was_rc=0
+  rnex_atomic_write_file "$_script" "$_was_tmp" 0755 || _was_rc=$?
+  rm -f "$_was_tmp"
+  return "$_was_rc"
 }
 
 # Primary workspace reconciliation command:
@@ -45,20 +55,28 @@ EOF
 # core skills, AI instruction compilation, active plugins, Git hooks, and member
 # repositories.
 # Usage:
-#   rnex sync [-y|--yes] [-q|--quiet]
+#   rnex sync [-y|--yes] [-q|--quiet] [--prune|--no-prune] [--force]
 cmd_sync() {
   _old_sync_quiet="${_sync_quiet:-0}"
   _sync_auto_yes=0
   _sync_quiet=0
+  _sync_no_prune="${_RNEX_NO_PRUNE:-0}"
+  _sync_prune_force="${_RNEX_PRUNE_FORCE:-0}"
 
   while [ $# -gt 0 ]; do
     case "$1" in
-      -y|--yes) _sync_auto_yes=1 ;;
-      -q|--quiet) _sync_quiet=1 ;;
-      *) ;;
+      -y|--yes)     _sync_auto_yes=1 ;;
+      -q|--quiet)   _sync_quiet=1 ;;
+      --no-prune)   _sync_no_prune=1 ;;
+      --prune)      _sync_no_prune=0 ;;
+      --force)      _sync_prune_force=1 ;;
+      -*)           die "Unknown option for sync: $1" ;;
+      *)            die "Unexpected argument for sync: $1" ;;
     esac
     shift
   done
+
+  export _sync_auto_yes
 
   require_workspace
 
@@ -142,7 +160,11 @@ cmd_sync() {
     fi
 
     # 2.7. Reconcile member repos (<reposDir> unlisted pruning & missing clone checks)
-    prune_unlisted_repos "$REPOS_DIR" || exit 1
+    _prune_args=""
+    [ "$_sync_no_prune" -eq 1 ] && _prune_args="--no-prune" || _prune_args="--prune"
+    [ "$_sync_prune_force" -eq 1 ] && _prune_args="$_prune_args --force"
+    # shellcheck disable=SC2086
+    prune_unlisted_repos "$REPOS_DIR" $_prune_args || exit 1
     yaml_list_repos | while read -r _name; do
       [ -n "$_name" ] || continue
       if yaml_repo_enabled "$_name"; then

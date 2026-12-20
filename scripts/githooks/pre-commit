@@ -110,10 +110,22 @@ read_pkg_version() {
   fi
 }
 
+# Refuse automatic version modification/staging when version files have unstaged working-tree edits (R9 partial-staging safety)
+check_no_unstaged_version_files() {
+  for _vf in "$PKG_JSON" "$REPO_ROOT/package-lock.json" "$REPO_ROOT"/plugins/*/plugin.yaml; do
+    [ -f "$_vf" ] || continue
+    if ! git diff --quiet -- "$_vf" 2>/dev/null; then
+      printf 'Error: Refusing automatic version bump/sync because "%s" has unstaged changes. Stage or stash them first.\n' "$_vf" >&2
+      exit 1
+    fi
+  done
+}
+
 # Synchronize version across all built-in plugin manifests
 sync_plugin_versions() {
   _target_ver="$1"
   [ -n "$_target_ver" ] || return 0
+  check_no_unstaged_version_files
   if [ -x "$REPO_ROOT/scripts/sync-plugin-versions.sh" ]; then
     "$REPO_ROOT/scripts/sync-plugin-versions.sh" "$_target_ver" >/dev/null
     git add "$REPO_ROOT"/plugins/*/plugin.yaml 2>/dev/null || true
@@ -122,8 +134,12 @@ sync_plugin_versions() {
   for _manifest in "$REPO_ROOT"/plugins/*/plugin.yaml; do
     [ -f "$_manifest" ] || continue
     _tmp_m="$(mktemp "${_manifest}.tmp.XXXXXX")"
-    _SPV_VER="$_target_ver" awk 'BEGIN { v = ENVIRON["_SPV_VER"] } /^version:[[:blank:]]*/ { printf "version: %s\n", v; next } { print }' "$_manifest" > "$_tmp_m" && mv "$_tmp_m" "$_manifest"
-    git add "$_manifest"
+    if _SPV_VER="$_target_ver" awk 'BEGIN { v = ENVIRON["_SPV_VER"] } /^version:[[:blank:]]*/ { printf "version: %s\n", v; next } { print }' "$_manifest" > "$_tmp_m" && mv "$_tmp_m" "$_manifest"; then
+      git add "$_manifest"
+    else
+      rm -f "$_tmp_m"
+      return 1
+    fi
   done
 }
 
@@ -219,6 +235,8 @@ if ! command -v npm >/dev/null 2>&1; then
   clear_pending_tag_state
   exit 0
 fi
+
+check_no_unstaged_version_files
 
 # Increment patch version without creating a git tag or invoking npm lifecycle scripts
 (cd "$REPO_ROOT" && npm version patch --no-git-tag-version --ignore-scripts >/dev/null)

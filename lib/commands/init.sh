@@ -49,6 +49,8 @@ cmd_init() {
             [ "$_ep" = "$_pflag" ] || _new_pl="${_new_pl:+$_new_pl }$_ep"
           done
           _cli_plugins="$_new_pl"
+        else
+          die "Unknown option for init: $1"
         fi
         ;;
       --*)
@@ -58,11 +60,18 @@ cmd_init() {
             *" $_pflag "*) ;;
             *) _cli_plugins="${_cli_plugins:+$_cli_plugins }$_pflag" ;;
           esac
+        else
+          die "Unknown option for init: $1"
         fi
+        ;;
+      -*)
+        die "Unknown option for init: $1"
         ;;
       *)
         if [ -z "$_init_dir" ]; then
           _init_dir="$1"
+        else
+          die "Unexpected argument for init: $1"
         fi
         ;;
     esac

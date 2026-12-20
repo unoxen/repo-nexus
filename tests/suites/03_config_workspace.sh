@@ -1343,6 +1343,83 @@ if grep -En '(vscode|codeWorkspace|claude|cursor|windsurf|codex|gemini|copilot|l
 fi
 pass
 
+# --------------------------------------------------------------------------
+run_test "Phase 4 repo & plugin invariants: dirty remove guard, worktree list/status, URL credential redaction, and aliased plugin keys"
+_p4_rw="$TEST_TMP/phase4-repo-ws"
+rm -rf "$_p4_rw"
+mkdir -p "$_p4_rw"
+(cd "$_p4_rw" && "$CLI" init -y >/dev/null)
+
+_p4_src="$TEST_TMP/p4-src-repo"
+mkdir -p "$_p4_src"
+git -C "$_p4_src" init -q
+git -C "$_p4_src" config user.email "t@example.com"
+git -C "$_p4_src" config user.name "Test"
+printf 'hello\n' > "$_p4_src/README.md"
+git -C "$_p4_src" add README.md && git -C "$_p4_src" commit -q -m "init"
+git -C "$_p4_src" branch p4-wt
+
+# 1. R8: repo remove refuses when repo has uncommitted edits unless --force is passed
+(cd "$_p4_rw" && "$CLI" repo add "$_p4_src" --name dirty-app >/dev/null)
+printf 'uncommitted\n' > "$_p4_rw/repos/dirty-app/dirty.txt"
+set +e
+(cd "$_p4_rw" && "$CLI" repo remove dirty-app -y >/dev/null 2>&1)
+_p4_rem_rc=$?
+set -e
+[ "$_p4_rem_rc" -ne 0 ] && [ -f "$_p4_rw/repos/dirty-app/dirty.txt" ] && grep -q "dirty-app:" "$_p4_rw/rnex.yaml" || {
+  fail "R8: rnex repo remove deleted dirty repo or config without --force"; exit 1
+}
+(cd "$_p4_rw" && "$CLI" repo remove dirty-app -y --force >/dev/null)
+[ ! -d "$_p4_rw/repos/dirty-app" ] || { fail "R8: rnex repo remove --force failed to remove dirty repo"; exit 1; }
+
+# 2. R8: Linked git worktree (.git file) recognized by rnex list, rnex status, and rnex repo status
+git -C "$_p4_src" worktree add -q "$_p4_rw/repos/wt-app" p4-wt
+cat <<'EOF_P4_WT' > "$_p4_rw/rnex.yaml"
+repos:
+  wt-app:
+    url: "https://alice:top_secret_token_99@example.invalid/org/wt-app.git"
+    branch: p4-wt
+plugins:
+EOF_P4_WT
+(cd "$_p4_rw" && "$CLI" sync -y --quiet)
+_p4_list="$(cd "$_p4_rw" && "$CLI" list 2>&1)"
+_p4_stat="$(cd "$_p4_rw" && "$CLI" status 2>&1)"
+_p4_rstat="$(cd "$_p4_rw" && "$CLI" repo status wt-app 2>&1)"
+echo "$_p4_list" | grep -q "wt-app" && echo "$_p4_list" | grep -q "cloned" && echo "$_p4_list" | grep -q "p4-wt" || {
+  fail "R8: rnex list did not recognize linked git worktree: $_p4_list"; exit 1
+}
+echo "$_p4_stat" | grep -q "p4-wt" || { fail "R8: rnex status did not display worktree branch: $_p4_stat"; exit 1; }
+echo "$_p4_rstat" | grep -q "Active Branch: p4-wt" || { fail "R8: rnex repo status did not display worktree branch: $_p4_rstat"; exit 1; }
+
+# 3. R13: Credential redaction in list, status, and repo status
+if echo "$_p4_list $_p4_stat $_p4_rstat" | grep -q "top_secret_token_99"; then
+  fail "R13: Secret token leaked in rnex list/status/repo status"; exit 1
+fi
+
+# 4. M2: Aliased plugin key preserved across disable and enable
+mkdir -p "$_p4_rw/ext/orig-plug"
+cat <<'EOF_P4_ALIAS' > "$_p4_rw/ext/orig-plug/plugin.yaml"
+name: orig-plug
+version: 1.0.0
+description: Aliased test plugin
+EOF_P4_ALIAS
+cat <<'EOF_P4_AYML' > "$_p4_rw/rnex.yaml"
+plugins:
+  my-alias:
+    enabled: false
+    path: ./ext/orig-plug
+repos:
+EOF_P4_AYML
+(cd "$_p4_rw" && "$CLI" plugin enable my-alias >/dev/null)
+grep -q "^  my-alias:" "$_p4_rw/rnex.yaml" && ! grep -q "^  orig-plug:" "$_p4_rw/rnex.yaml" || {
+  fail "M2: rnex plugin enable corrupted alias key with manifest name"; exit 1
+}
+(cd "$_p4_rw" && "$CLI" plugin disable my-alias >/dev/null)
+! grep -q "enabled: true" "$_p4_rw/rnex.yaml" && [ ! -d "$_p4_rw/.rnex/plugins/my-alias" ] || {
+  fail "M2: rnex plugin disable failed to clean aliased plugin"; exit 1
+}
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

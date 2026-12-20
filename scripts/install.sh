@@ -45,8 +45,13 @@ esac
 
 printf '\n%b==>%b Installing Repo Nexus (rnex)...\n' "$_C" "$_NC"
 
-mkdir -p -- "$INSTALL_DIR" "$BIN_DIR"
-INSTALL_DIR="$(cd -P -- "$INSTALL_DIR" 2>/dev/null && pwd -P)"
+while case "$INSTALL_DIR" in */) [ "$INSTALL_DIR" != "/" ] ;; *) false ;; esac; do
+  INSTALL_DIR="${INSTALL_DIR%/}"
+done
+_inst_parent="$(dirname -- "$INSTALL_DIR")"
+mkdir -p -- "$_inst_parent" "$BIN_DIR"
+_inst_parent="$(cd -P -- "$_inst_parent" 2>/dev/null && pwd -P)"
+INSTALL_DIR="${_inst_parent}/$(basename -- "$INSTALL_DIR")"
 BIN_DIR="$(cd -P -- "$BIN_DIR" 2>/dev/null && pwd -P)"
 if _is_unsafe_install_dir "$INSTALL_DIR"; then
   printf 'Error: Refusing unsafe canonical INSTALL_DIR "%s"\n' "$INSTALL_DIR" >&2
@@ -130,19 +135,28 @@ case "$_src_dir" in
 esac
 
 if [ "$_src_dir" != "$INSTALL_DIR" ]; then
-  _dir_has_entries=0
-  for _ie in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do
-    if [ -e "$_ie" ] || [ -L "$_ie" ]; then
-      _dir_has_entries=1
-      break
-    fi
-  done
-  if [ "$_dir_has_entries" -eq 1 ] && [ ! -f "$INSTALL_DIR/rnex" ]; then
-    printf 'Error: Refusing to install into non-empty non-rnex directory "%s"\n' "$INSTALL_DIR" >&2
+  if [ -L "$INSTALL_DIR" ]; then
+    printf 'Error: Refusing symlinked INSTALL_DIR "%s"\n' "$INSTALL_DIR" >&2
     exit 1
   fi
-  _stage_dir="$_tmp_dir/stage"
-  mkdir -p "$_stage_dir"
+  if [ -d "$INSTALL_DIR" ]; then
+    _dir_has_entries=0
+    for _ie in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do
+      if [ -e "$_ie" ] || [ -L "$_ie" ]; then
+        _dir_has_entries=1
+        break
+      fi
+    done
+    if [ "$_dir_has_entries" -eq 1 ] && [ ! -f "$INSTALL_DIR/rnex" ]; then
+      printf 'Error: Refusing to install into non-empty non-rnex directory "%s"\n' "$INSTALL_DIR" >&2
+      exit 1
+    fi
+  fi
+
+  _stage_dir="$(mktemp -d "${_inst_parent}/.rnex-install.XXXXXX")"
+  trap 'rm -rf "${_tmp_dir:?}" "${_stage_dir:-}"' EXIT
+  trap 'rm -rf "${_tmp_dir:?}" "${_stage_dir:-}"; exit 130' INT
+  trap 'rm -rf "${_tmp_dir:?}" "${_stage_dir:-}"; exit 143' TERM
   cp "$_src_dir/rnex" "$_stage_dir/rnex"
   [ -f "$_src_dir/package.json" ] && cp "$_src_dir/package.json" "$_stage_dir/package.json"
   for _asset in lib templates plugins skills; do
@@ -151,19 +165,24 @@ if [ "$_src_dir" != "$INSTALL_DIR" ]; then
     fi
   done
   rm -rf "${_stage_dir:?}/plugins"/*/tests 2>/dev/null || true
+  chmod +x "$_stage_dir/rnex"
+  if [ ! -f "$_stage_dir/rnex" ] || [ ! -f "$_stage_dir/lib/core.sh" ]; then
+    printf 'Error: Staged directory missing required runtime files.\n' >&2
+    exit 1
+  fi
 
-  # Replace only managed runtime assets inside INSTALL_DIR after staging succeeds
-  rm -rf "${INSTALL_DIR:?}/docs" "${INSTALL_DIR:?}/editors" \
-         "${INSTALL_DIR:?}/lib" "${INSTALL_DIR:?}/templates" \
-         "${INSTALL_DIR:?}/plugins" "${INSTALL_DIR:?}/skills" \
-         "${INSTALL_DIR:?}/rnex" "${INSTALL_DIR:?}/package.json"
-  cp "$_stage_dir/rnex" "$INSTALL_DIR/rnex"
-  [ -f "$_stage_dir/package.json" ] && cp "$_stage_dir/package.json" "$INSTALL_DIR/package.json"
-  for _asset in lib templates plugins skills; do
-    if [ -d "$_stage_dir/$_asset" ]; then
-      cp -R "$_stage_dir/$_asset" "$INSTALL_DIR/$_asset"
-    fi
-  done
+  _bak_dir=""
+  if [ -d "$INSTALL_DIR" ]; then
+    _bak_dir="${_inst_parent}/.rnex-backup.$$"
+    rm -rf "${_bak_dir:?}" 2>/dev/null || true
+    mv "$INSTALL_DIR" "$_bak_dir"
+  fi
+  if ! mv "$_stage_dir" "$INSTALL_DIR"; then
+    [ -n "$_bak_dir" ] && [ -d "$_bak_dir" ] && mv "$_bak_dir" "$INSTALL_DIR" 2>/dev/null || true
+    printf 'Error: Atomic replacement of "%s" failed.\n' "$INSTALL_DIR" >&2
+    exit 1
+  fi
+  [ -n "$_bak_dir" ] && [ -d "$_bak_dir" ] && rm -rf "${_bak_dir:?}" 2>/dev/null || true
 fi
 rm -rf "${_tmp_dir:?}"
 

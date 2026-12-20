@@ -6,7 +6,11 @@
 
 # Check if a directory contains any rnex-* user skill pointers or skill bundles.
 _status_has_rnex_skills() {
-  [ -d "$1" ] && { ls "$1"/rnex-*.md >/dev/null 2>&1 || ls -d "$1"/rnex-* >/dev/null 2>&1; }
+  [ -d "$1" ] || return 1
+  for _shs_e in "$1"/rnex-*.md "$1"/rnex-*; do
+    [ -e "$_shs_e" ] && return 0
+  done
+  return 1
 }
 
 # Print comprehensive read-only workspace diagnostic report:
@@ -68,8 +72,8 @@ cmd_status() {
     if grep -qFx -- "${GITIGNORE_MARKER_START:-# REPO-NEXUS:START}" "$_gi" 2>/dev/null && \
        grep -qFx -- "${GITIGNORE_MARKER_END:-# REPO-NEXUS:END}" "$_gi" 2>/dev/null; then
       _gi_has_markers=1
-      _gi_exp_tmp="$(mktemp)"
-      _gi_act_tmp="$(mktemp)"
+      _gi_exp_tmp="$(rnex_mktemp_in "$NEXUS_DIR/.rnex/tmp" ".gi_exp" 2>/dev/null || mktemp)"
+      _gi_act_tmp="$(rnex_mktemp_in "$NEXUS_DIR/.rnex/tmp" ".gi_act" 2>/dev/null || mktemp)"
       _build_rnex_gitignore_section "$NEXUS_DIR" > "$_gi_exp_tmp"
       awk -v s="${GITIGNORE_MARKER_START:-# REPO-NEXUS:START}" -v e="${GITIGNORE_MARKER_END:-# REPO-NEXUS:END}" '
         $0 == s { in_b = 1 }
@@ -138,7 +142,10 @@ cmd_status() {
     printf '  %b✓%b %s %b(standard instructions directive)%b\n' "$_G" "$_NC" "AGENTS.md" "$_DIM" "$_NC"
     _has_any_instructions=1
   fi
-  for _pdir in $(list_all_available_plugin_dirs 2>/dev/null || true); do
+  _st_pdirs_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_st_pdirs" 2>/dev/null || mktemp)"
+  list_all_available_plugin_dirs > "$_st_pdirs_tmp" 2>/dev/null || true
+  while IFS= read -r _pdir || [ -n "$_pdir" ]; do
+    [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
     _ifile="$(plugin_get_field "$_pdir" "instruction_file" 2>/dev/null || true)"
     [ -n "$_ifile" ] || continue
     _pname="$(plugin_get_field "$_pdir" "name" 2>/dev/null || basename "$_pdir")"
@@ -146,7 +153,7 @@ cmd_status() {
       printf '  %b✓%b %s %b(%s instructions)%b\n' "$_G" "$_NC" "$_ifile" "$_DIM" "$_pname" "$_NC"
       _has_any_instructions=1
     fi
-  done
+  done < "$_st_pdirs_tmp"
   if [ "$_has_any_instructions" -eq 0 ]; then
     _active_ifiles=""
     command -v get_active_provider_instruction_files >/dev/null 2>&1 && _active_ifiles="$(get_active_provider_instruction_files "$NEXUS_DIR" 2>/dev/null || true)"
@@ -159,14 +166,16 @@ cmd_status() {
   if [ -d "$NEXUS_DIR/.rnex/skills" ]; then
     printf '  %b✓%b %s %b(workspace skills)%b\n' "$_G" "$_NC" ".rnex/skills/" "$_DIM" "$_NC"
   fi
-  for _pdir in $(list_all_available_plugin_dirs 2>/dev/null || true); do
+  while IFS= read -r _pdir || [ -n "$_pdir" ]; do
+    [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
     _sdir="$(plugin_get_field "$_pdir" "skill_dir" 2>/dev/null || true)"
     [ -n "$_sdir" ] || continue
     _pname="$(plugin_get_field "$_pdir" "name" 2>/dev/null || basename "$_pdir")"
     if _status_has_rnex_skills "$NEXUS_DIR/${_sdir%/}"; then
       printf '  %b✓%b %s/ %b(%s user skills)%b\n' "$_G" "$_NC" "${_sdir%/}" "$_DIM" "$_pname" "$_NC"
     fi
-  done
+  done < "$_st_pdirs_tmp"
+  rm -f "$_st_pdirs_tmp"
   printf '\n'
 
   printf '%bActive Plugins:%b\n' "$_BOLD" "$_NC"
@@ -216,11 +225,14 @@ cmd_status() {
       [ -n "$_name" ] || continue
       _url="$(yaml_get "$_name" "url")"
       [ -n "$_url" ] || _url="$(yaml_get "$_name" "path")"
+      if [ -n "$_url" ] && command -v sanitize_url_credentials >/dev/null 2>&1; then
+        _url="$(sanitize_url_credentials "$_url")"
+      fi
 
       _rdir="$(resolve_repo_path "$_name")"
       if ! yaml_repo_enabled "$_name"; then
         printf '  %b○%b %-18s %b[disabled]%b %s\n' "$_DIM" "$_NC" "$_name" "$_DIM" "$_NC" "${_url:+- $_url}"
-      elif [ -d "$_rdir/.git" ]; then
+      elif is_git_repo_dir "$_rdir"; then
         _b="$(get_repo_active_branch "$_rdir")"
         [ -n "$_b" ] || _b="head"
         _tags=""

@@ -200,10 +200,11 @@ cmd_repo_add() {
   if [ "$_enabled" = "true" ] && [ ! -d "$_target_dir" ]; then
     run_hook "before_clone" "$_name" || return $?
     if ! git_clone_member_repo "$_name" "$_url" "$_target_dir" "$_branch"; then
+      _safe_url="$(sanitize_url_credentials "$_url")"
       if [ -n "$_branch" ]; then
-        die "Failed to clone repository from $_url (branch: $_branch)"
+        die "Failed to clone repository from $_safe_url (branch: $_branch)"
       else
-        die "Failed to clone repository from $_url"
+        die "Failed to clone repository from $_safe_url"
       fi
     fi
     _repo_add_cloned=1
@@ -245,16 +246,18 @@ cmd_repo_add() {
 
 # Remove a member repository from configuration and delete its local directory from disk.
 # Usage:
-#   rnex repo remove <name> [--purge] [-y|--yes]
+#   rnex repo remove <name> [--purge] [-y|--yes] [--force]
 cmd_repo_remove() {
   require_workspace
   _name=""
   _purge=0
   _yes=0
+  _force=0
   while [ $# -gt 0 ]; do
     case "$1" in
       -p|--purge) _purge=1 ;;
       -y|--yes)   _yes=1 ;;
+      -f|--force) _force=1 ;;
       -*)         die "Unknown option: $1" ;;
       *)
         if [ -z "$_name" ]; then
@@ -267,7 +270,7 @@ cmd_repo_remove() {
     shift
   done
 
-  [ -n "$_name" ] || die "Usage: rnex repo remove <name> [--purge] [-y|--yes]"
+  [ -n "$_name" ] || die "Usage: rnex repo remove <name> [--purge] [-y|--yes] [--force]"
   validate_repo_name "$_name" || die "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
   yaml_has_repo "$_name" || die "Repo '$_name' is not registered"
 
@@ -276,14 +279,26 @@ cmd_repo_remove() {
   _clean_target="$(strip_trailing_slashes "$_target_dir")"
   validate_repo_target_path "$_clean_target" "$_ws_root" 1 || die "Refusing to remove repository path outside workspace: $_clean_target"
 
+  if [ "$_force" -eq 0 ] && [ ! -L "$_clean_target" ] && is_git_repo_dir "$_clean_target"; then
+    if is_repo_dirty_or_unpushed "$_clean_target"; then
+      die "Refusing to remove repository '$_name' with uncommitted changes, stashes, or unpushed commits (commit/push or pass --force)"
+    fi
+  fi
+
   yaml_remove_repo "$_name"
 
   if [ -n "$_clean_target" ] && \
      [ "$_clean_target" != "/" ] && \
-     [ "$_clean_target" != "$_ws_root" ] && \
-     { [ -d "$_clean_target" ] || [ -L "$_clean_target" ]; }; then
-    rm -rf "${_clean_target:?}"
-    log_ok "Removed and deleted repo '$_name' ($_clean_target)"
+     [ "$_clean_target" != "$_ws_root" ]; then
+    if [ -L "$_clean_target" ]; then
+      rm -f -- "${_clean_target:?}"
+      log_ok "Removed repo '$_name' symlink ($_clean_target)"
+    elif [ -d "$_clean_target" ]; then
+      rm -rf "${_clean_target:?}"
+      log_ok "Removed and deleted repo '$_name' ($_clean_target)"
+    else
+      log_ok "Removed repo '$_name'"
+    fi
   else
     log_ok "Removed repo '$_name'"
   fi
@@ -389,7 +404,7 @@ cmd_repo_clone() {
     log_ok "Successfully cloned '$_name'"
     update_sync_stamp "$NEXUS_DIR"
   else
-    die "Failed to clone '$_name' from $_url"
+    die "Failed to clone '$_name' from $(sanitize_url_credentials "$_url")"
   fi
 }
 
@@ -413,13 +428,15 @@ cmd_repo_status() {
   _branch="$(yaml_get_repo_branch "$_name")"
 
   printf '\n%bRepository: %s%b\n' "$_B" "$_name" "$_NC"
-  printf '  URL:      %s\n' "${_url:-(none)}"
+  _safe_url="${_url:-(none)}"
+  [ -n "$_url" ] && _safe_url="$(sanitize_url_credentials "$_url")"
+  printf '  URL:      %s\n' "$_safe_url"
   printf '  Path:     %s\n' "$_dest"
   printf '  State:    %s\n' "$_en"
   printf '  Readonly: %s\n' "$_ro"
   [ -n "$_branch" ] && printf '  Target Branch: %s\n' "$_branch"
 
-  if [ -d "$_dest/.git" ]; then
+  if is_git_repo_dir "$_dest"; then
     _curr_b="$(get_repo_active_branch "$_dest")"
     printf '  Active Branch: %s\n' "${_curr_b:-(detached)}"
     printf '\n%bGit Status:%b\n' "$_DIM" "$_NC"
@@ -515,7 +532,7 @@ cmd_clone() {
       if git_clone_member_repo "$_name" "$_url" "$_dest" "$_branch"; then
         log_ok "Successfully cloned '$_name'"
       else
-        log_err "Failed to clone '$_name' from $_url"
+        log_err "Failed to clone '$_name' from $(sanitize_url_credentials "$_url")"
         _clone_rc=1
       fi
     fi
@@ -617,7 +634,7 @@ cmd_list() {
     _rdir="$(resolve_repo_path "$_name")"
     _cloned="${_R}missing${_NC}"
     _branch="-"
-    if [ -d "$_rdir/.git" ]; then
+    if is_git_repo_dir "$_rdir"; then
       _cloned="${_G}cloned${_NC}"
       _b="$(get_repo_active_branch "$_rdir")"
       [ -n "$_b" ] && _branch="$_b"
@@ -628,8 +645,10 @@ cmd_list() {
       _ro="${_Y}true${_NC}"
     fi
 
+    _safe_url="(none)"
+    [ -n "$_url" ] && _safe_url="$(sanitize_url_credentials "$_url")"
     printf '%-18s %-19b %-17b %-14s %-19b %s\n' \
-      "$_name" "$_state" "$_cloned" "$_branch" "$_ro" "${_url:-(none)}"
+      "$_name" "$_state" "$_cloned" "$_branch" "$_ro" "$_safe_url"
   done
   printf '\n'
 }

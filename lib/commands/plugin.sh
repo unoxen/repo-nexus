@@ -59,8 +59,11 @@ cmd_plugin_info() {
   _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
   [ -n "$_pdir" ] || die "Plugin '$_pname' not found."
 
-  _name="$(plugin_get_field "$_pdir" "name")"
-  [ -n "$_name" ] || _name="$_pname"
+  _name="$_pname"
+  if ! yaml_has_plugin "$_pname" 2>/dev/null; then
+    _mname="$(plugin_get_field "$_pdir" "name")"
+    [ -n "$_mname" ] && _name="$_mname"
+  fi
   _ver="$(plugin_get_version "$_name" "$_pdir")"
   _desc="$(plugin_get_field "$_pdir" "description")"
   _author="$(plugin_get_field "$_pdir" "author")"
@@ -203,8 +206,11 @@ cmd_plugin_enable() {
   _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
   [ -n "$_pdir" ] || die "Plugin '$_pname' not found."
 
-  _name="$(plugin_get_field "$_pdir" "name")"
-  [ -n "$_name" ] || _name="$_pname"
+  _name="$_pname"
+  if ! yaml_has_plugin "$_pname" 2>/dev/null; then
+    _mname="$(plugin_get_field "$_pdir" "name")"
+    [ -n "$_mname" ] && _name="$_mname"
+  fi
   rnex_validate_safe_identifier "$_name" || die "Invalid plugin name in manifest: $_name"
 
   if [ "$_is_local" -eq 1 ]; then
@@ -238,7 +244,7 @@ cmd_plugin_disable() {
 
   _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
   _name="$_pname"
-  if [ -n "$_pdir" ]; then
+  if ! yaml_has_plugin "$_pname" 2>/dev/null && [ ! -d "$NEXUS_DIR/.rnex/plugins/$_pname" ] && [ -n "$_pdir" ]; then
     _n="$(plugin_get_field "$_pdir" "name")"
     [ -n "$_n" ] && rnex_validate_safe_identifier "$_n" && _name="$_n"
   fi
@@ -378,7 +384,9 @@ cmd_plugin() {
 
   # 2. Shorthand fallback: search enabled plugins for matching command
   _found_plugin=""
-  for _p in $(yaml_list_plugins 2>/dev/null || true); do
+  _cp_y_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_cpy" 2>/dev/null || mktemp)"
+  yaml_list_plugins > "$_cp_y_tmp" 2>/dev/null || true
+  while IFS= read -r _p || [ -n "$_p" ]; do
     [ -n "$_p" ] || continue
     if yaml_plugin_enabled "$_p" 2>/dev/null; then
       if plugin_has_command "$_p" "$_action"; then
@@ -386,7 +394,8 @@ cmd_plugin() {
         break
       fi
     fi
-  done
+  done < "$_cp_y_tmp"
+  rm -f "$_cp_y_tmp"
 
   if [ -n "$_found_plugin" ]; then
     _shorthand_cmd="$1"
@@ -396,12 +405,18 @@ cmd_plugin() {
   fi
 
   # 3. Check if command belongs to an available but disabled plugin
-  for _pdir in $(list_all_available_plugin_dirs 2>/dev/null || true); do
-    _p="$(basename "$_pdir")"
+  _cp_d_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_cpd" 2>/dev/null || mktemp)"
+  list_all_available_plugin_dirs > "$_cp_d_tmp" 2>/dev/null || true
+  while IFS= read -r _pdir || [ -n "$_pdir" ]; do
+    [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
+    _p="$(plugin_get_field "$_pdir" "name" 2>/dev/null || basename "$_pdir")"
+    [ -n "$_p" ] || continue
     if plugin_has_command "$_p" "$_action"; then
+      rm -f "$_cp_d_tmp"
       die "Command '$_action' belongs to plugin '$_p', which is currently disabled. Run: rnex plugin enable $_p"
     fi
-  done
+  done < "$_cp_d_tmp"
+  rm -f "$_cp_d_tmp"
 
   die "Unknown plugin subcommand or plugin: $_action (try 'rnex plugin list')"
 }

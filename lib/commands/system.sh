@@ -43,8 +43,11 @@ cmd_install() {
       ;;
   esac
 
-  mkdir -p -- "$_install_dir"
-  _install_dir="$(cd -P -- "$_install_dir" 2>/dev/null && pwd -P)" || die "Cannot resolve install directory: $_install_dir"
+  _install_dir="$(strip_trailing_slashes "$_install_dir")"
+  _inst_parent="$(dirname -- "$_install_dir")"
+  mkdir -p -- "$_inst_parent"
+  _inst_parent="$(cd -P -- "$_inst_parent" 2>/dev/null && pwd -P)" || die "Cannot resolve parent of install directory: $_install_dir"
+  _install_dir="${_inst_parent}/$(basename -- "$_install_dir")"
   case "$_install_dir" in
     ""|"/"|"."|"$HOME"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/etc"|"/var"|"/tmp"|"/private/tmp"|"$HOME/.local"|"$HOME/.local/bin")
       die "Refusing unsafe canonical install directory: $_install_dir"
@@ -57,27 +60,58 @@ cmd_install() {
   esac
 
   if [ "$_src_root" != "$_install_dir" ]; then
-    _inst_has_entries=0
-    for _ie in "$_install_dir"/* "$_install_dir"/.[!.]* "$_install_dir"/..?*; do
-      if [ -e "$_ie" ] || [ -L "$_ie" ]; then
-        _inst_has_entries=1
-        break
-      fi
-    done
-    if [ "$_inst_has_entries" -eq 1 ] && [ ! -f "$_install_dir/rnex" ]; then
-      die "Refusing to install into non-empty non-rnex directory: $_install_dir"
+    if [ -L "$_install_dir" ]; then
+      die "Refusing symlinked install directory: $_install_dir"
     fi
-    # Purge non-runtime directories (docs/, editors/) if left over from an older install
-    rm -rf "${_install_dir:?}/docs" "${_install_dir:?}/editors"
-    cp "$_source_cli" "$_install_dir/rnex"
-    [ -f "$_src_root/package.json" ] && cp "$_src_root/package.json" "$_install_dir/package.json"
+    if [ -d "$_install_dir" ]; then
+      _inst_has_entries=0
+      for _ie in "$_install_dir"/* "$_install_dir"/.[!.]* "$_install_dir"/..?*; do
+        if [ -e "$_ie" ] || [ -L "$_ie" ]; then
+          _inst_has_entries=1
+          break
+        fi
+      done
+      if [ "$_inst_has_entries" -eq 1 ] && [ ! -f "$_install_dir/rnex" ]; then
+        die "Refusing to install into non-empty non-rnex directory: $_install_dir"
+      fi
+    fi
+
+    # Stage complete runtime tree in a sibling directory, verify integrity, then swap atomically
+    _stage_dir="$(mktemp -d "${_inst_parent}/.rnex-install.XXXXXX")" || die "Failed to create staging directory in $_inst_parent"
+    _bak_dir=""
+    if ! cp "$_source_cli" "$_stage_dir/rnex"; then
+      rm -rf "${_stage_dir:?}"
+      die "Failed to stage rnex binary"
+    fi
+    if [ -f "$_src_root/package.json" ]; then
+      cp "$_src_root/package.json" "$_stage_dir/package.json" || { rm -rf "${_stage_dir:?}"; die "Failed to stage package.json"; }
+    fi
     for _asset in lib templates plugins skills; do
       if [ -d "$_src_root/$_asset" ]; then
-        rm -rf "${_install_dir:?}/$_asset"
-        cp -R "$_src_root/$_asset" "$_install_dir/$_asset"
+        cp -R "$_src_root/$_asset" "$_stage_dir/$_asset" || { rm -rf "${_stage_dir:?}"; die "Failed to stage $_asset"; }
       fi
     done
-    rm -rf "${_install_dir:?}/plugins"/*/tests 2>/dev/null || true
+    rm -rf "${_stage_dir:?}/plugins"/*/tests 2>/dev/null || true
+    chmod +x "$_stage_dir/rnex" || { rm -rf "${_stage_dir:?}"; die "Failed to mark staged rnex executable"; }
+
+    if [ ! -f "$_stage_dir/rnex" ] || [ ! -f "$_stage_dir/lib/core.sh" ]; then
+      rm -rf "${_stage_dir:?}"
+      die "Staged installation verification failed (missing rnex or lib/core.sh)"
+    fi
+
+    if [ -d "$_install_dir" ]; then
+      _bak_dir="${_inst_parent}/.rnex-backup.$$"
+      rm -rf "${_bak_dir:?}" 2>/dev/null || true
+      mv "$_install_dir" "$_bak_dir" || { rm -rf "${_stage_dir:?}"; die "Failed to prepare atomic swap for $_install_dir"; }
+    fi
+    if ! mv "$_stage_dir" "$_install_dir"; then
+      if [ -n "$_bak_dir" ] && [ -d "$_bak_dir" ]; then
+        mv "$_bak_dir" "$_install_dir" 2>/dev/null || true
+      fi
+      rm -rf "${_stage_dir:?}"
+      die "Failed to swap staged installation into $_install_dir"
+    fi
+    [ -n "$_bak_dir" ] && [ -d "$_bak_dir" ] && rm -rf "${_bak_dir:?}" 2>/dev/null || true
   fi
 
   _installed_cli="$_install_dir/rnex"
@@ -105,6 +139,21 @@ cmd_version() {
 
 # Display complete CLI usage, command catalog, options, and practical examples.
 cmd_help() {
+  _help_pflags=""
+  if command -v list_all_available_plugin_dirs >/dev/null 2>&1; then
+    _help_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_help" 2>/dev/null || mktemp)"
+    list_all_available_plugin_dirs > "$_help_tmp" 2>/dev/null || true
+    while IFS= read -r _hpdir || [ -n "$_hpdir" ]; do
+      [ -n "$_hpdir" ] && [ -d "$_hpdir" ] || continue
+      _hpname="$(plugin_get_field "$_hpdir" "name" 2>/dev/null || basename "$_hpdir")"
+      [ -n "$_hpname" ] || continue
+      case " $_help_pflags " in
+        *" [--$_hpname] "*) continue ;;
+      esac
+      _help_pflags="${_help_pflags:+$_help_pflags }[--$_hpname]"
+    done < "$_help_tmp"
+    rm -f "$_help_tmp"
+  fi
   cat <<EOF
 
   rnex — Repo Nexus CLI  (v$RNEX_VERSION)
@@ -120,10 +169,11 @@ cmd_help() {
     -v, --version           Show version
 
   WORKSPACE & SYSTEM SETUP
-    init [-y] [--repos-dir <dir>] [--hooks|--no-hooks] [--copilot] [--claude] [--gemini] [--codex] [--cursor] [--windsurf] [--vscode] [--llm-wiki] [dir]
+    init [-y] [--repos-dir <dir>] [--hooks|--no-hooks]${_help_pflags:+ $_help_pflags} [dir]
                             Initialize a new Repo Nexus workspace (default: AGENTS.md)
     install [dir]           Install rnex & repo-nexus globally into ~/.local/bin (or custom dir)
-    sync [-y] [--quiet]     Reconcile workspace, plugins, skills, repositories, and compile AI instructions
+    sync [-y] [--quiet] [--prune|--no-prune] [--force]
+                            Reconcile workspace, plugins, skills, repositories, and compile AI instructions
     status                  Inspect workspace health, active repos, loaded config, git hooks, and plugins (read-only)
     completion <shell>      Generate shell completion script (bash, zsh, fish)
 

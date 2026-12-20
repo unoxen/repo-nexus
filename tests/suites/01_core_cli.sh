@@ -537,6 +537,85 @@ sh -c '
 ' _ "$DIR" "$_p1_ws" || { fail "is_git_repo_dir / get_repo_active_branch failed on git worktree ($?)"; exit 1; }
 pass
 
+# --------------------------------------------------------------------------
+run_test "Phase 4 CLI hardening: auto-sync stamp/anti-shadowing, sync flags, init validation, completion, and atomic install"
+_p4_uninit="$TEST_TMP/phase4-uninit-ws"
+_p4_ws="$TEST_TMP/phase4-cli-ws"
+rm -rf "$_p4_uninit" "$_p4_ws"
+mkdir -p "$_p4_uninit" "$_p4_ws"
+
+# 1. Uninitialized checkout (rnex.yaml present, NO .rnex/sync_stamp) must NOT trigger _rnex_auto_sync
+printf 'repos: {}\nplugins: {}\n' > "$_p4_uninit/rnex.yaml"
+_p4_hook="$("$CLI" completion bash | awk '/^_rnex_auto_sync\(\)/,/^}/')"
+bash -c '
+  cd "$1"
+  PATH="$(dirname "$3"):$PATH"
+  export PATH
+  eval "$2"
+  _rnex_auto_sync
+' _ "$_p4_uninit" "$_p4_hook" "$CLI"
+[ ! -d "$_p4_uninit/.rnex" ] || { fail "B1/B3: _rnex_auto_sync initialized/synced workspace without existing .rnex/sync_stamp"; exit 1; }
+
+# 2. init rejects unknown --* option and completion/help dynamically list plugins
+set +e
+"$CLI" init --unknown-p4-flag "$_p4_ws/bad-init" >/dev/null 2>&1
+_p4_init_rc=$?
+set -e
+[ "$_p4_init_rc" -ne 0 ] || { fail "M2: rnex init silently ignored unknown --unknown-p4-flag"; exit 1; }
+
+cp -R "$DIR/plugins" "$_p4_ws/plugins"
+mkdir -p "$_p4_ws/plugins/custom-dyn"
+printf 'name: custom-dyn\nversion: 1.0.0\n' > "$_p4_ws/plugins/custom-dyn/plugin.yaml"
+(cd "$_p4_ws" && RNEX_PLUGINS_DIR="$_p4_ws/plugins" "$CLI" init -y --custom-dyn "$_p4_ws" >/dev/null)
+grep -q "custom-dyn" "$_p4_ws/rnex.yaml" || { fail "M1: init --custom-dyn did not enable custom workspace plugin"; exit 1; }
+(cd "$_p4_ws" && RNEX_PLUGINS_DIR="$_p4_ws/plugins" "$CLI" completion bash) | grep -q -- "--custom-dyn" || { fail "M1: completion bash missing dynamic --custom-dyn"; exit 1; }
+(cd "$_p4_ws" && RNEX_PLUGINS_DIR="$_p4_ws/plugins" "$CLI" completion zsh) | grep -q -- "--custom-dyn" || { fail "M1: completion zsh missing dynamic --custom-dyn"; exit 1; }
+(cd "$_p4_ws" && RNEX_PLUGINS_DIR="$_p4_ws/plugins" "$CLI" completion fish) | grep -q -- "custom-dyn" || { fail "M1: completion fish missing dynamic custom-dyn"; exit 1; }
+(cd "$_p4_ws" && RNEX_PLUGINS_DIR="$_p4_ws/plugins" "$CLI" help) | grep -q -- "--custom-dyn" || { fail "M1: help missing dynamic --custom-dyn"; exit 1; }
+
+# 3. sync --no-prune vs --prune (and --force) and rejection of unknown sync flags
+_p4_up="$TEST_TMP/p4-upstream"
+mkdir -p "$_p4_up"
+git -C "$_p4_up" init -q
+git -C "$_p4_up" config user.email "t@example.com"
+git -C "$_p4_up" config user.name "Test"
+printf 'x\n' > "$_p4_up/x.txt"
+git -C "$_p4_up" add x.txt && git -C "$_p4_up" commit -q -m "c"
+git clone -q "$_p4_up" "$_p4_ws/repos/tmp-clean"
+(cd "$_p4_ws" && "$CLI" sync --no-prune -y --quiet)
+[ -d "$_p4_ws/repos/tmp-clean" ] || { fail "B3: sync --no-prune still pruned unlisted clean repo"; exit 1; }
+(cd "$_p4_ws" && "$CLI" sync --prune -y --quiet)
+[ ! -d "$_p4_ws/repos/tmp-clean" ] || { fail "B3: sync --prune did not prune unlisted clean repo"; exit 1; }
+set +e
+(cd "$_p4_ws" && "$CLI" sync --bogus-flag >/dev/null 2>&1)
+_p4_sbad=$?
+set -e
+[ "$_p4_sbad" -ne 0 ] || { fail "sync accepted unknown --bogus-flag"; exit 1; }
+
+# 4. R6: rnex-auto-sync.sh does NOT execute malicious repo-root ./rnex
+printf '# trigger rnex-auto-sync\n' >> "$_p4_ws/rnex.yaml"
+touch -t 202001010000 "$_p4_ws/.rnex/sync_stamp"
+cat <<'EOF_EVIL_AS' > "$_p4_ws/rnex"
+#!/bin/sh
+touch "$PWD/p4_shadow_ran"
+exit 99
+EOF_EVIL_AS
+chmod +x "$_p4_ws/rnex"
+(cd "$_p4_ws" && ./.rnex/bin/rnex-auto-sync.sh)
+[ ! -f "$_p4_ws/p4_shadow_ran" ] || { fail "R6: rnex-auto-sync.sh executed malicious workspace ./rnex"; exit 1; }
+
+# 5. R9: Atomic upgrade install swaps stage cleanly without leftover temp/backup directories
+_p4_inst="$TEST_TMP/p4-install-dir"
+_p4_bin="$TEST_TMP/p4-bin-dir"
+RNEX_INSTALL_DIR="$_p4_inst" RNEX_BIN_DIR="$_p4_bin" sh "$DIR/scripts/install.sh" >/dev/null
+RNEX_INSTALL_DIR="$_p4_inst" RNEX_BIN_DIR="$_p4_bin" "$CLI" install "$_p4_bin" >/dev/null
+[ -x "$_p4_inst/rnex" ] && [ -f "$_p4_inst/lib/core.sh" ] && [ -L "$_p4_bin/rnex" ] || {
+  fail "R9: atomic install upgrade did not leave complete installation"; exit 1;
+}
+_left_stage="$(find "$TEST_TMP" -maxdepth 1 \( -name '.rnex-install.*' -o -name '.rnex-backup.*' \) 2>/dev/null || true)"
+[ -z "$_left_stage" ] || { fail "R9: atomic install leaked staging/backup dirs: $_left_stage"; exit 1; }
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi
