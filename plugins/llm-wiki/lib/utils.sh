@@ -30,6 +30,19 @@ if [ "${RNEX_LLM_WIKI_UTILS_SH_SOURCED:-0}" = "1" ]; then
 fi
 RNEX_LLM_WIKI_UTILS_SH_SOURCED=1
 
+if ! command -v rnex_lock_acquire >/dev/null 2>&1; then
+    for _wl_core_cand in \
+        "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/core.sh}" \
+        "${RNEX_WORKSPACE_ROOT:+$RNEX_WORKSPACE_ROOT/lib/core.sh}" \
+        "${RNEX_ROOT:+$RNEX_ROOT/lib/core.sh}"; do
+        if [ -n "$_wl_core_cand" ] && [ -f "$_wl_core_cand" ]; then
+            # shellcheck source=/dev/null
+            . "$_wl_core_cand" 2>/dev/null || true
+            break
+        fi
+    done
+fi
+
 # -----------------------------------------------------------------------------
 # Shared AWK Library Contract (RNEX_WIKI_AWK_LIB)
 # Summary: Reusable POSIX AWK function definitions for B-Tree key normalization,
@@ -61,6 +74,32 @@ function clean_alpha_key(str,   res, i, c, d) {
         }
     }
     return res
+}
+function btree_hash_suffix(raw,   i, n, h, k, out, alpha, ch) {
+    alpha = "abcdefghijklmnopqrstuvwxyz"
+    if (!_ord_init) {
+        for (k = 1; k < 256; k++) _ORD[sprintf("%c", k)] = k
+        _ord_init = 1
+    }
+    h = 5381; n = length(raw)
+    for (i = 1; i <= n; i++) {
+        ch = substr(raw, i, 1)
+        h = (h * 33 + _ORD[ch] + 1) % 308915776
+    }
+    out = ""
+    for (i = 0; i < 6; i++) {
+        out = substr(alpha, (h % 26) + 1, 1) out
+        h = int(h / 26)
+    }
+    return out
+}
+function btree_sort_key(title, path,   kt, kp, base) {
+    kt = clean_alpha_key(tolower(title))
+    kp = clean_alpha_key(tolower(path))
+    if (kt != "") base = kt kp
+    else if (kp != "") base = kp
+    else base = "untitled"
+    return base btree_hash_suffix(title "\037" path)
 }
 function get_title(line,   m) {
     if (match(line, /^- \*\*\[[^]]+\]/)) {
@@ -256,7 +295,13 @@ match_globstar_path() {
 
     case "$_target_pat" in
         *[\"\'\	\ ]*)
-            _target_pat="$(printf '%s' "$_target_pat" | LC_ALL=C tr -d '"'\''' | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            _target_pat="$(printf '%s' "$_target_pat" | LC_ALL=C awk '{
+                sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "")
+                if (length($0) >= 2 && ((substr($0, 1, 1) == "\"" && substr($0, length($0), 1) == "\"") || (substr($0, 1, 1) == "\047" && substr($0, length($0), 1) == "\047"))) {
+                    $0 = substr($0, 2, length($0) - 2)
+                }
+                print
+            }')"
             ;;
     esac
 
@@ -605,6 +650,36 @@ sanitize_single_line_text() {
 }
 
 # -----------------------------------------------------------------------------
+# _wiki_mktemp_in / _wiki_atomic_write
+# Summary: Creates a unique temp file inside a caller-chosen directory (either
+#          RNEX_WORKSPACE_ROOT/.rnex/tmp for scratch files or the destination
+#          directory for same-filesystem atomic replacement) and commits via
+#          rnex_atomic_write_file when available.
+# -----------------------------------------------------------------------------
+_wiki_mktemp_in() {
+    _wmt_dir="$1"
+    _wmt_prefix="${2:-.tmp}"
+    mkdir -p "$_wmt_dir" || return 1
+    if command -v rnex_mktemp_in >/dev/null 2>&1; then
+        rnex_mktemp_in "$_wmt_dir" "$_wmt_prefix"
+        return $?
+    fi
+    mktemp "${_wmt_dir}/${_wmt_prefix}.XXXXXX"
+}
+
+_wiki_atomic_write() {
+    _waw_target="$1"
+    _waw_src="$2"
+    _waw_mode="${3:-0644}"
+    if command -v rnex_atomic_write_file >/dev/null 2>&1; then
+        rnex_atomic_write_file "$_waw_target" "$_waw_src" "$_waw_mode"
+        return $?
+    fi
+    chmod "$_waw_mode" "$_waw_src" 2>/dev/null || true
+    mv "$_waw_src" "$_waw_target"
+}
+
+# -----------------------------------------------------------------------------
 # atomic_sort_unique_file
 # Summary: Sorts a file in-place using strict byte-order collation (LC_ALL=C)
 #          and eliminates duplicate lines atomically via a temporary file.
@@ -615,9 +690,10 @@ sanitize_single_line_text() {
 atomic_sort_unique_file() {
     _target="$1"
     [ -f "$_target" ] || return 1
-    _tmp="${_target}.tmp.$$"
+    _tmp="$(_wiki_mktemp_in "$(dirname -- "$_target")" ".sort")" || return 1
     if LC_ALL=C sort -u "$_target" > "$_tmp"; then
-        mv "$_tmp" "$_target"
+        _wiki_atomic_write "$_target" "$_tmp" 0644 || { rm -f "$_tmp"; return 1; }
+        rm -f "$_tmp" 2>/dev/null || true
         return 0
     fi
     rm -f "$_tmp"
@@ -658,107 +734,8 @@ acquire_wiki_lock() {
         rnex_lock_acquire "$_awl_dir" 30
         return $?
     fi
-    mkdir -p "$(dirname -- "$_awl_dir")" || return 1
-    _awl_reclaim="${_awl_dir}.reclaim"
-    _awl_start="$(date +%s 2>/dev/null || printf '0')"
-    _awl_attempts=0
-    _awl_empty_hits=0
-    _awl_dead_pid=""
-    _awl_dead_hits=0
-
-    while ! mkdir "$_awl_dir" 2>/dev/null; do
-        _awl_attempts=$((_awl_attempts + 1))
-        if [ -f "$_awl_dir/pid" ]; then
-            _awl_empty_hits=0
-            _awl_holder="$(cat "$_awl_dir/pid" 2>/dev/null || true)"
-            case "$_awl_holder" in
-                *[!0-9]*|'') ;;
-                *)
-                    _awl_kill_err=""
-                    if ! _awl_kill_err="$(LC_ALL=C kill -0 "$_awl_holder" 2>&1)"; then
-                        case "$_awl_kill_err" in
-                            *[Pp]erm*|*EPERM*) ;;
-                            *)
-                                if [ "$_awl_holder" = "$_awl_dead_pid" ]; then
-                                    _awl_dead_hits=$((_awl_dead_hits + 1))
-                                else
-                                    _awl_dead_pid="$_awl_holder"
-                                    _awl_dead_hits=1
-                                fi
-                                if [ "$_awl_dead_hits" -ge 2 ]; then
-                                    if mkdir "$_awl_reclaim" 2>/dev/null; then
-                                        _awl_c_pid="$(cat "$_awl_dir/pid" 2>/dev/null || true)"
-                                        _awl_c_alive=0
-                                        case "$_awl_c_pid" in
-                                            *[!0-9]*|'') ;;
-                                            *)
-                                                _awl_c_err=""
-                                                if _awl_c_err="$(LC_ALL=C kill -0 "$_awl_c_pid" 2>&1)"; then
-                                                    _awl_c_alive=1
-                                                else
-                                                    case "$_awl_c_err" in
-                                                        *[Pp]erm*|*EPERM*) _awl_c_alive=1 ;;
-                                                    esac
-                                                fi
-                                                ;;
-                                        esac
-                                        if [ "$_awl_c_alive" -eq 0 ] && [ -n "$_awl_c_pid" ] && [ "$_awl_c_pid" = "$_awl_dead_pid" ]; then
-                                            rm -rf "${_awl_dir:?}" 2>/dev/null || true
-                                        fi
-                                        rmdir "$_awl_reclaim" 2>/dev/null || true
-                                    fi
-                                    _awl_dead_pid=""
-                                    _awl_dead_hits=0
-                                    continue
-                                fi
-                                ;;
-                        esac
-                    fi
-                    ;;
-            esac
-        else
-            _awl_dead_pid=""
-            _awl_dead_hits=0
-            _awl_empty_hits=$((_awl_empty_hits + 1))
-            if [ "$_awl_empty_hits" -ge 40 ]; then
-                if mkdir "$_awl_reclaim" 2>/dev/null; then
-                    if [ -d "$_awl_dir" ] && [ ! -f "$_awl_dir/pid" ]; then
-                        rm -rf "${_awl_dir:?}" 2>/dev/null || true
-                    fi
-                    rmdir "$_awl_reclaim" 2>/dev/null || true
-                fi
-                _awl_empty_hits=0
-                continue
-            fi
-        fi
-
-        _awl_now="$(date +%s 2>/dev/null || printf '0')"
-        if [ "$_awl_start" -gt 0 ] && [ "$_awl_now" -ge $((_awl_start + 30)) ]; then
-            printf 'Error [lock]: Timed out waiting for wiki lock %s\n' "$_awl_dir" >&2
-            return 1
-        fi
-        if [ "$_awl_attempts" -ge 600 ]; then
-            printf 'Error [lock]: Timed out waiting for wiki lock %s\n' "$_awl_dir" >&2
-            return 1
-        fi
-        sleep 0.05 2>/dev/null || sleep 1
-    done
-
-    _awl_pid_tmp="$_awl_dir/.pid.tmp.$$"
-    if ! sh -c 'echo "$PPID"' > "$_awl_pid_tmp" 2>/dev/null || [ ! -s "$_awl_pid_tmp" ]; then
-        if ! printf '%s\n' "$$" > "$_awl_pid_tmp"; then
-            rm -f "$_awl_pid_tmp" "$_awl_dir/pid" 2>/dev/null || true
-            rmdir "$_awl_dir" 2>/dev/null || true
-            return 1
-        fi
-    fi
-    if ! mv "$_awl_pid_tmp" "$_awl_dir/pid" 2>/dev/null; then
-        rm -f "$_awl_pid_tmp" "$_awl_dir/pid" 2>/dev/null || true
-        rmdir "$_awl_dir" 2>/dev/null || true
-        return 1
-    fi
-    _WIKI_LOCK_OWNER="$(cat "$_awl_dir/pid" 2>/dev/null || true)"
-    return 0
+    printf 'Error [lock]: rnex_lock_acquire unavailable (lib/core.sh not loaded).\n' >&2
+    return 1
 }
 
 release_wiki_lock() {
@@ -767,12 +744,5 @@ release_wiki_lock() {
         rnex_lock_release "$_rwl_dir"
         return $?
     fi
-    [ -d "$_rwl_dir" ] || return 0
-    _rwl_holder="$(cat "$_rwl_dir/pid" 2>/dev/null || true)"
-    if [ -n "${_WIKI_LOCK_OWNER:-}" ] && [ "$_rwl_holder" = "$_WIKI_LOCK_OWNER" ]; then
-        rm -f "$_rwl_dir/pid" 2>/dev/null || true
-        rmdir "$_rwl_dir" 2>/dev/null || true
-    fi
-    _WIKI_LOCK_OWNER=""
     return 0
 }

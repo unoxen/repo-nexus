@@ -54,23 +54,72 @@ _parse_llm_wiki_config_list() {
     for _pcl_cfg_file in "${_pcl_ws_root}/.local.rnex.yaml" "${_pcl_ws_root}/rnex.yaml"; do
         [ -f "$_pcl_cfg_file" ] || continue
         _pcl_res="$(LC_ALL=C awk -v target_key="$_pcl_key" '
-            function clean_token(s) {
-                gsub(/\r/, "", s)
-                sub(/[[:space:]]+#.*$/, "", s)
+            function strip_unquoted_comment(s,   i, n, ch, q, out) {
+                gsub(/\r/, "", s); q = ""; out = ""; n = length(s)
+                for (i = 1; i <= n; i++) {
+                    ch = substr(s, i, 1)
+                    if (q != "") {
+                        if (ch == "\\" && q == "\"" && i < n) { out = out substr(s, i, 2); i++; continue }
+                        if (ch == q) {
+                            if (q == "\047" && substr(s, i + 1, 1) == "\047") { out = out "\047\047"; i++; continue }
+                            q = ""
+                        }
+                        out = out ch
+                    } else {
+                        if (ch == "\"" || ch == "\047") { q = ch; out = out ch }
+                        else if (ch == "#") { if (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/) break; out = out ch }
+                        else out = out ch
+                    }
+                }
+                return out
+            }
+            function clean_token(s,   j, c2, res, body) {
+                s = strip_unquoted_comment(s)
                 gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
-                if ((s ~ /^".*"$/) || (s ~ /^'\''[^'\'']*'\''$/)) {
-                    s = substr(s, 2, length(s) - 2)
+                if (length(s) >= 2 && substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"") {
+                    body = substr(s, 2, length(s) - 2); res = ""
+                    for (j = 1; j <= length(body); j++) {
+                        c2 = substr(body, j, 1)
+                        if (c2 == "\\" && j < length(body)) { res = res substr(body, j + 1, 1); j++ }
+                        else res = res c2
+                    }
+                    return res
+                }
+                if (length(s) >= 2 && substr(s, 1, 1) == "\047" && substr(s, length(s), 1) == "\047") {
+                    body = substr(s, 2, length(s) - 2); res = ""
+                    for (j = 1; j <= length(body); j++) {
+                        c2 = substr(body, j, 1)
+                        if (c2 == "\047" && substr(s, j + 1, 1) == "\047") { res = res "\047"; j++ }
+                        else res = res c2
+                    }
+                    return res
                 }
                 return s
             }
-            function emit_inline(raw,   n, i, parts, tok) {
+            function emit_inline(raw,   n, i, c, q, tok) {
                 sub(/^[[:space:]]*\[/, "", raw)
                 sub(/\][[:space:]]*$/, "", raw)
-                n = split(raw, parts, ",")
+                n = length(raw); q = ""; tok = ""
                 for (i = 1; i <= n; i++) {
-                    tok = clean_token(parts[i])
-                    if (tok != "") print tok
+                    c = substr(raw, i, 1)
+                    if (q != "") {
+                        if (c == "\\" && q == "\"" && i < n) { tok = tok substr(raw, i, 2); i++; continue }
+                        if (c == q) {
+                            if (q == "\047" && substr(raw, i + 1, 1) == "\047") { tok = tok "\047\047"; i++; continue }
+                            q = ""
+                        }
+                        tok = tok c
+                    } else {
+                        if (c == "\"" || c == "\047") { q = c; tok = tok c }
+                        else if (c == ",") {
+                            tok = clean_token(tok)
+                            if (tok != "") print tok
+                            tok = ""
+                        } else tok = tok c
+                    }
                 }
+                tok = clean_token(tok)
+                if (tok != "") print tok
             }
             BEGIN { found_key = 0 }
             /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
@@ -95,7 +144,8 @@ _parse_llm_wiki_config_list() {
                         if (line ~ ("^" target_key ":[[:space:]]*\\[.*\\][[:space:]]*(#.*)?$")) {
                             found_key = 1
                             sub(("^" target_key ":[[:space:]]*"), "", line)
-                            sub(/[[:space:]]+#.*$/, "", line)
+                            line = strip_unquoted_comment(line)
+                            gsub(/[[:space:]]+$/, "", line)
                             emit_inline(line)
                             in_target_list = 0
                         } else if (line ~ ("^" target_key ":[[:space:]]*(#.*)?$")) {
@@ -292,6 +342,9 @@ extract_already_indexed_paths() {
 
     for _shard_file in "${RNEX_WIKI_ROOT}"/repo-nexus*.md "${RNEX_WIKI_ROOT}"/repos-*.md; do
         [ -f "$_shard_file" ] || continue
+        case "$(basename -- "$_shard_file")" in
+            "${RNEX_WIKI_INDEX_FILE##*/}"|"${RNEX_WIKI_LOG_FILE##*/}"|index.md|log.md) continue ;;
+        esac
         LC_ALL=C awk '/^- \*\*/ && match($0, /\*\* \(`[^`]+`\)/) { print substr($0, RSTART + 5, RLENGTH - 7) }' "$_shard_file" >> "$_out_idx"
     done
 

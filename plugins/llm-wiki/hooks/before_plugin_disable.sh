@@ -10,7 +10,10 @@ _root="${RNEX_ROOT:-${NEXUS_DIR:-}}"
 RNEX_ROOT="$_root"
 
 if ! command -v rnex_unregister_user_skill >/dev/null 2>&1; then
-  for _env_cand in "$RNEX_ROOT/.rnex/bin/rnex-env.sh" "$RNEX_ROOT/.rnex/rnex-env.sh" "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/sdk.sh}" "$RNEX_ROOT/lib/sdk.sh"; do
+  for _env_cand in "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/sdk.sh}" "$RNEX_ROOT/lib/sdk.sh" "$RNEX_ROOT/.rnex/bin/rnex-env.sh" "$RNEX_ROOT/.rnex/rnex-env.sh"; do
+    case "$_env_cand" in
+      *"/.rnex/"*) [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && continue ;;
+    esac
     # shellcheck source=/dev/null
     [ -n "$_env_cand" ] && [ -f "$_env_cand" ] && { . "$_env_cand"; break; }
   done

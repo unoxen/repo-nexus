@@ -2467,7 +2467,7 @@ set +e
 _trav_lint_rc=$?
 set -e
 [ "$_trav_lint_rc" -ne 0 ] || { fail "lint failed to reject ../../.. traversal link"; exit 1; }
-sed -i.bak '/traversal/d' "$_edge_docs_shard" && rm -f "${_edge_docs_shard}.bak"
+grep -v "traversal" "$_edge_docs_shard" > "${_edge_docs_shard}.tmp" && mv "${_edge_docs_shard}.tmp" "$_edge_docs_shard"
 
 # 4. lint rejects leaf symlink target
 printf '\nSee [Sym](../../docs/sym-escape.md) for symlink.\n' >> "$_edge_docs_shard"

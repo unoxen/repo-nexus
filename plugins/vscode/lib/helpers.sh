@@ -355,6 +355,12 @@ vscode_resolve_custom_folders() {
     return 0
   fi
 
+  _vrcf_is_local=0
+  _vrcf_local_cfg="${WORKSPACE_LOCAL_YAML:-$_vrcf_ws/.local.rnex.yaml}"
+  if [ -f "$_vrcf_local_cfg" ] && command -v rnex_yaml_has_path >/dev/null 2>&1; then
+    rnex_yaml_has_path "$_vrcf_local_cfg" "plugins" "$VSCODE_PLUGIN_ID" "$VSCODE_FOLDERS_KEY" 2>/dev/null && _vrcf_is_local=1
+  fi
+
   _vrcf_us="$(printf '\037')"
   printf '%s\n' "$_vrcf_raw" | {
     _vrcf_idx=0
@@ -396,6 +402,22 @@ vscode_resolve_custom_folders() {
           exit 1
           ;;
       esac
+
+      if [ "$_vrcf_is_local" -eq 0 ] && [ "$_vrcf_path" != "." ]; then
+        if command -v _sdk_validate_workspace_rel_path >/dev/null 2>&1; then
+          if ! _sdk_validate_workspace_rel_path "$_vrcf_ws" "$_vrcf_path"; then
+            _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_FOLDERS_KEY}[${_vrcf_idx}]: folder path '${_vrcf_path}' escapes workspace (use relative paths in shared config or declare in .local.rnex.yaml)."
+            exit 1
+          fi
+        else
+          case "$_vrcf_path" in
+            /*|..|../*|*/../*|*/..)
+              _vscode_log_err "Invalid plugins.${VSCODE_PLUGIN_ID}.${VSCODE_FOLDERS_KEY}[${_vrcf_idx}]: folder path '${_vrcf_path}' escapes workspace (use relative paths in shared config or declare in .local.rnex.yaml)."
+              exit 1
+              ;;
+          esac
+        fi
+      fi
 
       if [ "$_vrcf_mode" != "validate" ]; then
         case "$_vrcf_path" in
@@ -512,9 +534,11 @@ vscode_write_workspace_atomic() {
     _RNEX_LOCK_OWNER=""
     _vwwa_tmp=""
     _vwwa_stamp_tmp=""
+    _vwwa_ck_tmp=""
     _vwwa_cleanup() {
       [ -n "${_vwwa_tmp:-}" ] && rm -f "$_vwwa_tmp" 2>/dev/null || true
       [ -n "${_vwwa_stamp_tmp:-}" ] && rm -f "$_vwwa_stamp_tmp" 2>/dev/null || true
+      [ -n "${_vwwa_ck_tmp:-}" ] && rm -f "$_vwwa_ck_tmp" 2>/dev/null || true
       if command -v rnex_lock_release >/dev/null 2>&1; then
         rnex_lock_release "$_vwwa_lock"
       fi
@@ -539,7 +563,9 @@ vscode_write_workspace_atomic() {
     fi
 
     _vwwa_stamp="$_vwwa_scope/$VSCODE_MANAGED_STAMP_FILE"
+    _vwwa_ckstamp="$_vwwa_scope/.managed_workspace_cksum"
     _vwwa_prev_to_clean=""
+    _vwwa_prev=""
     if [ -f "$_vwwa_stamp" ]; then
       _vwwa_prev="$(cat "$_vwwa_stamp" 2>/dev/null || true)"
       if [ -n "$_vwwa_prev" ] && [ "$_vwwa_prev" != "$_vwwa_fn" ]; then
@@ -549,8 +575,27 @@ vscode_write_workspace_atomic() {
       fi
     fi
 
-    # Write rendered JSON to a unique temp staging file strictly inside .rnex/plugins/vscode/
-    _vwwa_tmp="$(mktemp "$_vwwa_scope/.tmp.code-workspace.XXXXXX")" || exit 1
+    # Guard against clobbering pre-existing unmanaged or externally customized .code-workspace files
+    if [ -f "$_vwwa_dest" ] && [ "${_RNEX_VSCODE_FORCE:-0}" != "1" ]; then
+      _vwwa_dest_ck="$(cksum < "$_vwwa_dest" 2>/dev/null | awk '{print $1 ":" $2}')"
+      _vwwa_rec_ck=""
+      [ -f "$_vwwa_ckstamp" ] && _vwwa_rec_ck="$(cat "$_vwwa_ckstamp" 2>/dev/null || true)"
+      if [ ! -f "$_vwwa_stamp" ] || [ "$_vwwa_prev" != "$_vwwa_fn" ]; then
+        _vscode_log_err "vscode plugin: refusing to overwrite unmanaged pre-existing '${_vwwa_fn}'."
+        exit 1
+      fi
+      if [ -n "$_vwwa_rec_ck" ] && [ "$_vwwa_rec_ck" != "${_vwwa_fn}|${_vwwa_dest_ck}" ]; then
+        _vscode_log_err "vscode plugin: refusing to overwrite externally modified '${_vwwa_fn}'."
+        exit 1
+      fi
+    fi
+
+    # Write rendered JSON to a same-filesystem temp staging file inside workspace root, then swap atomically
+    if command -v rnex_mktemp_in >/dev/null 2>&1; then
+      _vwwa_tmp="$(rnex_mktemp_in "$_vwwa_ws" ".rnex_vsc")" || exit 1
+    else
+      _vwwa_tmp="$(mktemp "$_vwwa_ws/.tmp.code-workspace.XXXXXX")" || exit 1
+    fi
     printf '%s\n' "$_vwwa_content" > "$_vwwa_tmp" || exit 1
 
     _vwwa_existed=0
@@ -561,28 +606,50 @@ vscode_write_workspace_atomic() {
         rm -f "$_vwwa_tmp"
         _vwwa_tmp=""
       else
-        mv "$_vwwa_tmp" "$_vwwa_dest" || exit 1
+        if command -v rnex_atomic_write_file >/dev/null 2>&1; then
+          rnex_atomic_write_file "$_vwwa_dest" "$_vwwa_tmp" || exit 1
+        else
+          mv "$_vwwa_tmp" "$_vwwa_dest" || exit 1
+        fi
         _vwwa_tmp=""
         _vscode_log_ok "Updated $_vwwa_fn"
       fi
     else
-      mv "$_vwwa_tmp" "$_vwwa_dest" || exit 1
+      if command -v rnex_atomic_write_file >/dev/null 2>&1; then
+        rnex_atomic_write_file "$_vwwa_dest" "$_vwwa_tmp" || exit 1
+      else
+        mv "$_vwwa_tmp" "$_vwwa_dest" || exit 1
+      fi
       _vwwa_tmp=""
       _vscode_log_ok "Created $_vwwa_fn (VS Code multi-root workspace)"
     fi
 
-    # Update managed state stamp atomically, THEN clean up previously managed file on rename
-    _vwwa_stamp_tmp="$(mktemp "$_vwwa_scope/.tmp.managed_workspace.XXXXXX")" || exit 1
+    # Update managed state stamp & checksum atomically, THEN clean up previously managed file on rename
+    if command -v rnex_mktemp_in >/dev/null 2>&1; then
+      _vwwa_stamp_tmp="$(rnex_mktemp_in "$_vwwa_scope" ".rnex_vs_st")" || exit 1
+      _vwwa_ck_tmp="$(rnex_mktemp_in "$_vwwa_scope" ".rnex_vs_ck")" || exit 1
+    else
+      _vwwa_stamp_tmp="$(mktemp "$_vwwa_scope/.tmp.managed_workspace.XXXXXX")" || exit 1
+      _vwwa_ck_tmp="$(mktemp "$_vwwa_scope/.tmp.managed_cksum.XXXXXX")" || exit 1
+    fi
     printf '%s\n' "$_vwwa_fn" > "$_vwwa_stamp_tmp" || exit 1
-    mv "$_vwwa_stamp_tmp" "$_vwwa_stamp" || exit 1
+    printf '%s|%s\n' "$_vwwa_fn" "$(cksum < "$_vwwa_dest" 2>/dev/null | awk '{print $1 ":" $2}')" > "$_vwwa_ck_tmp" || exit 1
+    if command -v rnex_atomic_write_file >/dev/null 2>&1; then
+      rnex_atomic_write_file "$_vwwa_stamp" "$_vwwa_stamp_tmp" || exit 1
+      rnex_atomic_write_file "$_vwwa_ckstamp" "$_vwwa_ck_tmp" || exit 1
+    else
+      mv "$_vwwa_stamp_tmp" "$_vwwa_stamp" || exit 1
+      mv "$_vwwa_ck_tmp" "$_vwwa_ckstamp" || exit 1
+    fi
     _vwwa_stamp_tmp=""
+    _vwwa_ck_tmp=""
     if [ -n "$_vwwa_prev_to_clean" ] && [ -f "$_vwwa_prev_to_clean" ] && [ ! -L "$_vwwa_prev_to_clean" ]; then
-      rm -f "$_vwwa_prev_to_clean"
+      rm -f "$_vwwa_prev_to_clean" || exit 1
     fi
   ) || _vwwa_rc=$?
 
   [ "$_vwwa_rc" -eq 0 ] || return "$_vwwa_rc"
-  rnex_sdk_register_gitignore_entries "$_vwwa_ws" "$VSCODE_PLUGIN_ID" "$_vwwa_fn"
+  rnex_sdk_register_gitignore_entries "$_vwwa_ws" "$VSCODE_PLUGIN_ID" "$_vwwa_fn" || return 1
   return 0
 }
 
@@ -608,9 +675,11 @@ vscode_cleanup_workspace() {
 
   _vcw_scope="$_vcw_ws/.rnex/plugins/$VSCODE_PLUGIN_ID"
   _vcw_stamp="$_vcw_scope/$VSCODE_MANAGED_STAMP_FILE"
+  _vcw_ckstamp="$_vcw_scope/.managed_workspace_cksum"
+  _vcw_rc=0
 
   if [ -f "$_vcw_stamp" ]; then
-    mkdir -p "$_vcw_ws/.rnex/tmp" 2>/dev/null || true
+    mkdir -p "$_vcw_ws/.rnex/tmp" || return 1
     _vcw_lock="$_vcw_ws/.rnex/tmp/vscode.lock"
     (
       _RNEX_LOCK_OWNER=""
@@ -630,20 +699,28 @@ vscode_cleanup_workspace() {
 
       if [ -f "$_vcw_stamp" ]; then
         _vcw_prev="$(cat "$_vcw_stamp" 2>/dev/null || true)"
+        _vcw_rec_ck=""
+        [ -f "$_vcw_ckstamp" ] && _vcw_rec_ck="$(cat "$_vcw_ckstamp" 2>/dev/null || true)"
         if [ -n "$_vcw_prev" ]; then
           if _vcw_prev_safe="$(vscode_normalize_workspace_filename "$_vcw_prev" 2>/dev/null)"; then
             if [ -f "$_vcw_ws/$_vcw_prev_safe" ] && [ ! -L "$_vcw_ws/$_vcw_prev_safe" ]; then
-              rm -f "$_vcw_ws/$_vcw_prev_safe"
-              _vscode_log_ok "Removed $_vcw_prev_safe"
+              _vcw_cur_ck="$(cksum < "$_vcw_ws/$_vcw_prev_safe" 2>/dev/null | awk '{print $1 ":" $2}')"
+              if [ -n "$_vcw_rec_ck" ] && [ "$_vcw_rec_ck" != "${_vcw_prev_safe}|${_vcw_cur_ck}" ] && [ "${_RNEX_VSCODE_FORCE:-0}" != "1" ]; then
+                _vscode_log_warn "vscode plugin: preserving externally modified '${_vcw_prev_safe}'"
+              else
+                rm -f "$_vcw_ws/$_vcw_prev_safe" || exit 1
+                _vscode_log_ok "Removed $_vcw_prev_safe"
+              fi
             fi
           fi
         fi
-        rm -f "$_vcw_stamp"
+        rm -f "$_vcw_stamp" "$_vcw_ckstamp" || exit 1
       fi
-    ) || true
+    ) || _vcw_rc=$?
+    [ "$_vcw_rc" -eq 0 ] || return "$_vcw_rc"
   fi
 
-  rnex_sdk_unregister_gitignore_entries "$_vcw_ws" "$VSCODE_PLUGIN_ID" || true
+  rnex_sdk_unregister_gitignore_entries "$_vcw_ws" "$VSCODE_PLUGIN_ID" || return 1
   return 0
 }
 

@@ -47,7 +47,7 @@ esac
 # Summary: Entrypoint for the `rnex plugin llm-wiki lint` CLI command.
 #          Parses CLI arguments, loads configuration, and delegates to
 #          lint_existing_wiki_directory.
-# @param $@: CLI arguments (--shallow, --quiet/-q, --help/-h).
+# @param $@: CLI arguments (--shallow, --prune-symlinks, --quiet/-q, --help/-h).
 # @returns: 0 on successful validation/healing; 1 on any unresolvable error.
 # -----------------------------------------------------------------------------
 main_lint() {
@@ -56,6 +56,7 @@ main_lint() {
 
     _shallow=0
     _quiet=0
+    _prune_symlinks=0
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -63,12 +64,16 @@ main_lint() {
                 _shallow=1
                 shift
                 ;;
+            --prune-symlinks)
+                _prune_symlinks=1
+                shift
+                ;;
             --quiet|-q)
                 _quiet=1
                 shift
                 ;;
             --help|-h)
-                printf 'Usage: rnex plugin llm-wiki lint [--shallow] [--quiet|-q]\n'
+                printf 'Usage: rnex plugin llm-wiki lint [--shallow] [--prune-symlinks] [--quiet|-q]\n'
                 printf '\n'
                 printf 'Validates and auto-heals existing wiki documentation, headers, B-Tree shards, and references.\n'
                 printf 'Use --shallow to validate only links and structure without reading source document content.\n'
@@ -76,12 +81,12 @@ main_lint() {
                 ;;
             -*)
                 printf 'Error [lint]: Unknown option "%s".\n' "$1" >&2
-                printf 'Usage: rnex plugin llm-wiki lint [--shallow] [--quiet|-q]\n' >&2
+                printf 'Usage: rnex plugin llm-wiki lint [--shallow] [--prune-symlinks] [--quiet|-q]\n' >&2
                 exit 1
                 ;;
             *)
                 printf 'Error [lint]: Unexpected argument "%s".\n' "$1" >&2
-                printf 'Usage: rnex plugin llm-wiki lint [--shallow] [--quiet|-q]\n' >&2
+                printf 'Usage: rnex plugin llm-wiki lint [--shallow] [--prune-symlinks] [--quiet|-q]\n' >&2
                 exit 1
                 ;;
         esac
@@ -102,9 +107,9 @@ main_lint() {
     acquire_wiki_lock "$_lock_dir" || exit 1
     _rc=0
     if [ "$_quiet" -eq 1 ]; then
-        lint_existing_wiki_directory "$_shallow" "$_quiet" >/dev/null || _rc=$?
+        lint_existing_wiki_directory "$_shallow" "$_quiet" "$_prune_symlinks" >/dev/null || _rc=$?
     else
-        lint_existing_wiki_directory "$_shallow" "$_quiet" || _rc=$?
+        lint_existing_wiki_directory "$_shallow" "$_quiet" "$_prune_symlinks" || _rc=$?
     fi
     exit "$_rc"
 }

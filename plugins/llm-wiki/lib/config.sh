@@ -41,6 +41,50 @@ fi
 # @returns: Setting value string on stdout, or empty string if not configured.
 # @pure (Read-only configuration inspection)
 # -----------------------------------------------------------------------------
+_WIKI_CFG_AWK_SCALAR='
+function wiki_clean_scalar(s,   i, ch, q, out, n, body, j, c2, res) {
+    sub(/^[ \t]+/, "", s); sub(/\r$/, "", s)
+    q = ""; out = ""; n = length(s)
+    for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (q != "") {
+            if (ch == "\\" && q == "\"" && i < n) { out = out substr(s, i, 2); i++; continue }
+            if (ch == q) {
+                if (q == "\047" && substr(s, i + 1, 1) == "\047") { out = out "\047\047"; i++; continue }
+                q = ""
+            }
+            out = out ch
+        } else {
+            if (ch == "\"" || ch == "\047") { q = ch; out = out ch }
+            else if (ch == "#") { if (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/) break; out = out ch }
+            else out = out ch
+        }
+    }
+    sub(/[ \t]+$/, "", out)
+    if (length(out) >= 2) {
+        if (substr(out, 1, 1) == "\"" && substr(out, length(out), 1) == "\"") {
+            body = substr(out, 2, length(out) - 2); res = ""
+            for (j = 1; j <= length(body); j++) {
+                c2 = substr(body, j, 1)
+                if (c2 == "\\" && j < length(body)) { res = res substr(body, j + 1, 1); j++ }
+                else res = res c2
+            }
+            return res
+        }
+        if (substr(out, 1, 1) == "\047" && substr(out, length(out), 1) == "\047") {
+            body = substr(out, 2, length(out) - 2); res = ""
+            for (j = 1; j <= length(body); j++) {
+                c2 = substr(body, j, 1)
+                if (c2 == "\047" && substr(body, j + 1, 1) == "\047") { res = res "\047"; j++ }
+                else res = res c2
+            }
+            return res
+        }
+    }
+    return out
+}
+'
+
 _lookup_llm_wiki_cfg() {
     _k="$1"
     _v=""
@@ -50,7 +94,7 @@ _lookup_llm_wiki_cfg() {
     if [ -z "$_v" ] && [ -n "${RNEX_WORKSPACE_ROOT:-}" ]; then
         for _cf in "${RNEX_WORKSPACE_ROOT}/.local.rnex.yaml" "${RNEX_WORKSPACE_ROOT}/rnex.yaml"; do
             [ -f "$_cf" ] || continue
-            _v="$(LC_ALL=C awk -v target_k="$_k" '
+            _v="$(LC_ALL=C awk -v target_k="$_k" "$_WIKI_CFG_AWK_SCALAR"'
                 BEGIN { in_plugin=0 }
                 /^[ ]*llm-wiki:[ ]*(#.*)?$/ { in_plugin=1; next }
                 in_plugin && /^[ ]{1,2}[a-zA-Z0-9._-]+:/ { in_plugin=0 }
@@ -58,9 +102,7 @@ _lookup_llm_wiki_cfg() {
                 in_plugin && $1 ~ ("^" target_k ":") {
                     line = $0
                     sub(/^[^:]+:[ ]*/, "", line)
-                    sub(/[ ]*#.*$/, "", line)
-                    gsub(/^["\047]|["\047]$/, "", line)
-                    print line
+                    print wiki_clean_scalar(line)
                     exit
                 }
             ' "$_cf" 2>/dev/null)"
@@ -109,13 +151,11 @@ load_wiki_config_contract() {
         if [ -z "$_cfg_rdir" ]; then
             for _rcf in "${RNEX_WORKSPACE_ROOT}/.local.rnex.yaml" "${RNEX_WORKSPACE_ROOT}/rnex.yaml"; do
                 [ -f "$_rcf" ] || continue
-                _cfg_rdir="$(LC_ALL=C awk '
+                _cfg_rdir="$(LC_ALL=C awk "$_WIKI_CFG_AWK_SCALAR"'
                     /^reposDir:[ ]*/ {
                         line = $0
                         sub(/^[^:]+:[ ]*/, "", line)
-                        sub(/[ ]*#.*$/, "", line)
-                        gsub(/^["\047]|["\047]$/, "", line)
-                        print line
+                        print wiki_clean_scalar(line)
                         exit
                     }
                 ' "$_rcf" 2>/dev/null)"
@@ -183,6 +223,50 @@ load_wiki_config_contract() {
                 return 1
                 ;;
         esac
+    fi
+
+    # B8 containment: wikiDir must not overlap core state (.git, .rnex/plugins, .rnex/tmp, .rnex/hooks),
+    # reposDir, or any configured member repository path (prevents member-repo pollution & file deletion).
+    case "$_wiki_rel" in
+        .git|.git/*|.rnex|.rnex/plugins|.rnex/plugins/*|.rnex/tmp|.rnex/tmp/*|.rnex/hooks|.rnex/hooks/*)
+            printf 'Error [security]: wikiDir "%s" overlaps reserved internal directory (B8).\n' "$_wiki_rel" >&2
+            return 1
+            ;;
+    esac
+    case "$_wiki_rel" in
+        "$RNEX_CFG_REPOS_DIR"|"$RNEX_CFG_REPOS_DIR"/*)
+            printf 'Error [security]: wikiDir "%s" overlaps reposDir "%s" (B8).\n' "$_wiki_rel" "$RNEX_CFG_REPOS_DIR" >&2
+            return 1
+            ;;
+    esac
+    case "$RNEX_CFG_REPOS_DIR" in
+        "$_wiki_rel"/*)
+            printf 'Error [security]: wikiDir "%s" contains reposDir "%s" (B8).\n' "$_wiki_rel" "$RNEX_CFG_REPOS_DIR" >&2
+            return 1
+            ;;
+    esac
+    if command -v yaml_list_repos >/dev/null 2>&1; then
+        _cfg_repos_list="$(yaml_list_repos 2>/dev/null || true)"
+        _wiki_rel_check_err=0
+        while IFS= read -r _cr_name || [ -n "$_cr_name" ]; do
+            [ -n "$_cr_name" ] || continue
+            _cr_p="$(yaml_get_merged_repo_field "$_cr_name" "path" "" 2>/dev/null || true)"
+            [ -n "$_cr_p" ] || _cr_p="${RNEX_CFG_REPOS_DIR}/${_cr_name}"
+            while case "$_cr_p" in ./*) true;; *) false;; esac; do _cr_p="${_cr_p#./}"; done
+            _cr_p="${_cr_p%/}"
+            case "$_wiki_rel" in
+                "$_cr_p"|"$_cr_p"/*) _wiki_rel_check_err=1; break ;;
+            esac
+            case "$_cr_p" in
+                "$_wiki_rel"/*) _wiki_rel_check_err=1; break ;;
+            esac
+        done <<EOF_WIKI_CR
+$_cfg_repos_list
+EOF_WIKI_CR
+        if [ "$_wiki_rel_check_err" -eq 1 ]; then
+            printf 'Error [security]: wikiDir "%s" overlaps member repository path (B8).\n' "$_wiki_rel" >&2
+            return 1
+        fi
     fi
 
     RNEX_WIKI_REL_DIR="$_wiki_rel"
@@ -312,13 +396,17 @@ is_repo_enabled() {
 
     for _mf in "${RNEX_WORKSPACE_ROOT}/.local.rnex.yaml" "${RNEX_WORKSPACE_ROOT}/rnex.yaml"; do
         [ -f "$_mf" ] || continue
-        _status="$(LC_ALL=C awk -v r="$_r_name" '
+        _status="$(LC_ALL=C awk -v r="$_r_name" "$_WIKI_CFG_AWK_SCALAR"'
             BEGIN { in_r=0 }
             $1 == (r ":") { in_r=1; next }
             in_r && /^[ ]{1,2}[a-zA-Z0-9._-]+:/ { in_r=0 }
             in_r && /^[^ ]/ { in_r=0 }
-            in_r && /^[ ]*enabled:[ ]*false/ { print "disabled"; exit }
-            in_r && /^[ ]*enabled:[ ]*true/ { print "enabled"; exit }
+            in_r && /^[ ]*enabled:[ ]*/ {
+                line = $0; sub(/^[ ]*enabled:[ ]*/, "", line)
+                v = tolower(wiki_clean_scalar(line))
+                if (v == "false" || v == "no" || v == "0") { print "disabled"; exit }
+                if (v == "true" || v == "yes" || v == "1") { print "enabled"; exit }
+            }
         ' "$_mf" 2>/dev/null)"
         if [ "$_status" = "disabled" ]; then
             return 1

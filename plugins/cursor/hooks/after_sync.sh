@@ -8,11 +8,15 @@
 set -e
 _root="${RNEX_ROOT:-${NEXUS_DIR:-$PWD}}"
 if ! command -v rnex_sdk_sync_provider >/dev/null 2>&1; then
-  for _env_cand in "$_root/.rnex/bin/rnex-env.sh" "$_root/.rnex/rnex-env.sh" "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/sdk.sh}" "$_root/lib/sdk.sh"; do
+  for _env_cand in "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/sdk.sh}" "$_root/lib/sdk.sh" "$_root/.rnex/bin/rnex-env.sh" "$_root/.rnex/rnex-env.sh"; do
+    case "$_env_cand" in
+      *"/.rnex/"*) [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && continue ;;
+    esac
     # shellcheck source=/dev/null
     [ -n "$_env_cand" ] && [ -f "$_env_cand" ] && { . "$_env_cand"; break; }
   done
 fi
+command -v rnex_sdk_sync_provider >/dev/null 2>&1 || { printf '[✗] cursor hook: rnex_sdk_sync_provider unavailable\n' >&2; exit 1; }
 
 _root_canon="$(cd -P -- "$_root" 2>/dev/null && pwd -P)" || exit 1
 if [ -L "$_root/.cursor" ] || { [ -e "$_root/.cursor" ] && [ ! -d "$_root/.cursor" ]; }; then
@@ -40,26 +44,34 @@ if [ -e "$_mdc" ] && [ ! -f "$_mdc" ]; then
   log_err "Refusing to overwrite non-regular file: $_mdc"
   exit 1
 fi
-if [ ! -f "$_mdc" ]; then
+mkdir -p "$_root/.rnex/tmp"
+_cursor_lock="$_root/.rnex/tmp/cursor.lock"
+(
+  _RNEX_LOCK_OWNER=""
   _mdc_tmp=""
   _cursor_cleanup() {
     [ -n "${_mdc_tmp:-}" ] && rm -f "$_mdc_tmp" 2>/dev/null || true
+    command -v rnex_lock_release >/dev/null 2>&1 && rnex_lock_release "$_cursor_lock"
   }
   trap '_cursor_cleanup' EXIT
   trap '_cursor_cleanup; trap - INT; kill -INT $$' INT
   trap '_cursor_cleanup; trap - TERM; kill -TERM $$' TERM
   trap '_cursor_cleanup; trap - HUP; kill -HUP $$' HUP
-  _mdc_tmp="$(mktemp "$_root/.cursor/rules/.rnex-context.mdc.XXXXXX")"
-  {
-    printf -- '---\ndescription: Repo Nexus Virtual Meta-Repo routing protocol\nglobs: *\nalwaysApply: true\n---\n\n%s\n' "${AI_MARKER_START:-<!-- REPO-NEXUS:START -->}"
-    get_rnex_instructions
-    printf '%s\n' "${AI_MARKER_END:-<!-- REPO-NEXUS:END -->}"
-  } > "$_mdc_tmp"
-  mv "$_mdc_tmp" "$_mdc"
-  _mdc_tmp=""
-  trap - EXIT INT TERM HUP
-else
-  merge_rnex_instructions "$_mdc"
-fi
+  if command -v rnex_lock_acquire >/dev/null 2>&1; then
+    rnex_lock_acquire "$_cursor_lock" 30 || exit 1
+  fi
+  if [ ! -f "$_mdc" ]; then
+    _mdc_tmp="$(_sdk_mktemp_in "$_root/.cursor/rules" ".rnex-context")" || exit 1
+    {
+      printf -- '---\ndescription: Repo Nexus Virtual Meta-Repo routing protocol\nglobs: *\nalwaysApply: true\n---\n\n%s\n' "${AI_MARKER_START:-<!-- REPO-NEXUS:START -->}"
+      get_rnex_instructions
+      printf '%s\n' "${AI_MARKER_END:-<!-- REPO-NEXUS:END -->}"
+    } > "$_mdc_tmp" || exit 1
+    _sdk_atomic_write "$_mdc" "$_mdc_tmp" || exit 1
+    _mdc_tmp=""
+  else
+    merge_rnex_instructions "$_mdc" || exit 1
+  fi
+) || exit 1
 
 rnex_sdk_sync_provider "$_root" "cursor"

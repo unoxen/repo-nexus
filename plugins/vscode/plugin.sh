@@ -31,19 +31,29 @@ _vscode_bootstrap_runtime() {
   _vbr_ws="${1:-${RNEX_ROOT:-${NEXUS_DIR:-$PWD}}}"
   _vbr_pdir=""
 
-  # Locate plugin directory: prefer explicit RNEX_PLUGIN_DIR, then script-relative,
-  # then scoped workspace copy, then built-in plugins directory.
-  _vbr_self_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P || true)"
-  _vbr_parent_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd -P || true)"
+  # Locate plugin directory: prefer trusted built-in RNEX_PLUGINS_DIR, then script-relative,
+  # then scoped workspace copy (unless RNEX_IGNORE_HOOKS=1).
+  _vbr_self_dir=""
+  _vbr_parent_dir=""
+  case "${0:-}" in
+    */*)
+      _vbr_self_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P || true)"
+      _vbr_parent_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd -P || true)"
+      ;;
+  esac
 
   for _vbr_cand in \
-    "${RNEX_PLUGIN_DIR:-}" \
+    "${RNEX_PLUGINS_DIR:+$RNEX_PLUGINS_DIR/vscode}" \
     "$_vbr_self_dir" \
     "$_vbr_parent_dir" \
+    "${RNEX_PLUGIN_DIR:-}" \
     "$_vbr_ws/.rnex/plugins/vscode" \
-    "${RNEX_PLUGINS_DIR:+$RNEX_PLUGINS_DIR/vscode}" \
     "$_vbr_ws/plugins/vscode"; do
-    if [ -n "$_vbr_cand" ] && [ -f "$_vbr_cand/lib/helpers.sh" ] && [ -f "$_vbr_cand/lib/utils.sh" ]; then
+    [ -n "$_vbr_cand" ] || continue
+    case "$_vbr_cand" in
+      *"/.rnex/"*) [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && continue ;;
+    esac
+    if [ -f "$_vbr_cand/lib/helpers.sh" ] && [ -f "$_vbr_cand/lib/utils.sh" ]; then
       _vbr_pdir="$_vbr_cand"
       break
     fi
@@ -58,12 +68,15 @@ _vscode_bootstrap_runtime() {
   if ! command -v rnex_sdk_list_repos_metadata >/dev/null 2>&1; then
     for _vbr_sdk in \
       "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/sdk.sh}" \
-      "$_vbr_ws/.rnex/bin/rnex-env.sh" \
-      "$_vbr_ws/.rnex/rnex-env.sh" \
-      "$_vbr_ws/lib/sdk.sh" \
       "$_vbr_pdir/../../lib/sdk.sh" \
       "$_vbr_pdir/../../../lib/sdk.sh" \
-      "$_vbr_pdir/../../../../lib/sdk.sh"; do
+      "$_vbr_pdir/../../../../lib/sdk.sh" \
+      "$_vbr_ws/lib/sdk.sh" \
+      "$_vbr_ws/.rnex/bin/rnex-env.sh" \
+      "$_vbr_ws/.rnex/rnex-env.sh"; do
+      case "$_vbr_sdk" in
+        *"/.rnex/"*) [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && continue ;;
+      esac
       if [ -n "$_vbr_sdk" ] && [ -f "$_vbr_sdk" ]; then
         # shellcheck source=/dev/null
         . "$_vbr_sdk"

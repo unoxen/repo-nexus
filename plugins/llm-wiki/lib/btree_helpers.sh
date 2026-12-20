@@ -101,14 +101,13 @@ ensure_baseline_flat_shards() {
             printf 'Error [wiki]: Refusing unsafe baseline shard target: %s\n' "$_eb_target" >&2
             return 1
         }
-        _eb_tmp="$(mktemp "${RNEX_WIKI_ROOT}/.tmp.rn.XXXXXX")" || return 1
-        cat <<'EOF' > "$_eb_tmp"
+        _eb_tmp="$(_wiki_mktemp_in "$RNEX_WIKI_ROOT" ".tmp.rn")" || return 1
+        cat <<'EOF' > "$_eb_tmp" || { rm -f "$_eb_tmp"; return 1; }
 # Wiki Shard: repo-nexus
 
 - *(No source pages indexed for `repo-nexus` yet.)*
 EOF
-        chmod 0644 "$_eb_tmp" 2>/dev/null || true
-        mv "$_eb_tmp" "$_eb_target" || { rm -f "$_eb_tmp"; return 1; }
+        _wiki_atomic_write "$_eb_target" "$_eb_tmp" 0644 || { rm -f "$_eb_tmp"; return 1; }
     fi
     return 0
 }
@@ -142,7 +141,7 @@ write_btree_shard_entries() {
 
     _wb_dir="$(dirname -- "$_wb_file")"
     _wb_sid="$(basename -- "$_wb_file" .md)"
-    _wb_merged="$(mktemp "${_wb_dir}/.tmp.mrg.XXXXXX")" || return 1
+    _wb_merged="$(_wiki_mktemp_in "${RNEX_WORKSPACE_ROOT}/.rnex/tmp" ".mrg")" || return 1
     : > "$_wb_merged"
 
     if [ -f "$_wb_file" ]; then
@@ -155,14 +154,18 @@ write_btree_shard_entries() {
         [ -n "$_wb_source" ] && printf '%s\n' "$_wb_source" >> "$_wb_merged"
     fi
 
-    atomic_sort_unique_file "$_wb_merged" || true
+    atomic_sort_unique_file "$_wb_merged" || { rm -f "$_wb_merged"; return 1; }
 
-    _wb_tmp="$(mktemp "${_wb_dir}/.tmp.wb.XXXXXX")" || { rm -f "$_wb_merged"; return 1; }
-    printf '# Wiki Index Shard: %s\n<!-- base: %s -->\n\n' "$_wb_sid" "$_wb_base_id" > "$_wb_tmp"
-    cat "$_wb_merged" >> "$_wb_tmp"
+    _wb_tmp="$(_wiki_mktemp_in "$_wb_dir" ".wb")" || { rm -f "$_wb_merged"; return 1; }
+    if ! {
+        printf '# Wiki Index Shard: %s\n<!-- base: %s -->\n\n' "$_wb_sid" "$_wb_base_id" > "$_wb_tmp" &&
+        cat "$_wb_merged" >> "$_wb_tmp"
+    }; then
+        rm -f "$_wb_merged" "$_wb_tmp"
+        return 1
+    fi
     rm -f "$_wb_merged"
-    chmod 0644 "$_wb_tmp" 2>/dev/null || true
-    mv "$_wb_tmp" "$_wb_file" || { rm -f "$_wb_tmp"; return 1; }
+    _wiki_atomic_write "$_wb_file" "$_wb_tmp" 0644 || { rm -f "$_wb_tmp"; return 1; }
     return 0
 }
 
@@ -217,7 +220,7 @@ reroute_wiki_entry_line() {
     # Heal link depth first so the merged line is canonical, then delegate the
     # routing + atomic merge to the shared upsert helper (DRY).
     _rr_line="$(heal_entry_title_link_depth "$_rr_line" "$_rr_rel" || true)"
-    _rr_result="$(upsert_wiki_entry_line "$_rr_line" "$_rr_base_id")"
+    _rr_result="$(upsert_wiki_entry_line "$_rr_line" "$_rr_base_id")" || return 1
     _rr_target_id="${_rr_result%%|*}"
 
     printf '%s|%s\n' "$_rr_target_id" "$_rr_title"
@@ -254,7 +257,7 @@ upsert_wiki_entry_line() {
     _ue_existed=0
     [ -f "$_ue_target" ] && _ue_existed=1
 
-    write_btree_shard_entries "$_ue_target" "$_ue_base" "$_ue_line" "0"
+    write_btree_shard_entries "$_ue_target" "$_ue_base" "$_ue_line" "0" || return 1
     printf '%s|%s\n' "$(basename "$_ue_target" .md)" "$_ue_existed"
     return 0
 }
@@ -505,8 +508,8 @@ trim_wiki_log_records() {
     [ -n "$_rec_count" ] || _rec_count=0
     if [ "$_rec_count" -gt "$_max_rec" ]; then
         _to_skip=$((_rec_count - _max_rec))
-        _log_tmp="${_log_path}.trim.$$"
-        LC_ALL=C awk -v to_skip="$_to_skip" '
+        _log_tmp="$(_wiki_mktemp_in "$(dirname -- "$_log_path")" ".trim")" || return 1
+        if LC_ALL=C awk -v to_skip="$_to_skip" '
             BEGIN { skipped = 0 }
             /^- \*\*/ {
                 if (skipped < to_skip) {
@@ -515,8 +518,12 @@ trim_wiki_log_records() {
                 }
             }
             { print }
-        ' "$_log_path" > "$_log_tmp" && mv "$_log_tmp" "$_log_path"
-        rm -f "$_log_tmp"
+        ' "$_log_path" > "$_log_tmp"; then
+            _wiki_atomic_write "$_log_path" "$_log_tmp" 0644 || { rm -f "$_log_tmp"; return 1; }
+        else
+            rm -f "$_log_tmp"
+            return 1
+        fi
     fi
     return 0
 }
@@ -540,20 +547,19 @@ append_wiki_log_entry() {
         return 1
     }
     _awl_log_dir="$(dirname -- "$RNEX_WIKI_LOG_FILE")"
-    _awl_log_tmp="$(mktemp "${_awl_log_dir}/.tmp.log.XXXXXX")" || return 1
+    _awl_log_tmp="$(_wiki_mktemp_in "$_awl_log_dir" ".log")" || return 1
     if [ -f "$RNEX_WIKI_LOG_FILE" ]; then
-        cat "$RNEX_WIKI_LOG_FILE" > "$_awl_log_tmp"
+        cat "$RNEX_WIKI_LOG_FILE" > "$_awl_log_tmp" || { rm -f "$_awl_log_tmp"; return 1; }
     else
-        cat <<'EOF' > "$_awl_log_tmp"
+        cat <<'EOF' > "$_awl_log_tmp" || { rm -f "$_awl_log_tmp"; return 1; }
 # Wiki Operational Log
 
 EOF
     fi
     _utc_date="$(get_iso_utc_date)"
-    printf -- '- **%s** | `%s` | %s\n' "$_utc_date" "$_action" "$_details" >> "$_awl_log_tmp"
-    chmod 0644 "$_awl_log_tmp" 2>/dev/null || true
-    mv "$_awl_log_tmp" "$RNEX_WIKI_LOG_FILE" || { rm -f "$_awl_log_tmp"; return 1; }
-    trim_wiki_log_records "$RNEX_WIKI_LOG_FILE" "${RNEX_WIKI_LOG_MAX_RECORDS:-1000}"
+    printf -- '- **%s** | `%s` | %s\n' "$_utc_date" "$_action" "$_details" >> "$_awl_log_tmp" || { rm -f "$_awl_log_tmp"; return 1; }
+    _wiki_atomic_write "$RNEX_WIKI_LOG_FILE" "$_awl_log_tmp" 0644 || { rm -f "$_awl_log_tmp"; return 1; }
+    trim_wiki_log_records "$RNEX_WIKI_LOG_FILE" "${RNEX_WIKI_LOG_MAX_RECORDS:-1000}" || return 1
     return 0
 }
 
@@ -580,7 +586,7 @@ is_wiki_meta_file() {
 # -----------------------------------------------------------------------------
 compile_root_index_router() {
     ensure_baseline_flat_shards
-    _idx_tmp="${RNEX_WIKI_INDEX_FILE}.tmp.$$"
+    _idx_tmp="$(_wiki_mktemp_in "$(dirname -- "$RNEX_WIKI_INDEX_FILE")" ".idx")" || return 1
     cat <<'EOF' > "$_idx_tmp"
 # Wiki Index
 
@@ -624,7 +630,7 @@ EOF
         printf '| *(none)* | 0 |\n' >> "$_idx_tmp"
     fi
 
-    mv "$_idx_tmp" "$RNEX_WIKI_INDEX_FILE"
+    _wiki_atomic_write "$RNEX_WIKI_INDEX_FILE" "$_idx_tmp" 0644 || { rm -f "$_idx_tmp"; return 1; }
     return 0
 }
 
@@ -921,11 +927,7 @@ resolve_target_btree_shard_file() {
             title = ENVIRON[\"_RTBS_TITLE\"]
             path = ENVIRON[\"_RTBS_PATH\"]
             def_file = ENVIRON[\"_RTBS_DEF\"]
-            kt = clean_alpha_key(title)
-            kp = clean_alpha_key(path)
-            if (kt != \"\") t = kt kp
-            else if (kp != \"\") t = kp
-            else t = \"untitled\"
+            t = btree_sort_key(title, path)
 
             prefix = sid \"-\"
             matched_child = \"\"
@@ -993,7 +995,22 @@ derive_base_id_for_shard() {
     _sid="$1"
     _shard_path="${RNEX_WIKI_ROOT}/${_sid}.md"
 
-    # 1. Check workspace directory structure first (finding longest matching base)
+    # 1. Trust validated embedded metadata header first so synthetic or renamed
+    #    shards remain bound to their declared base shard (while rejecting forged
+    #    cross-prefix headers).
+    if [ -f "$_shard_path" ] && [ ! -L "$_shard_path" ]; then
+        _meta_base="$(LC_ALL=C sed -n 's/^<!-- base: \(.*\) -->$/\1/p' "$_shard_path" 2>/dev/null | head -n 1)"
+        if [ -n "$_meta_base" ] && _validate_wiki_base_id "$_meta_base"; then
+            case "$_sid" in
+                "$_meta_base"|"${_meta_base}-"*)
+                    printf '%s\n' "$_meta_base"
+                    return 0
+                    ;;
+            esac
+        fi
+    fi
+
+    # 2. Check workspace directory structure (finding longest matching base)
     case "$_sid" in
         repo-nexus)
             printf 'repo-nexus\n'
@@ -1062,15 +1079,6 @@ derive_base_id_for_shard() {
             ;;
     esac
 
-    # 2. Read embedded metadata tag if present (for synthetic/unmounted test shards)
-    if [ -f "$_shard_path" ] && [ ! -L "$_shard_path" ]; then
-        _meta_base="$(LC_ALL=C sed -n 's/^<!-- base: \(.*\) -->$/\1/p' "$_shard_path" 2>/dev/null | head -n 1)"
-        if [ -n "$_meta_base" ] && _validate_wiki_base_id "$_meta_base"; then
-            printf '%s\n' "$_meta_base"
-            return 0
-        fi
-    fi
-
     # 3. Fallback: strip valid equal-length alphabetical range suffix (e.g. -a-m, -pa-pm)
     _stripped="$(printf '%s\n' "$_sid" | LC_ALL=C awk '
         {
@@ -1128,7 +1136,8 @@ split_oversized_btree_shards() {
                 _s_id="$(basename "$_shard_cand" .md)"
                 _base_id="$(derive_base_id_for_shard "$_s_id")"
 
-                _entries_all="${_shard_cand}.all.$$"
+                _split_tmp_dir="${RNEX_WORKSPACE_ROOT}/.rnex/tmp"
+                _entries_all="$(_wiki_mktemp_in "$_split_tmp_dir" ".split_all")" || return 1
                 LC_ALL=C grep '^- \*\*' "$_shard_cand" > "$_entries_all" 2>/dev/null || : > "$_entries_all"
 
                 if [ ! -s "$_entries_all" ]; then
@@ -1136,10 +1145,8 @@ split_oversized_btree_shards() {
                     continue
                 fi
 
-                _part1_tmp="${RNEX_WIKI_ROOT}/.part1.$$"
-                _part2_tmp="${RNEX_WIKI_ROOT}/.part2.$$"
-                : > "$_part1_tmp"
-                : > "$_part2_tmp"
+                _part1_tmp="$(_wiki_mktemp_in "$_split_tmp_dir" ".split_p1")" || { rm -f "$_entries_all"; return 1; }
+                _part2_tmp="$(_wiki_mktemp_in "$_split_tmp_dir" ".split_p2")" || { rm -f "$_entries_all" "$_part1_tmp"; return 1; }
 
                 _child_names="$(LC_ALL=C awk \
                     -v shard_id="$_s_id" \
@@ -1154,22 +1161,14 @@ split_oversized_btree_shards() {
                     {
                         lines_count++
                         lines[lines_count] = \$0
-                        t = tolower(get_title(\$0))
-                        p = tolower(get_path(\$0))
-                        titles[lines_count] = (t != \"\") ? t : \"untitled\"
-                        paths[lines_count] = (p != \"\") ? p : (\"item\" lines_count)
+                        titles[lines_count] = get_title(\$0)
+                        paths[lines_count] = get_path(\$0)
                     }
                     END {
                         if (lines_count == 0) exit 0
 
                         for (i = 1; i <= lines_count; i++) {
-                            kt = clean_alpha_key(titles[i])
-                            kp = clean_alpha_key(paths[i])
-                            if (kt != \"\") {
-                                keys[i] = kt kp
-                            } else {
-                                keys[i] = (kp != \"\") ? kp : (\"entry\" clean_alpha_key(i))
-                            }
+                            keys[i] = btree_sort_key(titles[i], (paths[i] != \"\" ? paths[i] : (\"item\" i)))
                         }
 
                         if (shard_id == base_id) {
@@ -1195,6 +1194,19 @@ split_oversized_btree_shards() {
                             S = \"a\"; E = \"z\"; K = 1
                         }
 
+                        # Align K to the longest common prefix shared by S and E
+                        # so cross-prefix ranges (e.g., am-bc) split at K = 1.
+                        L = 1
+                        while (L <= length(S) && L <= length(E) && substr(S, L, 1) == substr(E, L, 1)) L++
+                        if (L <= length(S)) {
+                            K = L
+                        } else {
+                            P = S
+                            K = length(S) + 1
+                            S = P \"a\"
+                            E = P \"z\"
+                        }
+
                         loop_limit = 0
                         while (loop_limit++ < 120) {
                             min_c = \"\"
@@ -1218,8 +1230,10 @@ split_oversized_btree_shards() {
 
                             if (S != E) {
                                 P = (K > 1) ? substr(S, 1, K - 1) : \"\"
-                                c_S = substr(S, K, 1)
-                                c_E = substr(E, K, 1)
+                                S_k = substr(S, 1, K)
+                                E_k = substr(E, 1, K)
+                                c_S = substr(S_k, K, 1)
+                                c_E = substr(E_k, K, 1)
                                 ord_S = index(alpha, c_S)
                                 ord_E = index(alpha, c_E)
                                 len = ord_E - ord_S + 1
@@ -1229,10 +1243,10 @@ split_oversized_btree_shards() {
                                     c_M1 = substr(alpha, mid, 1)
                                     c_M2 = substr(alpha, mid + 1, 1)
 
-                                    r1_s = S
+                                    r1_s = S_k
                                     r1_e = P c_M1
                                     r2_s = P c_M2
-                                    r2_e = E
+                                    r2_e = E_k
 
                                     sfx1 = (r1_s == r1_e) ? r1_s : (r1_s \"-\" r1_e)
                                     sfx2 = (r2_s == r2_e) ? r2_s : (r2_s \"-\" r2_e)
@@ -1305,11 +1319,11 @@ split_oversized_btree_shards() {
                     _c1_file="${RNEX_WIKI_ROOT}/${_c1_id}.md"
                     _c1_existed=0
                     [ -f "$_c1_file" ] && _c1_existed=1
-                    write_btree_shard_entries "$_c1_file" "$_base_id" "$_part1_tmp" "1"
+                    write_btree_shard_entries "$_c1_file" "$_base_id" "$_part1_tmp" "1" || { rm -f "$_part1_tmp" "$_part2_tmp"; return 1; }
                     if [ "$_c1_existed" -eq 1 ]; then
-                        append_wiki_log_entry "$_action" "updated: \`${_c1_id}.md\` (split sub-shard)"
+                        append_wiki_log_entry "$_action" "updated: \`${_c1_id}.md\` (split sub-shard)" || { rm -f "$_part1_tmp" "$_part2_tmp"; return 1; }
                     else
-                        append_wiki_log_entry "$_action" "created: \`${_c1_id}.md\` (split sub-shard)"
+                        append_wiki_log_entry "$_action" "created: \`${_c1_id}.md\` (split sub-shard)" || { rm -f "$_part1_tmp" "$_part2_tmp"; return 1; }
                     fi
                     _wrote_any=1
                 fi
@@ -1318,23 +1332,22 @@ split_oversized_btree_shards() {
                     _c2_file="${RNEX_WIKI_ROOT}/${_c2_id}.md"
                     _c2_existed=0
                     [ -f "$_c2_file" ] && _c2_existed=1
-                    write_btree_shard_entries "$_c2_file" "$_base_id" "$_part2_tmp" "1"
+                    write_btree_shard_entries "$_c2_file" "$_base_id" "$_part2_tmp" "1" || { rm -f "$_part1_tmp" "$_part2_tmp"; return 1; }
                     if [ "$_c2_existed" -eq 1 ]; then
-                        append_wiki_log_entry "$_action" "updated: \`${_c2_id}.md\` (split sub-shard)"
+                        append_wiki_log_entry "$_action" "updated: \`${_c2_id}.md\` (split sub-shard)" || { rm -f "$_part1_tmp" "$_part2_tmp"; return 1; }
                     else
-                        append_wiki_log_entry "$_action" "created: \`${_c2_id}.md\` (split sub-shard)"
+                        append_wiki_log_entry "$_action" "created: \`${_c2_id}.md\` (split sub-shard)" || { rm -f "$_part1_tmp" "$_part2_tmp"; return 1; }
                     fi
                     _wrote_any=1
                 fi
 
+                rm -f "$_part1_tmp" "$_part2_tmp"
                 if [ "$_wrote_any" -eq 1 ]; then
-                    rm -f "$_shard_cand"
-                    append_wiki_log_entry "$_action" "deleted: \`${_s_id}.md\` (split into sub-shards)"
+                    rm -f "$_shard_cand" || return 1
+                    append_wiki_log_entry "$_action" "deleted: \`${_s_id}.md\` (split into sub-shards)" || return 1
                     _split_occurred=1
                     _total_splits=$((_total_splits + 1))
                 fi
-
-                rm -f "$_part1_tmp" "$_part2_tmp"
             fi
         done
     done
@@ -1356,17 +1369,17 @@ split_oversized_btree_shards() {
 ingest_missing_sources_into_btree() {
     _missing_file="$1"
     _arg_label="$2"
-    mkdir -p "$RNEX_WIKI_ROOT"
-    ensure_baseline_flat_shards
+    mkdir -p "$RNEX_WIKI_ROOT" || return 1
+    ensure_baseline_flat_shards || return 1
 
     if [ ! -s "$_missing_file" ] && [ -f "$RNEX_WIKI_INDEX_FILE" ]; then
-        _pre_splits="$(split_oversized_btree_shards "ingest")"
+        _pre_splits="$(split_oversized_btree_shards "ingest")" || return 1
         if [ -z "$_pre_splits" ] || [ "$_pre_splits" -eq 0 ]; then
             printf 'Wiki is up to date (0 missing sources to ingest in %s).\n' "$RNEX_WIKI_REL_DIR"
             return 0
         fi
-        compile_root_index_router
-        append_wiki_log_entry "ingest" "updated: \`index.md\` (recompiled root router table)"
+        compile_root_index_router || return 1
+        append_wiki_log_entry "ingest" "updated: \`index.md\` (recompiled root router table)" || return 1
         printf 'Ingested 0 missing source(s) into %s (rebalanced %s oversized shard(s)).\n' "$RNEX_WIKI_REL_DIR" "$_pre_splits"
         return 0
     fi
@@ -1384,36 +1397,36 @@ ingest_missing_sources_into_btree() {
             _entry_line="$(build_wiki_entry_line "$_rel_path" "$_up_prefix" "$_links_mode")" || continue
 
             # Route + merge into the destination shard (DRY shared upsert).
-            _upsert_res="$(upsert_wiki_entry_line "$_entry_line")"
+            _upsert_res="$(upsert_wiki_entry_line "$_entry_line")" || return 1
             _target_shard_id="${_upsert_res%%|*}"
             _shard_existed="${_upsert_res#*|}"
 
             _ingested_count=$((_ingested_count + 1))
-            append_wiki_log_entry "ingest" "created: \`${_rel_path}\` (indexed into \`${_target_shard_id}.md\`)"
+            append_wiki_log_entry "ingest" "created: \`${_rel_path}\` (indexed into \`${_target_shard_id}.md\`)" || return 1
             if [ "$_shard_existed" -eq 0 ]; then
-                append_wiki_log_entry "ingest" "created: \`${_target_shard_id}.md\` (new shard)"
+                append_wiki_log_entry "ingest" "created: \`${_target_shard_id}.md\` (new shard)" || return 1
             else
-                append_wiki_log_entry "ingest" "updated: \`${_target_shard_id}.md\` (appended entry)"
+                append_wiki_log_entry "ingest" "updated: \`${_target_shard_id}.md\` (appended entry)" || return 1
             fi
         done 3< "$_missing_file"
     fi
 
-    _splits_count="$(split_oversized_btree_shards "ingest")"
+    _splits_count="$(split_oversized_btree_shards "ingest")" || return 1
 
     if [ "$_ingested_count" -gt 0 ] || [ "${_splits_count:-0}" -gt 0 ] || [ ! -f "$RNEX_WIKI_INDEX_FILE" ]; then
         _idx_existed=0
         [ -f "$RNEX_WIKI_INDEX_FILE" ] && _idx_existed=1
-        compile_root_index_router
+        compile_root_index_router || return 1
         if [ "$_idx_existed" -eq 1 ]; then
-            append_wiki_log_entry "ingest" "updated: \`index.md\` (recompiled root router table)"
+            append_wiki_log_entry "ingest" "updated: \`index.md\` (recompiled root router table)" || return 1
         else
-            append_wiki_log_entry "ingest" "created: \`index.md\` (root router table)"
+            append_wiki_log_entry "ingest" "created: \`index.md\` (root router table)" || return 1
         fi
     fi
 
     _target_desc="${_arg_label:-configured sources}"
     if [ "$_ingested_count" -gt 0 ]; then
-        append_wiki_log_entry "ingest" "Ingested ${_ingested_count} missing source(s) from ${_target_desc} into ${RNEX_WIKI_REL_DIR}."
+        append_wiki_log_entry "ingest" "Ingested ${_ingested_count} missing source(s) from ${_target_desc} into ${RNEX_WIKI_REL_DIR}." || return 1
     fi
     printf 'Ingested %s missing source(s) into %s.\n' "$_ingested_count" "$RNEX_WIKI_REL_DIR"
     return 0
@@ -1444,12 +1457,13 @@ consolidate_gapped_sub_shards() {
         [ "$_cg_sid" != "$_cg_base" ] || continue
         _cg_base_file="${RNEX_WIKI_ROOT}/${_cg_base}.md"
         if [ -f "$_cg_base_file" ]; then
-            _cg_entries="${_cg_sub}.entries.$$"
+            _cg_entries="$(_wiki_mktemp_in "${RNEX_WORKSPACE_ROOT}/.rnex/tmp" ".cg_ent")" || return 1
             LC_ALL=C grep '^- \*\*' "$_cg_sub" > "$_cg_entries" 2>/dev/null || : > "$_cg_entries"
-            write_btree_shard_entries "$_cg_base_file" "$_cg_base" "$_cg_entries" "1"
-            rm -f "$_cg_entries" "$_cg_sub"
+            write_btree_shard_entries "$_cg_base_file" "$_cg_base" "$_cg_entries" "1" || { rm -f "$_cg_entries"; return 1; }
+            rm -f "$_cg_entries"
+            rm -f "$_cg_sub" || return 1
             _cg_count=$((_cg_count + 1))
-            append_wiki_log_entry "$_cg_action" "deleted: \`${_cg_bname}\` (consolidated gapped sub-shard into \`${_cg_base}.md\`)"
+            append_wiki_log_entry "$_cg_action" "deleted: \`${_cg_bname}\` (consolidated gapped sub-shard into \`${_cg_base}.md\`)" || return 1
         fi
     done
 
@@ -1476,7 +1490,7 @@ remove_wiki_entries_for_paths() {
         _rwe_bname="$(basename "$_rwe_shard")"
         is_wiki_meta_file "$_rwe_bname" && continue
 
-        _rwe_tmp="${_rwe_shard}.rm.$$"
+        _rwe_tmp="$(_wiki_mktemp_in "$RNEX_WIKI_ROOT" ".rwe")" || return 1
         _rwe_removed="$(LC_ALL=C awk \
             -v targets_file="$_rwe_paths_file" \
             -v out_file="$_rwe_tmp" "
@@ -1498,10 +1512,10 @@ remove_wiki_entries_for_paths() {
             }
             { print \$0 > out_file }
             END { print removed }
-        " "$_rwe_shard")"
+        " "$_rwe_shard")" || { rm -f "$_rwe_tmp"; return 1; }
 
         if [ -n "$_rwe_removed" ] && [ "$_rwe_removed" -gt 0 ]; then
-            mv "$_rwe_tmp" "$_rwe_shard"
+            _wiki_atomic_write "$_rwe_shard" "$_rwe_tmp" 0644 || { rm -f "$_rwe_tmp"; return 1; }
         else
             rm -f "$_rwe_tmp"
         fi
@@ -1528,11 +1542,10 @@ touch_base_shard_if_siblings_exist() {
             _tbs_base_file="${RNEX_WIKI_ROOT}/${_tbs_base}.md"
             _assert_wiki_target_safe "$_tbs_base_file" || return 1
             if [ ! -f "$_tbs_base_file" ]; then
-                _tbs_tmp="$(mktemp "${RNEX_WIKI_ROOT}/.tmp.tbs.XXXXXX")" || return 1
+                _tbs_tmp="$(_wiki_mktemp_in "$RNEX_WIKI_ROOT" ".tmp.tbs")" || return 1
                 printf '# Wiki Index Shard: %s\n<!-- base: %s -->\n\n' \
-                    "$_tbs_base" "$_tbs_base" > "$_tbs_tmp"
-                chmod 0644 "$_tbs_tmp" 2>/dev/null || true
-                mv "$_tbs_tmp" "$_tbs_base_file" || { rm -f "$_tbs_tmp"; return 1; }
+                    "$_tbs_base" "$_tbs_base" > "$_tbs_tmp" || { rm -f "$_tbs_tmp"; return 1; }
+                _wiki_atomic_write "$_tbs_base_file" "$_tbs_tmp" 0644 || { rm -f "$_tbs_tmp"; return 1; }
             fi
             break
         fi
@@ -1567,18 +1580,18 @@ prune_empty_btree_shards() {
         [ -n "$_pes_cnt" ] || _pes_cnt=0
         if [ "$_pes_cnt" -eq 0 ]; then
             _pes_sid="${_pes_bname%.md}"
-            _pes_base="$(derive_base_id_for_shard "$_pes_sid")"
-            rm -f "$_pes_shard"
+            _pes_base="$(derive_base_id_for_shard "$_pes_sid")" || return 1
+            rm -f "$_pes_shard" || return 1
             _pes_removed=$((_pes_removed + 1))
-            append_wiki_log_entry "$_pes_action" "deleted: \`${_pes_bname}\` (empty shard pruned)"
+            append_wiki_log_entry "$_pes_action" "deleted: \`${_pes_bname}\` (empty shard pruned)" || return 1
 
             if [ "$_pes_sid" != "$_pes_base" ]; then
-                touch_base_shard_if_siblings_exist "$_pes_base"
+                touch_base_shard_if_siblings_exist "$_pes_base" || return 1
             fi
         fi
     done
 
-    ensure_baseline_flat_shards
+    ensure_baseline_flat_shards || return 1
     printf '%s\n' "$_pes_removed"
     return 0
 }
@@ -1605,15 +1618,16 @@ prune_empty_btree_shards() {
 force_reingest_sources_into_btree() {
     _fr_cand_file="$1"
     _fr_arg_label="$2"
-    mkdir -p "$RNEX_WIKI_ROOT"
-    ensure_baseline_flat_shards
+    mkdir -p "$RNEX_WIKI_ROOT" || return 1
+    ensure_baseline_flat_shards || return 1
 
     _fr_up_prefix="$(resolve_wiki_up_prefix)"
     _fr_links_mode="${RNEX_WIKI_RELATIVE_LINKS:-rewrite}"
 
     # 1. Snapshot existing catalog entries across all leaf shards in a single
     #    pass: "<rel_path>\t<shard_id>\t<entry_line>".
-    _fr_existing_map="${RNEX_WIKI_ROOT}/.force_existing.$$"
+    _fr_tmp_dir="${RNEX_WORKSPACE_ROOT}/.rnex/tmp"
+    _fr_existing_map="$(_wiki_mktemp_in "$_fr_tmp_dir" ".force_exist")" || return 1
     : > "$_fr_existing_map"
     for _fr_shard in "${RNEX_WIKI_ROOT}"/repo-nexus*.md "${RNEX_WIKI_ROOT}"/repos-*.md; do
         [ -f "$_fr_shard" ] || continue
@@ -1626,12 +1640,12 @@ force_reingest_sources_into_btree() {
                 rel = get_rel_path(\$0)
                 if (rel != \"\") printf \"%s\t%s\t%s\n\", rel, sid, \$0
             }
-        " "$_fr_shard" >> "$_fr_existing_map"
+        " "$_fr_shard" >> "$_fr_existing_map" || { rm -f "$_fr_existing_map"; return 1; }
     done
 
-    _fr_remove_paths="${RNEX_WIKI_ROOT}/.force_rm_paths.$$"
-    _fr_update_lines="${RNEX_WIKI_ROOT}/.force_upd_lines.$$"
-    _fr_create_lines="${RNEX_WIKI_ROOT}/.force_new_lines.$$"
+    _fr_remove_paths="$(_wiki_mktemp_in "$_fr_tmp_dir" ".force_rm")" || { rm -f "$_fr_existing_map"; return 1; }
+    _fr_update_lines="$(_wiki_mktemp_in "$_fr_tmp_dir" ".force_upd")" || { rm -f "$_fr_existing_map" "$_fr_remove_paths"; return 1; }
+    _fr_create_lines="$(_wiki_mktemp_in "$_fr_tmp_dir" ".force_new")" || { rm -f "$_fr_existing_map" "$_fr_remove_paths" "$_fr_update_lines"; return 1; }
     : > "$_fr_remove_paths"
     : > "$_fr_update_lines"
     : > "$_fr_create_lines"
@@ -1688,7 +1702,7 @@ force_reingest_sources_into_btree() {
     # 3. Remove outdated entry lines across all shards before re-inserting,
     #    because a title change can route the entry to a different sub-shard.
     if [ -s "$_fr_remove_paths" ]; then
-        remove_wiki_entries_for_paths "$_fr_remove_paths"
+        remove_wiki_entries_for_paths "$_fr_remove_paths" || { rm -f "$_fr_remove_paths" "$_fr_create_lines" "$_fr_update_lines"; return 1; }
     fi
     rm -f "$_fr_remove_paths"
 
@@ -1696,15 +1710,15 @@ force_reingest_sources_into_btree() {
     if [ -s "$_fr_create_lines" ]; then
         while IFS="$(printf '\t')" read -r _fr_c_rel _fr_c_line <&3; do
             [ -n "$_fr_c_rel" ] || continue
-            _fr_up_res="$(upsert_wiki_entry_line "$_fr_c_line")"
+            _fr_up_res="$(upsert_wiki_entry_line "$_fr_c_line")" || { rm -f "$_fr_create_lines" "$_fr_update_lines"; return 1; }
             _fr_t_sid="${_fr_up_res%%|*}"
             _fr_t_existed="${_fr_up_res#*|}"
             _fr_created_count=$((_fr_created_count + 1))
-            append_wiki_log_entry "ingest" "created: \`${_fr_c_rel}\` (indexed into \`${_fr_t_sid}.md\`)"
+            append_wiki_log_entry "ingest" "created: \`${_fr_c_rel}\` (indexed into \`${_fr_t_sid}.md\`)" || { rm -f "$_fr_create_lines" "$_fr_update_lines"; return 1; }
             if [ "$_fr_t_existed" -eq 0 ]; then
-                append_wiki_log_entry "ingest" "created: \`${_fr_t_sid}.md\` (new shard)"
+                append_wiki_log_entry "ingest" "created: \`${_fr_t_sid}.md\` (new shard)" || { rm -f "$_fr_create_lines" "$_fr_update_lines"; return 1; }
             else
-                append_wiki_log_entry "ingest" "updated: \`${_fr_t_sid}.md\` (appended entry)"
+                append_wiki_log_entry "ingest" "updated: \`${_fr_t_sid}.md\` (appended entry)" || { rm -f "$_fr_create_lines" "$_fr_update_lines"; return 1; }
             fi
         done 3< "$_fr_create_lines"
     fi
@@ -1714,15 +1728,15 @@ force_reingest_sources_into_btree() {
     if [ -s "$_fr_update_lines" ]; then
         while IFS="$(printf '\t')" read -r _fr_u_rel _fr_u_line <&3; do
             [ -n "$_fr_u_rel" ] || continue
-            _fr_up_res="$(upsert_wiki_entry_line "$_fr_u_line")"
+            _fr_up_res="$(upsert_wiki_entry_line "$_fr_u_line")" || { rm -f "$_fr_update_lines"; return 1; }
             _fr_t_sid="${_fr_up_res%%|*}"
             _fr_t_existed="${_fr_up_res#*|}"
             _fr_updated_count=$((_fr_updated_count + 1))
-            append_wiki_log_entry "ingest" "updated: \`${_fr_u_rel}\` (re-indexed into \`${_fr_t_sid}.md\`)"
+            append_wiki_log_entry "ingest" "updated: \`${_fr_u_rel}\` (re-indexed into \`${_fr_t_sid}.md\`)" || { rm -f "$_fr_update_lines"; return 1; }
             if [ "$_fr_t_existed" -eq 0 ]; then
-                append_wiki_log_entry "ingest" "created: \`${_fr_t_sid}.md\` (new shard)"
+                append_wiki_log_entry "ingest" "created: \`${_fr_t_sid}.md\` (new shard)" || { rm -f "$_fr_update_lines"; return 1; }
             else
-                append_wiki_log_entry "ingest" "updated: \`${_fr_t_sid}.md\` (updated entry)"
+                append_wiki_log_entry "ingest" "updated: \`${_fr_t_sid}.md\` (updated entry)" || { rm -f "$_fr_update_lines"; return 1; }
             fi
         done 3< "$_fr_update_lines"
     fi
@@ -1732,10 +1746,10 @@ force_reingest_sources_into_btree() {
     _fr_pruned=0
     _fr_consolidated=0
     if [ "$_fr_updated_count" -gt 0 ]; then
-        _fr_pruned="$(prune_empty_btree_shards "ingest")"
-        _fr_consolidated="$(consolidate_gapped_sub_shards "ingest")"
+        _fr_pruned="$(prune_empty_btree_shards "ingest")" || return 1
+        _fr_consolidated="$(consolidate_gapped_sub_shards "ingest")" || return 1
     fi
-    _fr_splits="$(split_oversized_btree_shards "ingest")"
+    _fr_splits="$(split_oversized_btree_shards "ingest")" || return 1
 
     _fr_total_changes=$((_fr_created_count + _fr_updated_count))
 
@@ -1748,16 +1762,16 @@ force_reingest_sources_into_btree() {
     # 8. Recompile root router index.md and record summary log entry.
     _fr_idx_existed=0
     [ -f "$RNEX_WIKI_INDEX_FILE" ] && _fr_idx_existed=1
-    compile_root_index_router
+    compile_root_index_router || return 1
     if [ "$_fr_idx_existed" -eq 1 ]; then
-        append_wiki_log_entry "ingest" "updated: \`index.md\` (recompiled root router table)"
+        append_wiki_log_entry "ingest" "updated: \`index.md\` (recompiled root router table)" || return 1
     else
-        append_wiki_log_entry "ingest" "created: \`index.md\` (root router table)"
+        append_wiki_log_entry "ingest" "created: \`index.md\` (root router table)" || return 1
     fi
 
     _fr_target_desc="${_fr_arg_label:-configured sources}"
     if [ "$_fr_total_changes" -gt 0 ]; then
-        append_wiki_log_entry "ingest" "Force-ingested ${_fr_total_changes} source(s) (${_fr_created_count} created, ${_fr_updated_count} updated) from ${_fr_target_desc} into ${RNEX_WIKI_REL_DIR}."
+        append_wiki_log_entry "ingest" "Force-ingested ${_fr_total_changes} source(s) (${_fr_created_count} created, ${_fr_updated_count} updated) from ${_fr_target_desc} into ${RNEX_WIKI_REL_DIR}." || return 1
     fi
     printf 'Ingested %s source(s) (%s created, %s updated) into %s.\n' \
         "$_fr_total_changes" "$_fr_created_count" "$_fr_updated_count" "$RNEX_WIKI_REL_DIR"

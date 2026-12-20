@@ -163,9 +163,22 @@ _lint_heal_entry_shallow() {
 # @returns: 0 if valid or healed; 1 if any unresolvable failure or rule fails.
 # @sideEffects: Auto-heals wiki shards, index.md, and appends to log.md when repairs occur.
 # -----------------------------------------------------------------------------
+_is_managed_wiki_shard_file() {
+    _imws_f="$1"
+    [ -f "$_imws_f" ] || return 1
+    _imws_base="$(basename -- "$_imws_f")"
+    is_wiki_meta_file "$_imws_base" && return 1
+    case "$_imws_base" in
+        repo-nexus*.md|repos-*.md) ;;
+        *) return 1 ;;
+    esac
+    LC_ALL=C grep -Eq '^(<!-- base: (repo-nexus|repos-[a-zA-Z0-9._-]+) -->|# Wiki (Index )?Shard: )' "$_imws_f" 2>/dev/null
+}
+
 lint_existing_wiki_directory() {
     _shallow="${1:-0}"
     _quiet="${2:-0}"
+    _prune_symlinks="${3:-0}"
     _fixes_count=0
     _errors=0
 
@@ -180,25 +193,35 @@ lint_existing_wiki_directory() {
         return 1
     fi
 
-    # 2. Remove prohibited symbolic links
+    # 2. Enforce symlink prohibition: only auto-prune inside encapsulated .rnex/ unless --prune-symlinks
     _symlinks="$(find "$RNEX_WIKI_ROOT" -type l -print 2>/dev/null || true)"
     if [ -n "$_symlinks" ]; then
-        find "$RNEX_WIKI_ROOT" -type l -exec rm -f {} + 2>/dev/null || true
-        _fixes_count=$((_fixes_count + 1))
-        append_wiki_log_entry "lint" "deleted: prohibited symbolic links in ${RNEX_WIKI_REL_DIR}"
+        _allow_sym_prune=0
+        case "${RNEX_WIKI_REL_DIR:-}" in
+            .rnex|.rnex/*) _allow_sym_prune=1 ;;
+        esac
+        [ "$_prune_symlinks" -eq 1 ] && _allow_sym_prune=1
+        if [ "$_allow_sym_prune" -eq 1 ]; then
+            find "$RNEX_WIKI_ROOT" -type l -exec rm -f {} + 2>/dev/null || return 1
+            _fixes_count=$((_fixes_count + 1))
+            append_wiki_log_entry "lint" "deleted: prohibited symbolic links in ${RNEX_WIKI_REL_DIR}" || return 1
+        else
+            printf 'Lint Error: Prohibited symbolic link(s) inside custom wikiDir "%s" (remove manually or pass --prune-symlinks).\n' "$RNEX_WIKI_REL_DIR" >&2
+            _errors=$((_errors + 1))
+        fi
     fi
 
     # 3. Ensure baseline leaf shard exists if wiki is empty
-    ensure_baseline_flat_shards
+    ensure_baseline_flat_shards || return 1
 
-    # 4. Prune dead workspace document references & re-sort entries in each shard
+    # 4. Prune dead workspace document references & re-sort entries in managed shards ONLY (B8 protects user notes)
     for _wiki_md in "${RNEX_WIKI_ROOT}"/*.md; do
         [ -f "$_wiki_md" ] || continue
         _base_md="$(basename "$_wiki_md")"
-        is_wiki_meta_file "$_base_md" && continue
+        _is_managed_wiki_shard_file "$_wiki_md" || continue
 
         # 4a. Check for dead workspace document references & auto-heal entry links
-        _shard_tmp="$(mktemp "${_wiki_md}.tmp.XXXXXX")" || return 1
+        _shard_tmp="$(_wiki_mktemp_in "$RNEX_WIKI_ROOT" ".tmp.lint")" || return 1
         _shard_pruned=0
         while IFS= read -r _line || [ -n "$_line" ]; do
             case "$_line" in
@@ -207,13 +230,13 @@ lint_existing_wiki_directory() {
                     if [ -z "$_doc_rel" ]; then
                         _shard_pruned=1
                         _fixes_count=$((_fixes_count + 1))
-                        append_wiki_log_entry "lint" "deleted: malformed catalog entry from \`${_base_md}\`"
+                        append_wiki_log_entry "lint" "deleted: malformed catalog entry from \`${_base_md}\`" || { rm -f "$_shard_tmp"; return 1; }
                         continue
                     fi
                     if ! _wiki_assert_contained_file "$RNEX_WORKSPACE_ROOT" "${RNEX_WORKSPACE_ROOT}/${_doc_rel}"; then
                         _shard_pruned=1
                         _fixes_count=$((_fixes_count + 1))
-                        append_wiki_log_entry "lint" "deleted: \`${_doc_rel}\` (pruned dead reference from \`${_base_md}\`)"
+                        append_wiki_log_entry "lint" "deleted: \`${_doc_rel}\` (pruned dead reference from \`${_base_md}\`)" || { rm -f "$_shard_tmp"; return 1; }
                         continue
                     fi
 
@@ -237,34 +260,34 @@ lint_existing_wiki_directory() {
                     fi
                     ;;
             esac
-            printf '%s\n' "$_line" >> "$_shard_tmp"
+            printf '%s\n' "$_line" >> "$_shard_tmp" || { rm -f "$_shard_tmp"; return 1; }
         done < "$_wiki_md"
 
         if [ "$_shard_pruned" -eq 1 ]; then
-            mv "$_shard_tmp" "$_wiki_md"
+            _wiki_atomic_write "$_wiki_md" "$_shard_tmp" 0644 || { rm -f "$_shard_tmp"; return 1; }
         else
             rm -f "$_shard_tmp"
         fi
 
         # 4b. Check and auto-heal LC_ALL=C sort order (and duplicate lines) of catalog entries
-        _entries_tmp="${RNEX_WIKI_ROOT}/.sort_entries.$$"
-        _hdr_tmp="${RNEX_WIKI_ROOT}/.sort_header.$$"
+        _entries_tmp="$(_wiki_mktemp_in "$RNEX_WIKI_ROOT" ".sort_entries")" || return 1
+        _hdr_tmp="$(_wiki_mktemp_in "$RNEX_WIKI_ROOT" ".sort_header")" || { rm -f "$_entries_tmp"; return 1; }
         LC_ALL=C grep '^- \*\*' "$_wiki_md" > "$_entries_tmp" 2>/dev/null || : > "$_entries_tmp"
         if [ -s "$_entries_tmp" ]; then
             if ! LC_ALL=C sort -cu "$_entries_tmp" 2>/dev/null; then
                 LC_ALL=C grep -v '^- \*\*' "$_wiki_md" > "$_hdr_tmp" 2>/dev/null || : > "$_hdr_tmp"
-                _sort_atomic="$(mktemp "${_wiki_md}.sort.XXXXXX")" || { rm -f "$_hdr_tmp" "$_entries_tmp"; return 1; }
-                if cat "$_hdr_tmp" > "$_sort_atomic" && LC_ALL=C sort -u "$_entries_tmp" >> "$_sort_atomic" && mv "$_sort_atomic" "$_wiki_md"; then
+                _sort_atomic="$(_wiki_mktemp_in "$RNEX_WIKI_ROOT" ".sort")" || { rm -f "$_hdr_tmp" "$_entries_tmp"; return 1; }
+                if cat "$_hdr_tmp" > "$_sort_atomic" && LC_ALL=C sort -u "$_entries_tmp" >> "$_sort_atomic" && _wiki_atomic_write "$_wiki_md" "$_sort_atomic" 0644; then
                     rm -f "$_hdr_tmp"
                     _fixes_count=$((_fixes_count + 1))
-                    append_wiki_log_entry "lint" "updated: \`${_base_md}\` (auto-healed LC_ALL=C sort order)"
+                    append_wiki_log_entry "lint" "updated: \`${_base_md}\` (auto-healed LC_ALL=C sort order)" || { rm -f "$_entries_tmp"; return 1; }
                 else
                     rm -f "$_sort_atomic" "$_hdr_tmp" "$_entries_tmp"
                     return 1
                 fi
             fi
         fi
-        rm -f "$_entries_tmp"
+        rm -f "$_entries_tmp" "$_hdr_tmp"
     done
 
     # 4b-2. Detect and re-route misplaced entries or invalid sub-shards in leaf shards
@@ -299,7 +322,7 @@ lint_existing_wiki_directory() {
                             _is_invalid_sub=1
                             ;;
                         *)
-                            if [ "${#_sp}" -eq "${#_ep}" ] && expr "$_sp" \<= "$_ep" >/dev/null 2>&1; then
+                            if [ "${#_sp}" -eq "${#_ep}" ] && LC_ALL=C awk -v a="$_sp" -v b="$_ep" 'BEGIN { exit (a <= b) ? 0 : 1 }'; then
                                 _is_sub=1
                             else
                                 _is_invalid_sub=1
@@ -322,8 +345,10 @@ lint_existing_wiki_directory() {
             esac
         fi
 
-        _valid_entries="${_wiki_md}.valid.$$"
-        _misplaced_entries="${_wiki_md}.misplaced.$$"
+        _rebal_tmp_base="${RNEX_WORKSPACE_ROOT}/.rnex/tmp"
+        mkdir -p "$_rebal_tmp_base" || return 1
+        _valid_entries="$(_wiki_mktemp_in "$_rebal_tmp_base" ".lint_valid")" || return 1
+        _misplaced_entries="$(_wiki_mktemp_in "$_rebal_tmp_base" ".lint_mis")" || { rm -f "$_valid_entries"; return 1; }
         : > "$_valid_entries"
         : > "$_misplaced_entries"
 
@@ -350,11 +375,7 @@ lint_existing_wiki_directory() {
                     next
                 }
                 if (is_sub == 1 && k > 0) {
-                    kt = clean_alpha_key(get_title(\$0))
-                    kp = clean_alpha_key(get_path(\$0))
-                    if (kt != \"\") t = kt kp
-                    else if (kp != \"\") t = kp
-                    else t = \"untitled\"
+                    t = btree_sort_key(get_title(\$0), get_path(\$0))
 
                     pfx = substr(t, 1, k)
                     while (length(pfx) < k) pfx = pfx \"a\"
@@ -367,37 +388,37 @@ lint_existing_wiki_directory() {
                     print \$0 >> val_file
                 }
             }
-        " "$_wiki_md"
+        " "$_wiki_md" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
 
         if [ -s "$_misplaced_entries" ] || [ "$_is_invalid_sub" -eq 1 ]; then
             _mis_count="$(LC_ALL=C grep -c '^- \*\*' "$_misplaced_entries" 2>/dev/null || true)"
             [ -n "$_mis_count" ] || _mis_count=0
-            _hdr_tmp="${_wiki_md}.hdr.$$"
+            _hdr_tmp="$(_wiki_mktemp_in "$_rebal_tmp_base" ".lint_hdr")" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
             LC_ALL=C grep -v '^- \*\*' "$_wiki_md" > "$_hdr_tmp" 2>/dev/null || : > "$_hdr_tmp"
-            _rebal_atomic="$(mktemp "${_wiki_md}.rebal.XXXXXX")" || { rm -f "$_hdr_tmp" "$_valid_entries" "$_misplaced_entries"; return 1; }
-            if ! { cat "$_hdr_tmp" > "$_rebal_atomic" && cat "$_valid_entries" >> "$_rebal_atomic" && mv "$_rebal_atomic" "$_wiki_md"; }; then
+            _rebal_atomic="$(_wiki_mktemp_in "$RNEX_WIKI_ROOT" ".rebal")" || { rm -f "$_hdr_tmp" "$_valid_entries" "$_misplaced_entries"; return 1; }
+            if ! { cat "$_hdr_tmp" > "$_rebal_atomic" && cat "$_valid_entries" >> "$_rebal_atomic" && _wiki_atomic_write "$_wiki_md" "$_rebal_atomic" 0644; }; then
                 rm -f "$_rebal_atomic" "$_hdr_tmp" "$_valid_entries" "$_misplaced_entries"
                 return 1
             fi
             rm -f "$_hdr_tmp"
 
             if [ ! -s "$_valid_entries" ]; then
-                rm -f "$_wiki_md"
-                append_wiki_log_entry "lint" "deleted: \`${_base_md}\` (empty after extracting misplaced entries)"
+                rm -f "$_wiki_md" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
+                append_wiki_log_entry "lint" "deleted: \`${_base_md}\` (empty after extracting misplaced entries)" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
                 if [ "$_is_sub" -eq 1 ]; then
-                    touch_base_shard_if_siblings_exist "$_base_id"
+                    touch_base_shard_if_siblings_exist "$_base_id" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
                 fi
             else
-                append_wiki_log_entry "lint" "updated: \`${_base_md}\` (removed ${_mis_count} misplaced entries)"
+                append_wiki_log_entry "lint" "updated: \`${_base_md}\` (removed ${_mis_count} misplaced entries)" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
             fi
             _fixes_count=$((_fixes_count + 1))
 
             while IFS= read -r _m_line <&7; do
                 [ -n "$_m_line" ] || continue
-                _rerouted="$(reroute_wiki_entry_line "$_m_line" "$_base_id")"
+                _rerouted="$(reroute_wiki_entry_line "$_m_line" "$_base_id")" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
                 _target_shard_id="${_rerouted%%|*}"
                 _title="${_rerouted#*|}"
-                append_wiki_log_entry "lint" "updated: \`${_target_shard_id}.md\` (re-routed misplaced entry \"${_title}\")"
+                append_wiki_log_entry "lint" "updated: \`${_target_shard_id}.md\` (re-routed misplaced entry \"${_title}\")" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
             done 7< "$_misplaced_entries"
         fi
         rm -f "$_valid_entries" "$_misplaced_entries"
@@ -406,13 +427,13 @@ lint_existing_wiki_directory() {
     # 4b-3. Consolidate gapped sub-shards back into their base shard whenever
     #       both a base shard file and its sub-shards exist simultaneously,
     #       allowing Step 4c to cleanly rebalance into gap-free B-Tree ranges.
-    _consolidated_count="$(consolidate_gapped_sub_shards "lint")"
+    _consolidated_count="$(consolidate_gapped_sub_shards "lint")" || return 1
     if [ -n "$_consolidated_count" ] && [ "$_consolidated_count" -gt 0 ]; then
         _fixes_count=$((_fixes_count + _consolidated_count))
     fi
 
     # 4c. Auto-heal oversized B-Tree leaf shards (> RNEX_WIKI_BTREE_SHARD_MAX_ENTRIES)
-    _splits_count="$(split_oversized_btree_shards "lint")"
+    _splits_count="$(split_oversized_btree_shards "lint")" || return 1
     if [ -n "$_splits_count" ] && [ "$_splits_count" -gt 0 ]; then
         _fixes_count=$((_fixes_count + _splits_count))
     fi
@@ -422,12 +443,12 @@ lint_existing_wiki_directory() {
     if [ -f "$RNEX_WIKI_INDEX_FILE" ]; then
         _idx_old_sum="$(cksum < "$RNEX_WIKI_INDEX_FILE" 2>/dev/null || true)"
     fi
-    compile_root_index_router
+    compile_root_index_router || return 1
     _idx_new_sum="$(cksum < "$RNEX_WIKI_INDEX_FILE" 2>/dev/null || true)"
     _idx_base="$(basename "${RNEX_WIKI_INDEX_FILE:-index.md}")"
     if [ "$_idx_old_sum" != "$_idx_new_sum" ]; then
         _fixes_count=$((_fixes_count + 1))
-        append_wiki_log_entry "lint" "updated: \`${_idx_base}\` (recompiled root router table)"
+        append_wiki_log_entry "lint" "updated: \`${_idx_base}\` (recompiled root router table)" || return 1
     fi
 
     # 6. Post-healing invariant checks
