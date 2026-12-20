@@ -1152,6 +1152,196 @@ set -e
 [ "$_sr_clone_rc" -ne 0 ] || { fail "rnex clone exited 0 despite failed git clone"; exit 1; }
 pass
 
+# --------------------------------------------------------------------------
+run_test "Phase 2 YAML hardening: parser/mutator correctness, quote-aware arrays, permission preservation, locking, UTF-8, and zero hardcoded plugins"
+_y2_ws="$TEST_TMP/p2-yaml-ws"
+mkdir -p "$_y2_ws"
+
+# 1. plugins.<name>: false/true/inline/sequence/4-space indent
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/yaml.sh"
+  NEXUS_DIR="$2"; RNEX_ROOT="$2"
+  WORKSPACE_YAML="$2/rnex.yaml"; WORKSPACE_LOCAL_YAML="$2/.local.rnex.yaml"
+  cat <<'\''EOF_Y1'\'' > "$WORKSPACE_YAML"
+plugins:
+  claude: false
+  cursor: true
+  gemini:
+    enabled: true
+  windsurf: { enabled: false }
+EOF_Y1
+  ! yaml_plugin_enabled claude || exit 1
+  yaml_plugin_enabled cursor || exit 2
+  yaml_plugin_enabled gemini || exit 3
+  ! yaml_plugin_enabled windsurf || exit 4
+
+  # Sequence + inline plugins map + 4-space indent
+  cat <<'\''EOF_Y2'\'' > "$WORKSPACE_YAML"
+plugins:
+    - codex
+    claude:
+        enabled: false
+EOF_Y2
+  yaml_plugin_enabled codex || exit 5
+  ! yaml_plugin_enabled claude || exit 6
+
+  # Local override re-enables false base
+  cat <<'\''EOF_Y3'\'' > "$WORKSPACE_LOCAL_YAML"
+plugins:
+  claude: true
+EOF_Y3
+  yaml_plugin_enabled claude || exit 7
+' _ "$DIR" "$_y2_ws" || { fail "YAML plugin boolean/inline/sequence parsing failed ($?)"; exit 1; }
+
+# 2. _yaml_section_remove removes scalar, sequence, inline, and 4-space blocks cleanly
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/yaml.sh"
+  NEXUS_DIR="$2"; RNEX_ROOT="$2"
+  WORKSPACE_YAML="$2/rnex.yaml"; WORKSPACE_LOCAL_YAML="$2/.local.rnex.yaml"
+  cat <<'\''EOF_YREM'\'' > "$WORKSPACE_YAML"
+plugins:
+    claude: true
+    codex: false
+    - copilot
+    gemini:
+        enabled: true
+        deep:
+            nested: 1
+    windsurf: { enabled: true }
+EOF_YREM
+  yaml_disable_plugin claude
+  yaml_disable_plugin copilot
+  yaml_disable_plugin gemini
+  ! grep -q "claude" "$WORKSPACE_YAML" || exit 1
+  ! grep -q "copilot" "$WORKSPACE_YAML" || exit 2
+  ! grep -q "gemini" "$WORKSPACE_YAML" || exit 3
+  ! grep -q "nested:" "$WORKSPACE_YAML" || exit 4
+  grep -q "codex: false" "$WORKSPACE_YAML" || exit 5
+  grep -q "windsurf:" "$WORKSPACE_YAML" || exit 6
+' _ "$DIR" "$_y2_ws" || { fail "YAML section remove failed ($?)"; exit 1; }
+
+# 3. yaml_enable_plugin on plugins: {}/[]/null avoids duplicate plugins: section & preserves 0600 permissions
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/yaml.sh"
+  NEXUS_DIR="$2"; RNEX_ROOT="$2"
+  WORKSPACE_YAML="$2/rnex.yaml"; WORKSPACE_LOCAL_YAML="$2/.local.rnex.yaml"
+  for _hdr in "plugins: {}" "plugins: []" "plugins: null"; do
+    printf "reposDir: repos\n%s\n" "$_hdr" > "$WORKSPACE_YAML"
+    chmod 0600 "$WORKSPACE_YAML"
+    yaml_enable_plugin custom-a "$WORKSPACE_YAML" || exit 10
+    _cnt="$(grep -c "^plugins:" "$WORKSPACE_YAML")"
+    [ "$_cnt" -eq 1 ] || exit 11
+    yaml_has_plugin custom-a || exit 12
+    _m="$(_rnex_file_mode_octal "$WORKSPACE_YAML")"
+    [ "$_m" = "0600" ] || exit 13
+  done
+' _ "$DIR" "$_y2_ws" || { fail "yaml_enable_plugin edge/permission test failed ($?)"; exit 1; }
+
+# 4. yaml_add_repo handles repos: null / [] / {} / ~ / missing repos: without silent drop
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/yaml.sh"
+  NEXUS_DIR="$2"; RNEX_ROOT="$2"
+  WORKSPACE_YAML="$2/rnex.yaml"; WORKSPACE_LOCAL_YAML="$2/.local.rnex.yaml"
+  for _rhdr in "repos: null" "repos: ~" "repos: []" "repos: {}" "# no repos section"; do
+    printf "plugins: {}\n%s\n" "$_rhdr" > "$WORKSPACE_YAML"
+    chmod 0600 "$WORKSPACE_YAML"
+    yaml_add_repo app1 "https://example.com/a.git" "true" "false" "main" || exit 20
+    yaml_has_repo app1 || exit 21
+    [ "$(yaml_get app1 url)" = "https://example.com/a.git" ] || exit 22
+    [ "$(_rnex_file_mode_octal "$WORKSPACE_YAML")" = "0600" ] || exit 23
+  done
+' _ "$DIR" "$_y2_ws" || { fail "yaml_add_repo null/[]/missing test failed ($?)"; exit 1; }
+
+# 5. yaml_get_plugin_list respects explicit empty [] without falling back to lower file/defaults
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/yaml.sh"
+  NEXUS_DIR="$2"; RNEX_ROOT="$2"
+  WORKSPACE_YAML="$2/rnex.yaml"; WORKSPACE_LOCAL_YAML="$2/.local.rnex.yaml"
+  cat <<'\''EOF_YLIST_MAIN'\'' > "$WORKSPACE_YAML"
+plugins:
+  demo:
+    sources:
+      - docs
+EOF_YLIST_MAIN
+  cat <<'\''EOF_YLIST_LOC'\'' > "$WORKSPACE_LOCAL_YAML"
+plugins:
+  demo:
+    sources: []
+EOF_YLIST_LOC
+  _out="$(yaml_get_plugin_list demo sources)" || exit 30
+  [ -z "$_out" ] || exit 31
+' _ "$DIR" "$_y2_ws" || { fail "yaml_get_plugin_list explicit [] override failed ($?)"; exit 1; }
+
+# 6. Quote-aware inline arrays & '#' preservation across rnexHooks, git.hooks, git.ignore, and lists
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/yaml.sh"
+  NEXUS_DIR="$2"; RNEX_ROOT="$2"
+  WORKSPACE_YAML="$2/rnex.yaml"; WORKSPACE_LOCAL_YAML="$2/.local.rnex.yaml"
+  cat <<'\''EOF_YQUOTE'\'' > "$WORKSPACE_YAML"
+git:
+  ignore: ["./a,b", "keep # hash"]
+  hooks:
+    pre-commit: ["./scripts/lint.sh \"a, b\" # tag", "echo '\''x, y # z'\''"]
+rnexHooks:
+  afterSync: ["echo \"one, two\" # ok", "./bin/run.sh a,b"]
+plugins:
+  demo:
+    sources: ["docs/a, b.md", "docs/x # y.md"]
+EOF_YQUOTE
+  _gi="$(yaml_get_git_ignore)"
+  printf "%s\n" "$_gi" | grep -Fxq "a,b" || exit 40
+  printf "%s\n" "$_gi" | grep -Fxq "keep # hash" || exit 41
+  _gh="$(yaml_get_git_hook_commands pre-commit)"
+  printf "%s\n" "$_gh" | grep -Fxq "./scripts/lint.sh \"a, b\" # tag" || exit 42
+  printf "%s\n" "$_gh" | grep -Fxq "echo '\''x, y # z'\''" || exit 43
+  _rh="$(rnex_yaml_get_rnex_hooks "$2" afterSync)"
+  printf "%s\n" "$_rh" | grep -Fxq "echo \"one, two\" # ok" || exit 44
+  printf "%s\n" "$_rh" | grep -Fxq "./bin/run.sh a,b" || exit 45
+  _pl="$(yaml_get_plugin_list demo sources)"
+  printf "%s\n" "$_pl" | grep -Fxq "docs/a, b.md" || exit 46
+  printf "%s\n" "$_pl" | grep -Fxq "docs/x # y.md" || exit 47
+' _ "$DIR" "$_y2_ws" || { fail "Quote-aware inline array / # preservation failed ($?)"; exit 1; }
+
+# 7. Concurrent yaml_set_local & yaml_add_repo preserve every write under manifest.lock
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/yaml.sh"
+  NEXUS_DIR="$2"; RNEX_ROOT="$2"
+  WORKSPACE_YAML="$2/rnex.yaml"; WORKSPACE_LOCAL_YAML="$2/.local.rnex.yaml"
+  printf "plugins: {}\nrepos: {}\n" > "$WORKSPACE_YAML"
+  rm -f "$WORKSPACE_LOCAL_YAML"
+  for _i in 1 2 3 4 5 6; do
+    ( yaml_set_local "r${_i}" "enabled" "false" ) &
+  done
+  wait
+  for _i in 1 2 3 4 5 6; do
+    ! yaml_repo_enabled "r${_i}" || exit 50
+  done
+' _ "$DIR" "$_y2_ws" || { fail "Concurrent YAML manifest locking lost updates ($?)"; exit 1; }
+
+# 8. UTF-8 preservation & \uXXXX decoding in rnex_yaml_block_to_json / seq_records
+sh -c '
+  . "$1/lib/core.sh"
+  . "$1/lib/yaml.sh"
+  _rec="$(rnex_yaml_seq_block_to_records name <<'\''EOF_U'\''
+- name: "Café \u3042"
+EOF_U
+)" || exit 60
+  printf "%s\n" "$_rec" | grep -qF "Café あ" || exit 61
+' _ "$DIR" || { fail "UTF-8 / \\uXXXX decoding test failed ($?)"; exit 1; }
+
+# 9. Zero hardcoded plugin identifiers in lib/yaml.sh
+if grep -En '(vscode|codeWorkspace|claude|cursor|windsurf|codex|gemini|copilot|llm-wiki)' "$DIR/lib/yaml.sh" >/dev/null 2>&1; then
+  fail "Hardcoded plugin identifier found in lib/yaml.sh"; exit 1
+fi
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

@@ -16,10 +16,11 @@ _yaml_resolve_files() {
 }
 
 # Create a skeletal .local.rnex.yaml file with explanatory comments if it does not yet exist.
-_ensure_local_yaml_file() {
+_ensure_local_yaml_file_unlocked() {
   _ely_sec="${1:-}"
   if [ ! -f "$WORKSPACE_LOCAL_YAML" ]; then
-    cat <<EOF > "$WORKSPACE_LOCAL_YAML"
+    _ely_tmp="$(rnex_mktemp_in "$(dirname -- "$WORKSPACE_LOCAL_YAML")" ".rnex_local_yaml")" || return 1
+    cat <<EOF > "$_ely_tmp"
 # ==============================================================================
 # .local.rnex.yaml — Repo Nexus Local Configuration (Machine-Specific)
 # ==============================================================================
@@ -28,98 +29,303 @@ _ensure_local_yaml_file() {
 ${_ely_sec:+
 ${_ely_sec}:}
 EOF
+    rnex_atomic_write_file "$WORKSPACE_LOCAL_YAML" "$_ely_tmp"
+    return $?
   fi
+  return 0
+}
+
+_ensure_local_yaml_file() {
+  [ -f "$WORKSPACE_LOCAL_YAML" ] && return 0
+  _yaml_with_lock "$WORKSPACE_LOCAL_YAML" _ensure_local_yaml_file_unlocked "${1:-}"
+}
+
+# Serialize manifest YAML writes with the canonical POSIX directory mutex (rnex_lock_acquire)
+# isolated inside a subshell so outer EXIT/INT/TERM/HUP traps and _RNEX_LOCK_OWNER are preserved.
+_yaml_with_lock() {
+  _ywl_target="$1"
+  shift
+  if [ "${_RNEX_MANIFEST_LOCK_HELD:-0}" = "1" ]; then
+    "$@"
+    return $?
+  fi
+  _ywl_root="${NEXUS_DIR:-${RNEX_ROOT:-}}"
+  if [ -z "$_ywl_root" ]; then
+    _ywl_root="$(dirname -- "$_ywl_target")"
+  fi
+  _ywl_lock="$_ywl_root/.rnex/locks/manifest.lock"
+  (
+    _RNEX_LOCK_OWNER=""
+    _ywl_locked=0
+    _ywl_cleanup() {
+      if [ "$_ywl_locked" -eq 1 ] && command -v rnex_lock_release >/dev/null 2>&1; then
+        rnex_lock_release "$_ywl_lock"
+      fi
+    }
+    trap '_ywl_cleanup' EXIT
+    trap '_ywl_cleanup; exit 130' INT
+    trap '_ywl_cleanup; exit 143' TERM
+    trap '_ywl_cleanup; exit 129' HUP
+    if command -v rnex_lock_acquire >/dev/null 2>&1; then
+      rnex_lock_acquire "$_ywl_lock" 30 || exit 1
+      _ywl_locked=1
+    fi
+    _RNEX_MANIFEST_LOCK_HELD=1
+    export _RNEX_MANIFEST_LOCK_HELD
+    "$@"
+  )
 }
 
 # ---- Shared AWK Snippets (DRY Primitives) ----------------------------------
 
-# Shared POSIX AWK unquote function: strips surrounding whitespace, quotes, and inline comments.
+# Shared POSIX awk lexical helpers (quote-aware comment stripping, mapping
+# colon lookup, scalar unquoting, inline array splitting, and sequence detection).
 # shellcheck disable=SC2016
-_YAML_AWK_UNQUOTE='
-function unquote(v) {
-  sub(/^[ \t]+/, "", v)
-  if (v ~ /^"/) {
-    sub(/^"/, "", v)
-    sub(/"[ \t]*(#.*)?$/, "", v)
-  } else if (v ~ /^\047/) {
-    sub(/^\047/, "", v)
-    sub(/\047[ \t]*(#.*)?$/, "", v)
-  } else {
-    sub(/[ \t]+#.*$/, "", v)
-    sub(/[ \t]+$/, "", v)
+_RNEX_YAML_AWK_LEX='
+function trim(s) {
+  sub(/^[ \t]+/, "", s)
+  sub(/[ \t]+$/, "", s)
+  return s
+}
+
+function strip_comment(line,    len, i, c, prev, sq, dq) {
+  sub(/\r$/, "", line)
+  len = length(line); sq = 0; dq = 0; prev = ""
+  for (i = 1; i <= len; i++) {
+    c = substr(line, i, 1)
+    if (sq) {
+      if (c == "\047") {
+        if (substr(line, i + 1, 1) == "\047") { i++; prev = c; continue }
+        sq = 0
+      }
+    } else if (dq) {
+      if (c == "\\") { i++; prev = ""; continue }
+      if (c == "\"") dq = 0
+    } else {
+      if (c == "\047") sq = 1
+      else if (c == "\"") dq = 1
+      else if (c == "#" && (i == 1 || prev == " " || prev == "\t")) {
+        line = substr(line, 1, i - 1)
+        sub(/[ \t]+$/, "", line)
+        return line
+      }
+    }
+    prev = c
   }
-  return v
+  sub(/[ \t]+$/, "", line)
+  return line
+}
+
+# Locate top-level mapping colon outside quotes/brackets.
+# Returns >0 (1-based index), 0 (none), or -1 (unterminated quote).
+function find_colon(s,    len, i, c, nxt, sq, dq, bd, kd, cq) {
+  len = length(s); sq = 0; dq = 0; bd = 0; kd = 0; cq = 0
+  for (i = 1; i <= len; i++) {
+    c = substr(s, i, 1)
+    if (sq) {
+      if (c == "\047") {
+        if (substr(s, i + 1, 1) == "\047") { i++; continue }
+        sq = 0; if (bd == 0 && kd == 0) cq = 1
+      }
+    } else if (dq) {
+      if (c == "\\") { i++; continue }
+      if (c == "\"") { dq = 0; if (bd == 0 && kd == 0) cq = 1 }
+    } else {
+      if (c == "\047") { sq = 1; cq = 0 }
+      else if (c == "\"") { dq = 1; cq = 0 }
+      else if (c == "{") { bd++; cq = 0 }
+      else if (c == "}") { bd--; cq = 0 }
+      else if (c == "[") { kd++; cq = 0 }
+      else if (c == "]") { kd--; cq = 0 }
+      else if (c == ":" && bd == 0 && kd == 0) {
+        nxt = substr(s, i + 1, 1)
+        if (nxt == "" || nxt == " " || nxt == "\t" || cq) return i
+        cq = 0
+      } else if (c != " " && c != "\t") { cq = 0 }
+    }
+  }
+  return (sq || dq) ? -1 : 0
+}
+
+function unquote_val(raw,    s, len, i, c, esc, out) {
+  s = trim(raw); len = length(s)
+  if (len >= 2 && substr(s, 1, 1) == "\"" && substr(s, len, 1) == "\"") {
+    out = ""
+    for (i = 2; i < len; i++) {
+      c = substr(s, i, 1)
+      if (c == "\\" && i < len - 1) {
+        i++; esc = substr(s, i, 1)
+        if (esc == "n") out = out "\n"
+        else if (esc == "t") out = out "\t"
+        else if (esc == "r") out = out "\r"
+        else out = out esc
+      } else out = out c
+    }
+    return out
+  }
+  if (len >= 2 && substr(s, 1, 1) == "\047" && substr(s, len, 1) == "\047") {
+    out = ""
+    for (i = 2; i < len; i++) {
+      c = substr(s, i, 1)
+      if (c == "\047" && substr(s, i + 1, 1) == "\047" && i < len - 1) { i++; out = out "\047" }
+      else out = out c
+    }
+    return out
+  }
+  return s
+}
+
+function is_seq_line(t,    c2) {
+  if (t == "-") return 1
+  if (substr(t, 1, 1) != "-") return 0
+  c2 = substr(t, 2, 1)
+  return (c2 == " " || c2 == "\t") ? 1 : 0
+}
+
+# Extract the body inside matching [...] outside quotes/escapes, ignoring trailing comments.
+function extract_inline_bracket(s,    len, i, c, sq, dq, kd) {
+  s = trim(strip_comment(s))
+  len = length(s)
+  if (len < 2 || substr(s, 1, 1) != "[") return ""
+  sq = 0; dq = 0; kd = 0
+  for (i = 1; i <= len; i++) {
+    c = substr(s, i, 1)
+    if (sq) {
+      if (c == "\047") {
+        if (substr(s, i + 1, 1) == "\047") { i++; continue }
+        sq = 0
+      }
+    } else if (dq) {
+      if (c == "\\") { i++; continue }
+      if (c == "\"") dq = 0
+    } else {
+      if (c == "\047") sq = 1
+      else if (c == "\"") dq = 1
+      else if (c == "[") kd++
+      else if (c == "]") {
+        kd--
+        if (kd == 0) return substr(s, 2, i - 2)
+      }
+    }
+  }
+  return ""
+}
+
+# Parse an inline comma-separated flow list body with full quote, escape, and brace/bracket nesting support.
+# strip_dotslash=1 strips leading "./" (for path lists); strip_dotslash=0 preserves verbatim commands.
+function parse_inline_array_mode(str, strip_dotslash,    len, sq, dq, depth, st, i, c, seg, item) {
+  len = length(str); sq = 0; dq = 0; depth = 0; st = 1
+  for (i = 1; i <= len + 1; i++) {
+    c = (i <= len) ? substr(str, i, 1) : ","
+    if (i <= len) {
+      if (sq) {
+        if (c == "\047") {
+          if (substr(str, i + 1, 1) == "\047") { i++; continue }
+          sq = 0
+        }
+        continue
+      }
+      if (dq) {
+        if (c == "\\") { i++; continue }
+        if (c == "\"") dq = 0
+        continue
+      }
+      if (c == "\047") { sq = 1; continue }
+      if (c == "\"") { dq = 1; continue }
+      if (c == "[" || c == "{") { depth++; continue }
+      if ((c == "]" || c == "}") && depth > 0) { depth--; continue }
+    }
+    if (c == "," && depth == 0) {
+      seg = trim(substr(str, st, i - st)); st = i + 1
+      if (seg == "") continue
+      item = trim(unquote_val(seg))
+      if (strip_dotslash) sub(/^\.\//, "", item)
+      if (length(item) > 0) print item
+    }
+  }
+}
+
+function parse_inline_array(str) {
+  parse_inline_array_mode(str, 1)
+}
+
+function parse_inline_array_raw(str) {
+  parse_inline_array_mode(str, 0)
+}
+
+# Split an inline comma-separated flow list body into out_arr[1..n] (quote/brace-aware).
+function split_inline_array(str, out_arr, strip_dotslash,    len, sq, dq, depth, st, i, c, seg, item, cnt) {
+  len = length(str); sq = 0; dq = 0; depth = 0; st = 1; cnt = 0
+  for (i = 1; i <= len + 1; i++) {
+    c = (i <= len) ? substr(str, i, 1) : ","
+    if (i <= len) {
+      if (sq) {
+        if (c == "\047") {
+          if (substr(str, i + 1, 1) == "\047") { i++; continue }
+          sq = 0
+        }
+        continue
+      }
+      if (dq) {
+        if (c == "\\") { i++; continue }
+        if (c == "\"") dq = 0
+        continue
+      }
+      if (c == "\047") { sq = 1; continue }
+      if (c == "\"") { dq = 1; continue }
+      if (c == "[" || c == "{") { depth++; continue }
+      if ((c == "]" || c == "}") && depth > 0) { depth--; continue }
+    }
+    if (c == "," && depth == 0) {
+      seg = trim(substr(str, st, i - st)); st = i + 1
+      if (seg == "") continue
+      item = trim(unquote_val(seg))
+      if (strip_dotslash) sub(/^\.\//, "", item)
+      if (length(item) > 0) out_arr[++cnt] = item
+    }
+  }
+  return cnt
+}
+'
+
+# Backward-compatible POSIX AWK unquote function (quote-aware, preserves '#' and quotes inside literals).
+# shellcheck disable=SC2016
+_YAML_AWK_UNQUOTE="$_RNEX_YAML_AWK_LEX"'
+function unquote(v) {
+  return trim(unquote_val(trim(strip_comment(v))))
 }
 '
 
 # Shared POSIX AWK list item cleaner and quote-aware inline flow array parser.
 # shellcheck disable=SC2016
-_YAML_AWK_LIST_LIB='
+_YAML_AWK_LIST_LIB="$_RNEX_YAML_AWK_LEX"'
 function clean_item(v) {
-  sub(/^[ \t]+/, "", v)
-  if (v ~ /^"[^"]*"/) {
-    match(v, /^"[^"]*"/)
-    v = substr(v, 2, RLENGTH - 2)
-  } else if (v ~ /^\047[^\047]*\047/) {
-    match(v, /^\047[^\047]*\047/)
-    v = substr(v, 2, RLENGTH - 2)
-  } else {
-    sub(/[ \t]*#.*$/, "", v)
-    sub(/[ \t]+$/, "", v)
-    sub(/^["\047]/, "", v)
-    sub(/["\047]$/, "", v)
-  }
-  sub(/^[ \t]+/, "", v)
-  sub(/[ \t]+$/, "", v)
+  v = trim(unquote_val(trim(strip_comment(v))))
   sub(/^\.\//, "", v)
   return v
-}
-
-function parse_inline_array(str,   len, in_dquote, in_squote, curr, i, c, item) {
-  len = length(str)
-  in_dquote = 0
-  in_squote = 0
-  curr = ""
-  for (i = 1; i <= len; i++) {
-    c = substr(str, i, 1)
-    if (c == "\"" && !in_squote) {
-      in_dquote = !in_dquote
-      curr = curr c
-    } else if (c == "\047" && !in_dquote) {
-      in_squote = !in_squote
-      curr = curr c
-    } else if (c == "," && !in_dquote && !in_squote) {
-      item = clean_item(curr)
-      if (length(item) > 0) print item
-      curr = ""
-    } else {
-      curr = curr c
-    }
-  }
-  if (length(curr) > 0) {
-    item = clean_item(curr)
-    if (length(item) > 0) print item
-  }
 }
 '
 
 # ---- Generic Top-Level & Section YAML Primitives ---------------------------
 
 # Read a top-level scalar property matching a regex pattern from a YAML file.
-# Strips surrounding whitespace, comments, and quotes using awk.
+# Quote-aware: preserves '#' inside quoted scalars and ignores flow collections/nested keys.
 _yaml_top_level_from_file() {
   _ytf_f="$1"; _ytf_pat="$2"
   [ -f "$_ytf_f" ] || return 0
-  awk -v pat="^(${_ytf_pat})[ \t]*:" '
-    $0 ~ pat {
-      line = $0
-      sub(/^[a-zA-Z0-9_.-]+[ \t]*:[ \t]*/, "", line)
-      sub(/[ \t]*#.*/, "", line)
-      sub(/^[ \t]+/, "", line)
-      sub(/[ \t\r]+$/, "", line)
-      if (line ~ /^\{/) { val = ""; next }
-      gsub(/^["\047]|["\047]$/, "", line)
-      val = line
+  # shellcheck disable=SC2016
+  LC_ALL=C _YTF_PAT="^(${_ytf_pat})\$" awk "${_RNEX_YAML_AWK_LEX}"'
+    BEGIN { pat = ENVIRON["_YTF_PAT"]; val = "" }
+    {
+      cl = strip_comment($0)
+      if (cl == "" || substr(cl, 1, 1) ~ /[ \t]/) next
+      cp = find_colon(cl)
+      if (cp <= 0) next
+      k = unquote_val(substr(cl, 1, cp - 1))
+      if (k !~ pat) next
+      rhs = trim(substr(cl, cp + 1))
+      if (substr(rhs, 1, 1) == "{" || substr(rhs, 1, 1) == "[") { val = ""; next }
+      val = unquote_val(rhs)
     }
     END { if (length(val) > 0) print val }
   ' "$_ytf_f"
@@ -195,14 +401,39 @@ get_repo_path() {
 }
 
 # Extract all item keys defined under a given top-level section (e.g., 'repos' or 'plugins').
-# Handles map items ("  name:", including quoted keys with spaces/escapes) and list items ("  - name").
+# Handles block mappings ("  name:"), sequence items ("  - name"), and inline flow maps ("plugins: { a: true }").
 _yaml_section_keys() {
   _ysk_f="$1"; _ysk_sec="$2"
   [ -f "$_ysk_f" ] || return 0
-  LC_ALL=C awk -v sec="$_ysk_sec" "${_RNEX_YAML_AWK_LEX}"'
-    $0 ~ ("^" sec ":[ \t]*(#.*)?$") { in_sec=1; sec_indent=-1; next }
-    in_sec && /^[^ \t#]/ { in_sec=0 }
-    !in_sec { next }
+  # shellcheck disable=SC2016
+  LC_ALL=C _YSK_SEC="$_ysk_sec" awk "${_RNEX_YAML_AWK_LEX}"'
+    function emit_inline_map_keys(pv,    len, i, c, sq, dq, d, st, seg, cp, k) {
+      pv = trim(pv); len = length(pv)
+      if (len < 2 || substr(pv, 1, 1) != "{" || substr(pv, len, 1) != "}") return
+      pv = substr(pv, 2, len - 2); len = length(pv)
+      sq = 0; dq = 0; d = 0; st = 1
+      for (i = 1; i <= len + 1; i++) {
+        c = (i <= len) ? substr(pv, i, 1) : ","
+        if (i <= len) {
+          if (sq) { if (c == "\047") { if (substr(pv, i + 1, 1) == "\047") i++; else sq = 0 } continue }
+          if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
+          if (c == "\047") { sq = 1; continue }
+          if (c == "\"") { dq = 1; continue }
+          if (c == "{" || c == "[") { d++; continue }
+          if ((c == "}" || c == "]") && d > 0) { d--; continue }
+        }
+        if (c == "," && d == 0) {
+          seg = trim(substr(pv, st, i - st)); st = i + 1
+          if (seg == "") continue
+          cp = find_colon(seg)
+          if (cp > 0) {
+            k = unquote_val(substr(seg, 1, cp - 1))
+            if (length(k) > 0) print k
+          }
+        }
+      }
+    }
+    BEGIN { sec = ENVIRON["_YSK_SEC"]; in_sec = 0; sec_indent = -1 }
     {
       cl = strip_comment($0)
       if (cl == "") next
@@ -211,6 +442,19 @@ _yaml_section_keys() {
       trimmed = substr(cl, indent + 1)
       if (trimmed == "") next
     }
+    indent == 0 && !is_seq_line(trimmed) {
+      cp = find_colon(trimmed)
+      if (cp > 0 && unquote_val(substr(trimmed, 1, cp - 1)) == sec) {
+        pv = trim(substr(trimmed, cp + 1))
+        if (pv == "") { in_sec = 1; sec_indent = -1 }
+        else if (substr(pv, 1, 1) == "{") { emit_inline_map_keys(pv); in_sec = 0 }
+        else { in_sec = 0 }
+        next
+      }
+      in_sec = 0
+      next
+    }
+    !in_sec { next }
 
     in_sec && (sec_indent == -1) && (indent > 0) {
       sec_indent = indent
@@ -235,22 +479,94 @@ _yaml_section_keys() {
 }
 
 # Read the direct scalar property ($key) within an item ($item) of a section ($sec).
-# Tracks direct child indentation (prop_indent) so nested grandchild keys inside
-# sub-objects (e.g., plugins.<name>.<subblock>.enabled) never shadow direct properties.
+# Tracks direct child indentation (prop_indent), inline flow maps (item: { enabled: false }),
+# and boolean shorthand on plugins (e.g. `plugins: { my-plugin: false }` or `my-plugin: false`).
 # Example: _yaml_section_get "rnex.yaml" "repos" "backend" "url"
 _yaml_section_get() {
   _ysg_f="$1"; _ysg_sec="$2"; _ysg_item="$3"; _ysg_key="$4"
   [ -f "$_ysg_f" ] || return 0
+  # shellcheck disable=SC2016
   LC_ALL=C _YSG_SEC="$_ysg_sec" _YSG_ITEM="$_ysg_item" _YSG_KEY="$_ysg_key" \
     awk "${_RNEX_YAML_AWK_LEX}"'
+    function is_bool_state(v,    lc) {
+      lc = tolower(trim(v))
+      return (lc == "true" || lc == "false" || lc == "yes" || lc == "no" || lc == "1" || lc == "0" || lc == "on" || lc == "off" || lc == "enabled" || lc == "disabled" || lc == "none")
+    }
+    function lookup_inline_map(s, target_key,    len, i, c, sq, dq, d, st, seg, cp, k, rv) {
+      s = trim(s); len = length(s)
+      if (len < 2 || substr(s, 1, 1) != "{" || substr(s, len, 1) != "}") return 0
+      s = substr(s, 2, len - 2); len = length(s)
+      sq = 0; dq = 0; d = 0; st = 1
+      for (i = 1; i <= len + 1; i++) {
+        c = (i <= len) ? substr(s, i, 1) : ","
+        if (i <= len) {
+          if (sq) { if (c == "\047") { if (substr(s, i + 1, 1) == "\047") i++; else sq = 0 } continue }
+          if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
+          if (c == "\047") { sq = 1; continue }
+          if (c == "\"") { dq = 1; continue }
+          if (c == "{" || c == "[") { d++; continue }
+          if ((c == "}" || c == "]") && d > 0) { d--; continue }
+        }
+        if (c == "," && d == 0) {
+          seg = trim(substr(s, st, i - st)); st = i + 1
+          if (seg == "") continue
+          cp = find_colon(seg)
+          if (cp > 0) {
+            k = unquote_val(substr(seg, 1, cp - 1))
+            if (k == target_key) {
+              rv = trim(substr(seg, cp + 1))
+              if (rv != "{" && rv != "[" && substr(rv, 1, 1) != "{") {
+                print unquote_val(rv)
+              }
+              return 1
+            }
+          }
+        }
+      }
+      return 0
+    }
+    function lookup_inline_sec(s,    len, i, c, sq, dq, d, st, seg, cp, k, pv, sv) {
+      s = trim(s); len = length(s)
+      if (len < 2 || substr(s, 1, 1) != "{" || substr(s, len, 1) != "}") return 0
+      s = substr(s, 2, len - 2); len = length(s)
+      sq = 0; dq = 0; d = 0; st = 1
+      for (i = 1; i <= len + 1; i++) {
+        c = (i <= len) ? substr(s, i, 1) : ","
+        if (i <= len) {
+          if (sq) { if (c == "\047") { if (substr(s, i + 1, 1) == "\047") i++; else sq = 0 } continue }
+          if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
+          if (c == "\047") { sq = 1; continue }
+          if (c == "\"") { dq = 1; continue }
+          if (c == "{" || c == "[") { d++; continue }
+          if ((c == "}" || c == "]") && d > 0) { d--; continue }
+        }
+        if (c == "," && d == 0) {
+          seg = trim(substr(s, st, i - st)); st = i + 1
+          if (seg == "") continue
+          cp = find_colon(seg)
+          if (cp > 0) {
+            k = unquote_val(substr(seg, 1, cp - 1))
+            if (k == item) {
+              pv = trim(substr(seg, cp + 1))
+              if (substr(pv, 1, 1) == "{") {
+                if (lookup_inline_map(pv, key)) return 1
+              } else if (sec == "plugins" && key == "enabled") {
+                sv = unquote_val(pv)
+                if (is_bool_state(sv)) { print sv; return 1 }
+              }
+              return 1
+            }
+          }
+        }
+      }
+      return 0
+    }
     BEGIN {
       sec = ENVIRON["_YSG_SEC"]
       item = ENVIRON["_YSG_ITEM"]
       key = ENVIRON["_YSG_KEY"]
+      in_sec = 0; in_target = 0; item_indent = -1; prop_indent = -1
     }
-    $0 ~ ("^" sec ":[ \t]*(#.*)?$") { in_sec=1; in_target=0; item_indent=-1; prop_indent=-1; next }
-    in_sec && /^[^ \t#]/ { in_sec=0; in_target=0 }
-    !in_sec { next }
     {
       cl = strip_comment($0)
       if (cl == "") next
@@ -259,10 +575,28 @@ _yaml_section_get() {
       trimmed = substr(cl, indent + 1)
       if (trimmed == "") next
     }
+    indent == 0 && !is_seq_line(trimmed) {
+      cp = find_colon(trimmed)
+      if (cp > 0 && unquote_val(substr(trimmed, 1, cp - 1)) == sec) {
+        pv0 = trim(substr(trimmed, cp + 1))
+        if (pv0 == "") {
+          in_sec = 1; in_target = 0; item_indent = -1; prop_indent = -1
+        } else if (substr(pv0, 1, 1) == "{") {
+          if (lookup_inline_sec(pv0)) exit
+          in_sec = 0
+        } else {
+          in_sec = 0
+        }
+        next
+      }
+      in_sec = 0; in_target = 0
+      next
+    }
+    !in_sec { next }
 
     in_target && (indent <= item_indent) {
-      in_target=0
-      prop_indent=-1
+      in_target = 0
+      prop_indent = -1
     }
 
     !in_target {
@@ -271,11 +605,19 @@ _yaml_section_get() {
         if (cp > 0) {
           k = unquote_val(substr(trimmed, 1, cp - 1))
           pv = trim(substr(trimmed, cp + 1))
-          if (k == item && (pv == "" || pv == "{}")) {
-            in_target=1
-            item_indent=indent
-            prop_indent=-1
-            next
+          if (k == item) {
+            if (pv == "") {
+              in_target = 1
+              item_indent = indent
+              prop_indent = -1
+              next
+            } else if (substr(pv, 1, 1) == "{") {
+              lookup_inline_map(pv, key)
+              exit
+            } else if (sec == "plugins" && key == "enabled") {
+              sv = unquote_val(pv)
+              if (is_bool_state(sv)) { print sv; exit }
+            }
           }
         }
       }
@@ -333,155 +675,355 @@ _yaml_format_scalar() {
   esac
 }
 
-_yaml_section_set() {
+_yaml_section_set_unlocked() {
   _yss_file="$1"; _yss_sec="$2"; _yss_item="$3"; _yss_field="$4"; _yss_value="$5"
   _yaml_validate_scalar "$_yss_item" || { log_err "Unsafe newline in YAML key"; return 1; }
   _yaml_validate_scalar "$_yss_field" || { log_err "Unsafe newline in YAML field"; return 1; }
   _yaml_validate_scalar "$_yss_value" || { log_err "Unsafe newline in YAML value"; return 1; }
+  _yss_item_fmt="$(_yaml_format_scalar "$_yss_item")"
   _yss_value="$(_yaml_format_scalar "$_yss_value")"
-  if [ ! -f "$_yss_file" ]; then
-    mkdir -p "$(dirname "$_yss_file")"
-    printf '%s:\n' "$_yss_sec" > "$_yss_file"
-  elif ! grep -q "^${_yss_sec}:" "$_yss_file" 2>/dev/null; then
-    printf '\n%s:\n' "$_yss_sec" >> "$_yss_file"
-  fi
 
-  if ! _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" awk '
-    BEGIN { sec = ENVIRON["_YSS_SEC"]; item = ENVIRON["_YSS_ITEM"] }
-    /^[^ #]/ {
-      hdr = $0; sub(/:[ ]*(#.*)?$/, "", hdr)
-      in_s = (hdr == sec && $0 ~ /^[^:]+:[ ]*(#.*)?$/)
-      next
-    }
-    in_s && /^  [^ #]/ {
-      k = substr($0, 3); sub(/:.*/, "", k)
-      if (k == item && $0 ~ /^  [^:]+:[ ]*(#.*)?$/) { found = 1; exit }
-    }
-    END { exit !found }
-  ' "$_yss_file" 2>/dev/null; then
-    if _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" awk '
-      BEGIN { sec = ENVIRON["_YSS_SEC"]; item = ENVIRON["_YSS_ITEM"] }
-      /^[^ #]/ {
-        hdr = $0; sub(/:[ ]*(#.*)?$/, "", hdr)
-        in_s = (hdr == sec && $0 ~ /^[^:]+:[ ]*(\{\})?[ ]*(#.*)?$/)
-        next
-      }
-      in_s && /^  [^ #]/ {
-        k = substr($0, 3); sub(/:.*/, "", k)
-        if (k == item && $0 ~ /^  [^:]+:[ ]*(\{\}|\[\])?[ ]*(#.*)?$/) { found = 1; exit }
-      }
-      END { exit !found }
-    ' "$_yss_file" 2>/dev/null; then
-      _tmp="$(rnex_mktemp_in "$(dirname -- "$_yss_file")" ".rnex_yaml")" || return 1
-      _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" _YSS_FIELD="$_yss_field" _YSS_VAL="$_yss_value" awk '
-        BEGIN { sec = ENVIRON["_YSS_SEC"]; item = ENVIRON["_YSS_ITEM"]; field = ENVIRON["_YSS_FIELD"]; value = ENVIRON["_YSS_VAL"] }
-        /^[^ #]/ {
-          hdr = $0; sub(/:[ ]*(#.*)?$/, "", hdr)
-          in_s = (hdr == sec && $0 ~ /^[^:]+:[ ]*(\{\})?[ ]*(#.*)?$/)
-          print
-          next
-        }
-        in_s && /^  [^ #]/ {
-          k = substr($0, 3); sub(/:.*/, "", k)
-          if (k == item && $0 ~ /^  [^:]+:[ ]*(\{\}|\[\])?[ ]*(#.*)?$/) {
-            printf "  %s:\n    %s: %s\n", item, field, value
-            next
-          }
-        }
-        { print }
-      ' "$_yss_file" > "$_tmp" && rnex_atomic_write_file "$_yss_file" "$_tmp"
-      return $?
-    fi
+  if [ ! -s "$_yss_file" ]; then
     _tmp="$(rnex_mktemp_in "$(dirname -- "$_yss_file")" ".rnex_yaml")" || return 1
-    _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" _YSS_FIELD="$_yss_field" _YSS_VAL="$_yss_value" awk '
-      BEGIN { sec = ENVIRON["_YSS_SEC"]; item = ENVIRON["_YSS_ITEM"]; field = ENVIRON["_YSS_FIELD"]; value = ENVIRON["_YSS_VAL"] }
-      !added && /^[^ #]/ {
-        hdr = $0; sub(/:[ ]*(\{\})?[ ]*(#.*)?$/, "", hdr)
-        if (hdr == sec && $0 ~ /^[^:]+:[ ]*(\{\})?[ ]*(#.*)?$/) {
-          printf "%s:\n", sec
-          printf "  %s:\n    %s: %s\n", item, field, value
-          added = 1
-          next
-        }
-      }
-      { print }
-      END {
-        if (!added) {
-          printf "%s:\n  %s:\n    %s: %s\n", sec, item, field, value
-        }
-      }
-    ' "$_yss_file" > "$_tmp" && rnex_atomic_write_file "$_yss_file" "$_tmp"
+    printf '%s:\n  %s:\n    %s: %s\n' "$_yss_sec" "$_yss_item_fmt" "$_yss_field" "$_yss_value" > "$_tmp" && \
+      rnex_atomic_write_file "$_yss_file" "$_tmp"
     return $?
   fi
 
-  _tmp="$(mktemp)"
-  _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" _YSS_FIELD="$_yss_field" _YSS_VAL="$_yss_value" awk '
-    BEGIN { sec = ENVIRON["_YSS_SEC"]; item = ENVIRON["_YSS_ITEM"]; field = ENVIRON["_YSS_FIELD"]; value = ENVIRON["_YSS_VAL"] }
-    /^[^ #]/ {
-      if (in_target && !field_set) {
-        printf "    %s: %s\n", field, value
-        field_set = 1
+  _tmp="$(rnex_mktemp_in "$(dirname -- "$_yss_file")" ".rnex_yaml")" || return 1
+  # shellcheck disable=SC2016
+  if LC_ALL=C _YSS_SEC="$_yss_sec" _YSS_ITEM="$_yss_item" _YSS_ITEM_FMT="$_yss_item_fmt" \
+    _YSS_FIELD="$_yss_field" _YSS_VAL="$_yss_value" \
+    awk "${_RNEX_YAML_AWK_LEX}"'
+    function is_empty_rhs(rhs,    lc) {
+      lc = tolower(trim(rhs))
+      return (lc == "" || lc == "{}" || lc == "[]" || lc == "null" || lc == "~")
+    }
+    function is_bool_state(v,    lc) {
+      lc = tolower(trim(v))
+      return (lc == "true" || lc == "false" || lc == "yes" || lc == "no" || lc == "1" || lc == "0" || lc == "on" || lc == "off" || lc == "enabled" || lc == "disabled" || lc == "none")
+    }
+    function expand_inline_map_set(s, ipad, ppad, field, value,    len, i, c, sq, dq, d, st, seg, cp, rk, rv, updated) {
+      len = length(s)
+      s = substr(s, 2, len - 2); len = length(s)
+      sq = 0; dq = 0; d = 0; st = 1; updated = 0
+      printf "%s%s:\n", ipad, ITEM_FMT
+      for (i = 1; i <= len + 1; i++) {
+        c = (i <= len) ? substr(s, i, 1) : ","
+        if (i <= len) {
+          if (sq) { if (c == "\047") { if (substr(s, i + 1, 1) == "\047") i++; else sq = 0 } continue }
+          if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
+          if (c == "\047") { sq = 1; continue }
+          if (c == "\"") { dq = 1; continue }
+          if (c == "{" || c == "[") { d++; continue }
+          if ((c == "}" || c == "]") && d > 0) { d--; continue }
+        }
+        if (c == "," && d == 0) {
+          seg = trim(substr(s, st, i - st)); st = i + 1
+          if (seg == "") continue
+          cp = find_colon(seg)
+          if (cp > 0) {
+            rk = trim(substr(seg, 1, cp - 1))
+            rv = trim(substr(seg, cp + 1))
+            if (unquote_val(rk) == field) {
+              printf "%s%s: %s\n", ppad, field, value
+              updated = 1
+            } else {
+              printf "%s%s: %s\n", ppad, rk, rv
+            }
+          }
+        }
       }
-      hdr = $0; sub(/:.*/, "", hdr)
-      in_sec = (hdr == sec)
-      in_target = 0
-      print
+      if (!updated) {
+        printf "%s%s: %s\n", ppad, field, value
+      }
+    }
+    BEGIN {
+      sec = ENVIRON["_YSS_SEC"]
+      item = ENVIRON["_YSS_ITEM"]
+      ITEM_FMT = ENVIRON["_YSS_ITEM_FMT"]
+      field = ENVIRON["_YSS_FIELD"]
+      value = ENVIRON["_YSS_VAL"]
+      p1_in_sec = 0; p1_sec_ind = -1; has_item = 0; seen_sec = 0; p1_prop_ind = -1; p1_in_target = 0
+      p2_in_sec = 0; p2_in_target = 0; p2_field_set = 0; p2_added = 0; p2_blank_cnt = 0
+    }
+    NR == FNR {
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/); ind = RLENGTH; tr = substr(cl, ind + 1)
+      if (tr == "") next
+      if (ind == 0 && !is_seq_line(tr)) {
+        cp = find_colon(tr)
+        if (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == sec) {
+          seen_sec = 1
+          p1_in_sec = 1; p1_in_target = 0
+        } else {
+          p1_in_sec = 0; p1_in_target = 0
+        }
+        next
+      }
+      if (!p1_in_sec) next
+      if (p1_sec_ind == -1 && ind > 0) p1_sec_ind = ind
+      if (p1_in_target && ind <= p1_sec_ind) p1_in_target = 0
+      if (ind == p1_sec_ind) {
+        if (sec == "plugins" && is_seq_line(tr)) {
+          sv = trim(substr(tr, 2))
+          cp = find_colon(sv)
+          if (cp > 0) sv = trim(substr(sv, 1, cp - 1))
+          if (unquote_val(sv) == item) has_item = 1
+        } else if (!is_seq_line(tr)) {
+          cp = find_colon(tr)
+          if (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == item) {
+            has_item = 1
+            if (trim(substr(tr, cp + 1)) == "") p1_in_target = 1
+          }
+        }
+        next
+      }
+      if (p1_in_target && ind > p1_sec_ind && !is_seq_line(tr)) {
+        if (p1_prop_ind == -1 || ind < p1_prop_ind) p1_prop_ind = ind
+      }
       next
     }
-    in_sec && /^  [^ #]/ {
-      if (in_target && !field_set) {
-        printf "    %s: %s\n", field, value
-        field_set = 1
-      }
-      k = substr($0, 3); sub(/:.*/, "", k)
-      if (k == item && $0 ~ /^  [^:]+:[ ]*(#.*)?$/) {
-        in_target = 1
+    FNR == 1 {
+      sec_ind = (p1_sec_ind > 0) ? p1_sec_ind : 2
+      prop_ind = (p1_prop_ind > sec_ind) ? p1_prop_ind : (sec_ind + 2)
+      ipad = ""; for (_i = 1; _i <= sec_ind; _i++) ipad = ipad " "
+      ppad = ""; for (_i = 1; _i <= prop_ind; _i++) ppad = ppad " "
+    }
+    {
+      cl = strip_comment($0)
+      if (cl == "") {
+        if (p2_in_target) {
+          p2_blank_cnt++
+          p2_blanks[p2_blank_cnt] = $0
+          next
+        }
         print
         next
       }
-      in_target = 0
-    }
-    in_target && /^    [^ #]/ {
-      fk = substr($0, 5); sub(/:.*/, "", fk)
-      if (fk == field) {
-        printf "    %s: %s\n", field, value
-        field_set = 1
+      match(cl, /^[ \t]*/); ind = RLENGTH; tr = substr(cl, ind + 1)
+      if (tr == "") { print; next }
+
+      if (ind == 0 && !is_seq_line(tr)) {
+        if (p2_in_target && !p2_field_set) {
+          printf "%s%s: %s\n", ppad, field, value
+          p2_field_set = 1
+        }
+        if (p2_in_target) {
+          for (_b = 1; _b <= p2_blank_cnt; _b++) print p2_blanks[_b]
+          p2_blank_cnt = 0
+        }
+        p2_in_target = 0
+        cp = find_colon(tr)
+        if (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == sec) {
+          p2_in_sec = 1
+          pv0 = trim(substr(tr, cp + 1))
+          if (!has_item && !p2_added) {
+            if (is_empty_rhs(pv0)) {
+              printf "%s:\n%s%s:\n%s%s: %s\n", sec, ipad, ITEM_FMT, ppad, field, value
+            } else {
+              print
+              printf "%s%s:\n%s%s: %s\n", ipad, ITEM_FMT, ppad, field, value
+            }
+            p2_added = 1
+            next
+          }
+          if (is_empty_rhs(pv0)) {
+            printf "%s:\n", sec
+            next
+          }
+          print
+          next
+        }
+        p2_in_sec = 0
+        print
         next
       }
+
+      if (p2_in_sec && ind == sec_ind) {
+        if (p2_in_target && !p2_field_set) {
+          printf "%s%s: %s\n", ppad, field, value
+          p2_field_set = 1
+        }
+        if (p2_in_target) {
+          for (_b = 1; _b <= p2_blank_cnt; _b++) print p2_blanks[_b]
+          p2_blank_cnt = 0
+          p2_in_target = 0
+        }
+        if (has_item && sec == "plugins" && is_seq_line(tr)) {
+          sv = trim(substr(tr, 2))
+          cp = find_colon(sv)
+          if (cp > 0) sv = trim(substr(sv, 1, cp - 1))
+          if (unquote_val(sv) == item) {
+            printf "%s%s:\n%s%s: %s\n", ipad, ITEM_FMT, ppad, field, value
+            p2_field_set = 1
+            next
+          }
+        } else if (has_item && !is_seq_line(tr)) {
+          cp = find_colon(tr)
+          if (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == item) {
+            pv = trim(substr(tr, cp + 1))
+            if (pv == "") {
+              p2_in_target = 1
+              p2_field_set = 0
+              print
+              next
+            } else if (is_empty_rhs(pv)) {
+              printf "%s%s:\n%s%s: %s\n", ipad, ITEM_FMT, ppad, field, value
+              p2_field_set = 1
+              next
+            } else if (substr(pv, 1, 1) == "{" && substr(pv, length(pv), 1) == "}") {
+              expand_inline_map_set(pv, ipad, ppad, field, value)
+              p2_field_set = 1
+              next
+            } else if (sec == "plugins" && is_bool_state(unquote_val(pv))) {
+              prev_b = unquote_val(pv)
+              printf "%s%s:\n", ipad, ITEM_FMT
+              if (field != "enabled") {
+                printf "%senabled: %s\n", ppad, prev_b
+              }
+              printf "%s%s: %s\n", ppad, field, value
+              p2_field_set = 1
+              next
+            }
+          }
+        }
+        print
+        next
+      }
+
+      if (p2_in_target) {
+        if (ind < sec_ind) {
+          if (!p2_field_set) {
+            printf "%s%s: %s\n", ppad, field, value
+            p2_field_set = 1
+          }
+          for (_b = 1; _b <= p2_blank_cnt; _b++) print p2_blanks[_b]
+          p2_blank_cnt = 0
+          p2_in_target = 0
+          print
+          next
+        }
+        for (_b = 1; _b <= p2_blank_cnt; _b++) print p2_blanks[_b]
+        p2_blank_cnt = 0
+        if (ind == prop_ind && !is_seq_line(tr)) {
+          cp = find_colon(tr)
+          if (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == field) {
+            printf "%s%s: %s\n", ppad, field, value
+            p2_field_set = 1
+            next
+          }
+        }
+        print
+        next
+      }
+
+      print
     }
-    { print }
     END {
-      if (in_target && !field_set) {
-        printf "    %s: %s\n", field, value
+      if (p2_in_target && !p2_field_set) {
+        printf "%s%s: %s\n", ppad, field, value
+        p2_field_set = 1
+      }
+      if (p2_in_target) {
+        for (_b = 1; _b <= p2_blank_cnt; _b++) print p2_blanks[_b]
+        p2_blank_cnt = 0
+      }
+      if (!seen_sec && !p2_added) {
+        printf "\n%s:\n%s%s:\n%s%s: %s\n", sec, ipad, ITEM_FMT, ppad, field, value
       }
     }
-  ' "$_yss_file" > "$_tmp" && mv "$_tmp" "$_yss_file"
+  ' "$_yss_file" "$_yss_file" > "$_tmp"; then
+    rnex_atomic_write_file "$_yss_file" "$_tmp"
+    return $?
+  fi
+  rm -f "$_tmp"
+  return 1
+}
+
+_yaml_section_set() {
+  _yaml_with_lock "$1" _yaml_section_set_unlocked "$@"
+}
+
+_yaml_section_remove_unlocked() {
+  _ysr_file="$1"; _ysr_sec="$2"; _ysr_name="$3"
+  [ -f "$_ysr_file" ] || return 0
+  [ -s "$_ysr_file" ] || return 0
+  _tmp="$(rnex_mktemp_in "$(dirname -- "$_ysr_file")" ".rnex_yaml")" || return 1
+  # shellcheck disable=SC2016
+  if LC_ALL=C _YSR_SEC="$_ysr_sec" _YSR_NAME="$_ysr_name" awk "${_RNEX_YAML_AWK_LEX}"'
+    BEGIN {
+      sec = ENVIRON["_YSR_SEC"]; name = ENVIRON["_YSR_NAME"]
+      in_sec = 0; sec_indent = -1; skip = 0; skip_indent = -1
+    }
+    {
+      cl = strip_comment($0)
+      if (cl == "") {
+        if (!skip) print
+        next
+      }
+      match(cl, /^[ \t]*/); ind = RLENGTH; tr = substr(cl, ind + 1)
+      if (tr == "") {
+        if (!skip) print
+        next
+      }
+
+      if (ind == 0 && !is_seq_line(tr)) {
+        skip = 0; skip_indent = -1
+        cp = find_colon(tr)
+        if (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == sec) {
+          in_sec = 1; sec_indent = -1
+        } else {
+          in_sec = 0; sec_indent = -1
+        }
+        print
+        next
+      }
+
+      if (!in_sec) {
+        print
+        next
+      }
+
+      if (sec_indent == -1 && ind > 0) sec_indent = ind
+
+      if (skip) {
+        if (ind > skip_indent) next
+        skip = 0; skip_indent = -1
+      }
+
+      if (ind == sec_indent) {
+        if (is_seq_line(tr)) {
+          sv = trim(substr(tr, 2))
+          cp = find_colon(sv)
+          if (cp > 0) sv = trim(substr(sv, 1, cp - 1))
+          if (unquote_val(sv) == name) {
+            skip = 1; skip_indent = ind
+            next
+          }
+        } else {
+          cp = find_colon(tr)
+          if (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == name) {
+            skip = 1; skip_indent = ind
+            next
+          }
+        }
+      }
+
+      print
+    }
+  ' "$_ysr_file" > "$_tmp"; then
+    rnex_atomic_write_file "$_ysr_file" "$_tmp"
+    return $?
+  fi
+  rm -f "$_tmp"
+  return 1
 }
 
 _yaml_section_remove() {
-  _ysr_file="$1"; _ysr_sec="$2"; _ysr_name="$3"
-  [ -f "$_ysr_file" ] || return 0
-  _tmp="$(mktemp)"
-  _YSR_SEC="$_ysr_sec" _YSR_NAME="$_ysr_name" awk '
-    BEGIN { sec = ENVIRON["_YSR_SEC"]; name = ENVIRON["_YSR_NAME"] }
-    /^[^ #]/ {
-      hdr = $0; sub(/:.*/, "", hdr)
-      in_sec = (hdr == sec)
-      skip = 0
-      print
-      next
-    }
-    in_sec && /^  [^ #]/ {
-      k = substr($0, 3); sub(/:.*/, "", k)
-      if (k == name && $0 ~ /^  [^:]+:[ ]*(\{\})?[ ]*(#.*)?$/) {
-        skip = 1
-        next
-      }
-      skip = 0
-    }
-    skip && /^    / { next }
-    { print }
-  ' "$_ysr_file" > "$_tmp" && mv "$_tmp" "$_ysr_file"
+  [ -f "$1" ] || return 0
+  _yaml_with_lock "$1" _yaml_section_remove_unlocked "$@"
 }
 
 # ---- Git Configuration Operations (git.ignore & git.hooks) -----------------
@@ -490,21 +1032,24 @@ _yaml_section_remove() {
 _yaml_git_ignore_from_file() {
   _ygif_f="$1"
   [ -f "$_ygif_f" ] || return 0
-  awk "${_YAML_AWK_UNQUOTE}"'
+  # shellcheck disable=SC2016
+  LC_ALL=C awk "${_YAML_AWK_LIST_LIB}"'
     /^git:[ \t]*(#.*)?$/ { in_git=1; in_ignore=0; next }
     in_git && /^[^ \t#]/ { exit }
     !in_git { next }
     {
-      match($0, /^[ \t]*/)
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/)
       indent = RLENGTH
-      trimmed = substr($0, indent + 1)
+      trimmed = substr(cl, indent + 1)
     }
-    trimmed ~ /^([#]|$)/ { next }
+    trimmed == "" { next }
 
     in_ignore {
-      if (indent > ignore_indent || (indent == ignore_indent && trimmed ~ /^-([ \t]|$)/)) {
-        if (trimmed ~ /^-([ \t]|$)/) {
-          item = unquote(substr(trimmed, 2))
+      if (indent > ignore_indent || (indent == ignore_indent && is_seq_line(trimmed))) {
+        if (is_seq_line(trimmed)) {
+          item = clean_item(substr(trimmed, 2))
           if (length(item) > 0) print item
         }
         next
@@ -513,25 +1058,19 @@ _yaml_git_ignore_from_file() {
     }
 
     !in_ignore {
-      if (trimmed ~ /^ignore:[ \t]*/) {
+      cp = find_colon(trimmed)
+      if (cp > 0 && unquote_val(substr(trimmed, 1, cp - 1)) == "ignore") {
         ignore_indent = indent
-        val = trimmed
-        sub(/^ignore:[ \t]*/, "", val)
-        if (val ~ /^(#.*)?$/) {
+        val = trim(substr(trimmed, cp + 1))
+        if (val == "") {
           in_ignore = 1
           next
         }
-        if (val ~ /^\[/) {
-          sub(/^\[/, "", val)
-          sub(/\][ \t]*(#.*)?$/, "", val)
-          n = split(val, parts, ",")
-          for (i = 1; i <= n; i++) {
-            item = unquote(parts[i])
-            if (length(item) > 0) print item
-          }
+        if (substr(val, 1, 1) == "[") {
+          parse_inline_array(extract_inline_bracket(val))
           exit
         }
-        item = unquote(val)
+        item = clean_item(val)
         if (length(item) > 0) print item
         exit
       }
@@ -560,17 +1099,20 @@ _yaml_parse_git_hooks_by_state() {
   _ypghs_f="$1"
   _ypghs_mode="${2:-enabled}"
   [ -f "$_ypghs_f" ] || return 0
-  awk -v mode="$_ypghs_mode" "${_YAML_AWK_UNQUOTE}"'
+  # shellcheck disable=SC2016
+  LC_ALL=C awk -v mode="$_ypghs_mode" "${_YAML_AWK_UNQUOTE}"'
     /^git:[ \t]*(#.*)?$/ { in_git=1; next }
     in_git && /^[^ \t#]/ { exit }
     !in_git { next }
 
     {
-      match($0, /^[ \t]*/)
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/)
       indent = RLENGTH
-      trimmed = substr($0, indent + 1)
+      trimmed = substr(cl, indent + 1)
     }
-    trimmed ~ /^([#]|$)/ { next }
+    trimmed == "" { next }
 
     in_hooks && (indent <= hooks_indent) { in_hooks=0 }
 
@@ -582,13 +1124,11 @@ _yaml_parse_git_hooks_by_state() {
         current_hook = ""
         val = trimmed
         sub(/^hooks:[ \t]*/, "", val)
-        val = unquote(val)
-        if (val ~ /^\[/) {
-          sub(/^\[/, "", val)
-          sub(/\][ \t]*(#.*)?$/, "", val)
-          n = split(val, parts, ",")
+        val = trim(val)
+        if (substr(val, 1, 1) == "[") {
+          n = split_inline_array(extract_inline_bracket(val), parts, 0)
           for (i = 1; i <= n; i++) {
-            item = unquote(parts[i])
+            item = parts[i]
             if (item ~ /^[a-z][a-z0-9-]*$/) {
               if (!(item in hook_seen)) {
                 hook_seen[item] = 1
@@ -709,23 +1249,26 @@ yaml_get_git_hooks() {
 _yaml_git_hook_commands_from_file() {
   _yghc_f="$1"; _yghc_hook="$2"
   [ -f "$_yghc_f" ] || return 0
-  awk -v target_hook="$_yghc_hook" "${_YAML_AWK_UNQUOTE}"'
+  # shellcheck disable=SC2016
+  LC_ALL=C awk -v target_hook="$_yghc_hook" "${_YAML_AWK_UNQUOTE}"'
     /^git:[ \t]*(#.*)?$/ { in_git=1; next }
     in_git && /^[^ \t#]/ { exit }
     !in_git { next }
     {
-      match($0, /^[ \t]*/)
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/)
       indent = RLENGTH
-      trimmed = substr($0, indent + 1)
+      trimmed = substr(cl, indent + 1)
     }
-    trimmed ~ /^([#]|$)/ { next }
+    trimmed == "" { next }
 
     in_hook_cmds {
       if (indent > target_indent) {
         if (trimmed ~ /^enabled:[ \t]*false([ \t]|$|#)/) {
           exit
         }
-        if (trimmed ~ /^-([ \t]|$)/) {
+        if (is_seq_line(trimmed)) {
           item = unquote(substr(trimmed, 2))
           if (length(item) > 0) print item
         }
@@ -745,34 +1288,24 @@ _yaml_git_hook_commands_from_file() {
     }
 
     in_hooks {
-      k = trimmed
-      sub(/:.*/, "", k)
-      k = unquote(k)
-      if (k == target_hook && trimmed ~ /:[ \t]*/) {
+      cp = find_colon(trimmed)
+      if (cp > 0 && unquote_val(substr(trimmed, 1, cp - 1)) == target_hook) {
         target_indent = indent
-        val = trimmed
-        sub(/^[^:]*:[ \t]*/, "", val)
-        val = unquote(val)
-        if (val == "false") {
+        val = trim(substr(trimmed, cp + 1))
+        if (unquote(val) == "false") {
           exit
         }
-        if (val ~ /^(#.*)?$/) {
+        if (val == "") {
           in_hook_cmds = 1
           next
         }
-        if (val ~ /^\[/) {
-          sub(/^\[/, "", val)
-          sub(/\][ \t]*(#.*)?$/, "", val)
-          n = split(val, parts, ",")
-          for (i = 1; i <= n; i++) {
-            item = unquote(parts[i])
-            if (length(item) > 0) print item
-          }
+        if (substr(val, 1, 1) == "[") {
+          parse_inline_array_raw(extract_inline_bracket(val))
           exit
         }
-        if (val != "true" && val !~ /^\{/) {
-          item = unquote(val)
-          if (length(item) > 0) print item
+        uval = unquote(val)
+        if (uval != "true" && substr(uval, 1, 1) != "{" && length(uval) > 0) {
+          print uval
         }
         exit
       }
@@ -885,21 +1418,24 @@ _yaml_rnex_hooks_list_from_file() {
 _yaml_rnex_hook_commands_from_file() {
   _yrhc_f="$1"; _yrhc_hook="$2"
   [ -f "$_yrhc_f" ] || return 0
-  awk -v target_hook="$_yrhc_hook" "${_YAML_AWK_UNQUOTE}"'
+  # shellcheck disable=SC2016
+  LC_ALL=C awk -v target_hook="$_yrhc_hook" "${_YAML_AWK_UNQUOTE}"'
     BEGIN {
       in_hooks = 0
       in_hook_cmds = 0
     }
     {
-      match($0, /^[ \t]*/)
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/)
       indent = RLENGTH
-      trimmed = substr($0, indent + 1)
+      trimmed = substr(cl, indent + 1)
     }
-    trimmed ~ /^([#]|$)/ { next }
+    trimmed == "" { next }
 
     in_hook_cmds {
-      if (indent > target_indent || (indent == target_indent && trimmed ~ /^-([ \t]|$)/)) {
-        if (trimmed ~ /^-([ \t]|$)/) {
+      if (indent > target_indent || (indent == target_indent && is_seq_line(trimmed))) {
+        if (is_seq_line(trimmed)) {
           item = unquote(substr(trimmed, 2))
           if (length(item) > 0) print item
         }
@@ -914,7 +1450,7 @@ _yaml_rnex_hook_commands_from_file() {
       next
     }
 
-    indent == 0 && trimmed ~ /^[a-zA-Z0-9_.-]+:/ {
+    indent == 0 && !is_seq_line(trimmed) && find_colon(trimmed) > 0 {
       in_hooks = 0
       next
     }
@@ -925,26 +1461,16 @@ _yaml_rnex_hook_commands_from_file() {
     }
 
     in_hooks {
-      k = trimmed
-      sub(/:.*/, "", k)
-      gsub(/^["\047]|["\047]$/, "", k)
-      gsub(/[[:space:]]/, "", k)
-      if (k == target_hook && trimmed ~ /:[ \t]*/) {
+      cp = find_colon(trimmed)
+      if (cp > 0 && unquote_val(substr(trimmed, 1, cp - 1)) == target_hook) {
         target_indent = indent
-        val = trimmed
-        sub(/^[^:]*:[ \t]*/, "", val)
-        if (val ~ /^(#.*)?$/) {
+        val = trim(substr(trimmed, cp + 1))
+        if (val == "") {
           in_hook_cmds = 1
           next
         }
-        if (val ~ /^\[/) {
-          sub(/^\[/, "", val)
-          sub(/\][ \t]*(#.*)?$/, "", val)
-          n = split(val, parts, ",")
-          for (i = 1; i <= n; i++) {
-            item = unquote(parts[i])
-            if (length(item) > 0) print item
-          }
+        if (substr(val, 1, 1) == "[") {
+          parse_inline_array_raw(extract_inline_bracket(val))
           next
         }
         item = unquote(val)
@@ -1064,7 +1590,7 @@ _yaml_plugin_get_from_file() {
 #   2. rnex.yaml        ($NEXUS_CONFIG or $WORKSPACE_YAML)
 #   3. <resolved_plugin_dir>/plugin.yaml (config_defaults.<key>)
 #
-# @param $1 plugin_name Target plugin name (e.g. "claude", "copilot").
+# @param $1 plugin_name Target plugin name (e.g. "my-plugin").
 # @param $2 key_name    Property key name (e.g. "path", "wiki_dir", "enabled").
 # @returns 0 and value string if resolved; 1 if unset/not found.
 # @pure Read-only configuration query.
@@ -1106,18 +1632,28 @@ yaml_get_plugin_config() {
     fi
 
     if [ -n "$_ygpc_pdir" ] && [ -f "$_ygpc_pdir/plugin.yaml" ]; then
-      _def_val="$(awk -v k="$_ygpc_key" '
-        /^config_defaults:[ ]*$/ || /^config_defaults:[ ]*#/ { in_c=1; next }
-        in_c && /^[^ #]/ { exit }
-        in_c && ($0 ~ ("^[ ]*" k ":")) {
-          line = $0
-          sub(/^[ ]*[a-zA-Z0-9_.-]+:[ ]*/, "", line)
-          sub(/[ ]*#.*/, "", line)
-          sub(/^[ ]+/, "", line)
-          sub(/[ \t\r]+$/, "", line)
-          gsub(/^["\047]|["\047]$/, "", line)
-          print line
-          exit
+      # shellcheck disable=SC2016
+      _def_val="$(LC_ALL=C _YGPC_K="$_ygpc_key" awk "${_RNEX_YAML_AWK_LEX}"'
+        BEGIN { k = ENVIRON["_YGPC_K"]; in_c = 0 }
+        {
+          cl = strip_comment($0)
+          if (cl == "") next
+          match(cl, /^[ \t]*/); ind = RLENGTH; tr = substr(cl, ind + 1)
+          if (tr == "") next
+          if (ind == 0 && !is_seq_line(tr)) {
+            cp = find_colon(tr)
+            in_c = (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == "config_defaults") ? 1 : 0
+            next
+          }
+          if (!in_c || is_seq_line(tr)) next
+          cp = find_colon(tr)
+          if (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == k) {
+            rhs = trim(substr(tr, cp + 1))
+            if (substr(rhs, 1, 1) != "{" && substr(rhs, 1, 1) != "[") {
+              print unquote_val(rhs)
+            }
+            exit
+          }
         }
       ' "$_ygpc_pdir/plugin.yaml")"
       if [ -n "$_def_val" ]; then
@@ -1252,27 +1788,21 @@ _yaml_parse_plugin_list_from_file() {
       sub(/^[^:]*:[ \t]*/, "", val)
 
       # Check for inline flow array: [ ... ]
-      if (val ~ /^\[/) {
-        # Strip trailing comment after the closing bracket if present
-        sub(/\][^\]]*$/, "]", val)
-        if (val ~ /^\[.*\]$/) {
-          inner = substr(val, 2, length(val) - 2)
-          parse_inline_array(inner)
-          exit
-        }
+      if (substr(val, 1, 1) == "[") {
+        parse_inline_array(extract_inline_bracket(val))
+        exit
       }
 
       # Strip inline comment and whitespace to check if empty
-      v_clean = val
-      sub(/[ \t]*#.*$/, "", v_clean)
-      sub(/^[ \t]+/, "", v_clean)
-      sub(/[ \t]+$/, "", v_clean)
+      v_clean = trim(strip_comment(val))
 
       if (v_clean == "") {
         # Key line has no inline value -> enter block sequence mode
         in_list = 1
         key_indent = indent
         next
+      } else if (v_clean == "null" || v_clean == "~") {
+        exit
       } else {
         # Single scalar value on the same line
         item = clean_item(v_clean)
@@ -1292,9 +1822,10 @@ _yaml_parse_plugin_list_from_file() {
 #   2. rnex.yaml        ($NEXUS_CONFIG or $WORKSPACE_YAML)
 #   3. plugins/<plugin_name>/plugin.yaml (config_defaults.<key>)
 #
-# Evaluates sources in priority order and emits the first non-empty list of items.
+# Evaluates sources in priority order; an explicitly declared list (including `[]`)
+# overrides lower-precedence sources instead of falling back to defaults.
 #
-# @param $1 plugin_name Target plugin name (e.g. "copilot").
+# @param $1 plugin_name Target plugin name (e.g. "my-plugin").
 # @param $2 key_name    Property key name (e.g. "sources").
 # @returns 0 and newline-delimited items if resolved; 1 if unset/not found.
 # @pure Read-only configuration query.
@@ -1308,21 +1839,17 @@ yaml_get_plugin_list() {
   _ygpl_main="${NEXUS_CONFIG:-$_wy}"
 
   # 1. Query $NEXUS_LOCAL_CONFIG (.local.rnex.yaml) first.
-  if [ -f "$_ygpl_local" ]; then
+  if [ -f "$_ygpl_local" ] && rnex_yaml_has_path "$_ygpl_local" "plugins" "$_ygpl_plugin" "$_ygpl_key" 2>/dev/null; then
     _ygpl_out="$(_yaml_parse_plugin_list_from_file "$_ygpl_local" "$_ygpl_plugin" "$_ygpl_key")"
-    if [ -n "$_ygpl_out" ]; then
-      printf '%s\n' "$_ygpl_out"
-      return 0
-    fi
+    [ -z "$_ygpl_out" ] || printf '%s\n' "$_ygpl_out"
+    return 0
   fi
 
   # 2. Otherwise query $NEXUS_CONFIG (rnex.yaml).
-  if [ -f "$_ygpl_main" ]; then
+  if [ -f "$_ygpl_main" ] && rnex_yaml_has_path "$_ygpl_main" "plugins" "$_ygpl_plugin" "$_ygpl_key" 2>/dev/null; then
     _ygpl_out="$(_yaml_parse_plugin_list_from_file "$_ygpl_main" "$_ygpl_plugin" "$_ygpl_key")"
-    if [ -n "$_ygpl_out" ]; then
-      printf '%s\n' "$_ygpl_out"
-      return 0
-    fi
+    [ -z "$_ygpl_out" ] || printf '%s\n' "$_ygpl_out"
+    return 0
   fi
 
   # 3. Otherwise fall back to resolved plugin.yaml under config_defaults:
@@ -1496,13 +2023,64 @@ _yaml_audit_config_file() {
   ' "$_yacf_f"
 }
 
+# Collect plugin-declared `deprecated_top_level_keys` mappings across available plugins.
+# Emits `<deprecated_key>|<plugin_name>|<target_path>` lines without hardcoding any plugin in core.
+_yaml_collect_plugin_deprecated_keys() {
+  _ycpdk_dirs=""
+  if command -v list_all_available_plugin_dirs >/dev/null 2>&1; then
+    _ycpdk_dirs="$(list_all_available_plugin_dirs 2>/dev/null || true)"
+  else
+    _ycpdk_pdir="${RNEX_PLUGINS_DIR:-${PLUGINS_DIR:-}}"
+    if [ -n "$_ycpdk_pdir" ] && [ -d "$_ycpdk_pdir" ]; then
+      for _ycpdk_d in "$_ycpdk_pdir"/*; do
+        [ -d "$_ycpdk_d" ] || continue
+        _ycpdk_dirs="${_ycpdk_dirs}${_ycpdk_dirs:+
+}${_ycpdk_d}"
+      done
+    fi
+  fi
+  [ -n "$_ycpdk_dirs" ] || return 0
+  while IFS= read -r _ycpdk_dir || [ -n "$_ycpdk_dir" ]; do
+    [ -n "$_ycpdk_dir" ] && [ -f "$_ycpdk_dir/plugin.yaml" ] || continue
+    _ycpdk_pname="$(basename -- "$_ycpdk_dir")"
+    # shellcheck disable=SC2016
+    LC_ALL=C _YCPDK_P="$_ycpdk_pname" awk "${_RNEX_YAML_AWK_LEX}"'
+      BEGIN { pname = ENVIRON["_YCPDK_P"]; in_dep = 0; dep_ind = -1 }
+      {
+        cl = strip_comment($0)
+        if (cl == "") next
+        match(cl, /^[ \t]*/); ind = RLENGTH; tr = substr(cl, ind + 1)
+        if (tr == "") next
+        if (ind == 0 && !is_seq_line(tr)) {
+          cp = find_colon(tr)
+          in_dep = (cp > 0 && unquote_val(substr(tr, 1, cp - 1)) == "deprecated_top_level_keys") ? 1 : 0
+          dep_ind = -1
+          next
+        }
+        if (!in_dep || is_seq_line(tr)) next
+        if (dep_ind == -1) dep_ind = ind
+        if (ind == dep_ind) {
+          cp = find_colon(tr)
+          if (cp > 0) {
+            dk = unquote_val(substr(tr, 1, cp - 1))
+            dv = unquote_val(substr(tr, cp + 1))
+            if (length(dk) > 0 && length(dv) > 0) printf "%s|%s|%s\n", dk, pname, dv
+          }
+        }
+      }
+    ' "$_ycpdk_dir/plugin.yaml" 2>/dev/null || true
+  done <<EOF_YCPDK
+$_ycpdk_dirs
+EOF_YCPDK
+}
+
 # ==============================================================================
 # yaml_check_deprecated_manifest_keys
 # ==============================================================================
 # Fail-Fast manifest schema audit detecting removed top-level workspace keys
-# (`codeWorkspace`, legacy `code_workspace`, and `version`) in `rnex.yaml` and
-# `.local.rnex.yaml`. Emits actionable migration diagnostics and returns 1 when
-# any removed key is present.
+# (`version` and any keys declared via plugin `deprecated_top_level_keys`) in
+# `rnex.yaml` and `.local.rnex.yaml`. Emits actionable migration diagnostics and
+# returns 1 when any removed key is present.
 #
 # @returns 0 if no removed top-level keys exist; 1 if any removed key is found.
 # @sideEffects Writes non-suppressible migration errors via log_err (stderr).
@@ -1510,33 +2088,46 @@ _yaml_audit_config_file() {
 yaml_check_deprecated_manifest_keys() {
   _yaml_resolve_files
   _ycd_err=0
+  _ycd_plugin_map="$(_yaml_collect_plugin_deprecated_keys 2>/dev/null || true)"
   for _ycd_file in "${NEXUS_CONFIG:-$_wy}" "${NEXUS_LOCAL_CONFIG:-$_wly}"; do
     [ -f "$_ycd_file" ] || continue
-    _ycd_name="$(basename "$_ycd_file")"
-    _ycd_hits="$(LC_ALL=C awk '
-      /^[ \t]*#/ || /^[ \t]*$/ { next }
-      {
-        match($0, /^[ \t]*/)
-        indent = RLENGTH
-        trimmed = substr($0, indent + 1)
+    _ycd_name="$(basename -- "$_ycd_file")"
+    # shellcheck disable=SC2016
+    _ycd_hits="$(LC_ALL=C _YCD_PMAP="$_ycd_plugin_map" awk "${_RNEX_YAML_AWK_LEX}"'
+      BEGIN {
+        n = split(ENVIRON["_YCD_PMAP"], rows, "\n")
+        for (i = 1; i <= n; i++) {
+          if (rows[i] == "") continue
+          split(rows[i], cols, "|")
+          if (cols[1] != "") {
+            dep_owner[cols[1]] = cols[2]
+            dep_target[cols[1]] = cols[3]
+          }
+        }
       }
-      indent == 0 && trimmed ~ /^["\047]?(codeWorkspace|code_workspace|version)["\047]?[ \t]*:/ {
-        k = trimmed
-        sub(/:.*/, "", k)
-        gsub(/^["\047]|["\047]$/, "", k)
-        printf "%d|%s\n", NR, k
+      {
+        cl = strip_comment($0)
+        if (cl == "" || substr(cl, 1, 1) ~ /[ \t]/) next
+        cp = find_colon(cl)
+        if (cp <= 0) next
+        k = unquote_val(substr(cl, 1, cp - 1))
+        if (k == "version") {
+          printf "%d|%s||\n", NR, k
+        } else if (k in dep_target) {
+          printf "%d|%s|%s|%s\n", NR, k, dep_owner[k], dep_target[k]
+        }
       }
     ' "$_ycd_file" 2>/dev/null || true)"
     [ -n "$_ycd_hits" ] || continue
 
-    while IFS='|' read -r _ycd_line _ycd_key; do
+    while IFS='|' read -r _ycd_line _ycd_key _ycd_owner _ycd_target; do
       [ -n "$_ycd_key" ] || continue
       case "$_ycd_key" in
         version)
           log_err "Removed top-level key 'version:' at ${_ycd_name}:${_ycd_line} — top-level 'version' is no longer used in ${_ycd_name}; please remove it."
           ;;
         *)
-          log_err "Removed top-level key '${_ycd_key}:' at ${_ycd_name}:${_ycd_line} — migrate VS Code workspace configuration under 'plugins.vscode.codeWorkspace' (e.g., plugins -> vscode -> codeWorkspace)."
+          log_err "Removed top-level key '${_ycd_key}:' at ${_ycd_name}:${_ycd_line} — migrate configuration under '${_ycd_target}' (declared by plugin '${_ycd_owner}')."
           ;;
       esac
       _ycd_err=1
@@ -1747,7 +2338,8 @@ _yaml_plugin_hooks_list_from_file() {
 _yaml_plugin_hook_commands_from_file() {
   _yphc_f="$1"; _yphc_plugin="$2"; _yphc_event="$3"
   [ -f "$_yphc_f" ] || return 0
-  awk -v plugin="$_yphc_plugin" -v target_event="$_yphc_event" "${_YAML_AWK_UNQUOTE}"'
+  # shellcheck disable=SC2016
+  LC_ALL=C awk -v plugin="$_yphc_plugin" -v target_event="$_yphc_event" "${_YAML_AWK_UNQUOTE}"'
     /^plugins:[ \t]*(#.*)?$/ {
       in_plugins = 1
       in_plugin = 0
@@ -1758,14 +2350,16 @@ _yaml_plugin_hook_commands_from_file() {
     in_plugins && /^[^ \t#]/ { in_plugins = 0; in_plugin = 0; in_hooks = 0; in_cmds = 0; next }
     !in_plugins { next }
     {
-      match($0, /^[ \t]*/)
+      cl = strip_comment($0)
+      if (cl == "") next
+      match(cl, /^[ \t]*/)
       indent = RLENGTH
-      trimmed = substr($0, indent + 1)
+      trimmed = substr(cl, indent + 1)
     }
-    trimmed ~ /^([#]|$)/ { next }
+    trimmed == "" { next }
     in_cmds {
-      if (indent > event_indent || (indent == event_indent && trimmed ~ /^-([ \t]|$)/)) {
-        if (trimmed ~ /^-([ \t]|$)/) {
+      if (indent > event_indent || (indent == event_indent && is_seq_line(trimmed))) {
+        if (is_seq_line(trimmed)) {
           item = unquote(substr(trimmed, 2))
           if (length(item) > 0) print item
         }
@@ -1776,53 +2370,40 @@ _yaml_plugin_hook_commands_from_file() {
     in_hooks && (indent <= hooks_indent) { in_hooks = 0 }
     in_plugin && (indent <= plugin_indent) { in_plugin = 0; in_hooks = 0 }
     !in_plugin {
-      k = trimmed
-      sub(/:.*/, "", k)
-      gsub(/^["\047]|["\047]$/, "", k)
-      gsub(/[[:space:]]/, "", k)
-      if (k == plugin && trimmed ~ /:[ \t]*(#.*)?$/) {
+      cp = find_colon(trimmed)
+      if (cp > 0 && unquote_val(substr(trimmed, 1, cp - 1)) == plugin && trim(substr(trimmed, cp + 1)) == "") {
         in_plugin = 1
         plugin_indent = indent
       }
       next
     }
     in_plugin && !in_hooks && (indent > plugin_indent) {
-      k = trimmed
-      sub(/:.*/, "", k)
-      gsub(/^["\047]|["\047]$/, "", k)
-      gsub(/[[:space:]]/, "", k)
-      if (k == "hooks" && trimmed ~ /:[ \t]*(#.*)?$/) {
+      cp = find_colon(trimmed)
+      if (cp > 0 && unquote_val(substr(trimmed, 1, cp - 1)) == "hooks" && trim(substr(trimmed, cp + 1)) == "") {
         in_hooks = 1
         hooks_indent = indent
       }
       next
     }
     in_hooks && (indent > hooks_indent) {
-      k = trimmed
-      sub(/:.*/, "", k)
-      gsub(/^["\047]|["\047]$/, "", k)
-      gsub(/[[:space:]]/, "", k)
-      if ((k == target_event || tolower(k) == tolower(target_event)) && trimmed ~ /:[ \t]*/) {
-        event_indent = indent
-        val = trimmed
-        sub(/^[^:]*:[ \t]*/, "", val)
-        if (val ~ /^(#.*)?$/) {
-          in_cmds = 1
-          next
-        }
-        if (val ~ /^\[/) {
-          sub(/^\[/, "", val)
-          sub(/\][ \t]*(#.*)?$/, "", val)
-          n = split(val, parts, ",")
-          for (i = 1; i <= n; i++) {
-            item = unquote(parts[i])
-            if (length(item) > 0) print item
+      cp = find_colon(trimmed)
+      if (cp > 0) {
+        k = unquote_val(substr(trimmed, 1, cp - 1))
+        if (k == target_event || tolower(k) == tolower(target_event)) {
+          event_indent = indent
+          val = trim(substr(trimmed, cp + 1))
+          if (val == "") {
+            in_cmds = 1
+            next
           }
+          if (substr(val, 1, 1) == "[") {
+            parse_inline_array_raw(extract_inline_bracket(val))
+            next
+          }
+          item = unquote(val)
+          if (length(item) > 0 && item != "false" && item != "none" && item != "off" && item != "0" && item != "{}") print item
           next
         }
-        item = unquote(val)
-        if (length(item) > 0 && item != "false" && item != "none" && item != "off" && item != "0" && item != "{}") print item
-        next
       }
     }
   ' "$_yphc_f"
@@ -1929,71 +2510,98 @@ _yaml_plugin_set_in_file() {
   _yaml_section_set "$1" "plugins" "$2" "$3" "$4"
 }
 
-yaml_plugin_set_local() {
-  _ensure_local_yaml_file "plugins"
-  _yaml_plugin_set_in_file "$WORKSPACE_LOCAL_YAML" "$1" "$2" "$3"
+_yaml_plugin_set_local_locked() {
+  _ensure_local_yaml_file_unlocked "plugins" || return 1
+  _yaml_section_set_unlocked "$WORKSPACE_LOCAL_YAML" "plugins" "$1" "$2" "$3"
 }
 
-yaml_enable_plugin() {
+yaml_plugin_set_local() {
+  _yaml_with_lock "$WORKSPACE_LOCAL_YAML" _yaml_plugin_set_local_locked "$1" "$2" "$3"
+}
+
+_yaml_enable_plugin_unlocked() {
   _name="$1"
   _target_file="${2:-$WORKSPACE_YAML}"
-  if [ ! -f "$_target_file" ]; then
-    printf 'plugins:\n' > "$_target_file"
-  elif ! grep -q '^plugins:' "$_target_file" 2>/dev/null; then
-    printf '\nplugins:\n' >> "$_target_file"
-  fi
+  _target_dir="$(dirname -- "$_target_file")"
   if ! _yaml_list_plugins_from_file "$_target_file" | grep -Fxq -- "$_name" 2>/dev/null; then
-    _pdir="$(find_plugin_dir "$_name" 2>/dev/null || true)"
+    _pdir=""
+    if command -v find_plugin_dir >/dev/null 2>&1; then
+      _pdir="$(find_plugin_dir "$_name" 2>/dev/null || true)"
+    fi
     _cfg_lines=""
     if [ -n "$_pdir" ] && [ -f "$_pdir/plugin.yaml" ]; then
       _cfg_lines="$(plugin_config_default_lines "$_pdir/plugin.yaml")"
     fi
 
-    _tmp="$(mktemp)"
+    _name_fmt="$(_yaml_format_scalar "$_name")"
+    _tmp="$(rnex_mktemp_in "$_target_dir" ".rnex_yaml")" || return 1
+    if [ ! -s "$_target_file" ]; then
+      if [ -n "$_cfg_lines" ]; then
+        printf 'plugins:\n  %s:\n%s\n' "$_name_fmt" "$_cfg_lines" > "$_tmp"
+      else
+        printf 'plugins:\n  %s: {}\n' "$_name_fmt" > "$_tmp"
+      fi
+      rnex_atomic_write_file "$_target_file" "$_tmp"
+      return $?
+    fi
+
+    _cfg_tmp=""
     if [ -n "$_cfg_lines" ]; then
-      _cfg_tmp="$(mktemp)"
+      _cfg_tmp="$(rnex_mktemp_in "$_target_dir" ".rnex_cfg")" || { rm -f "$_tmp"; return 1; }
       printf '%s\n' "$_cfg_lines" > "$_cfg_tmp"
-      awk -v name="$_name" -v cfg_file="$_cfg_tmp" '
-        /^plugins:[ ]*$/ || /^plugins:[ ]*#/ {
-          print
-          printf "  %s:\n", name
-          while ((getline line < cfg_file) > 0) print line
-          close(cfg_file)
-          added=1
-          next
+    fi
+    # shellcheck disable=SC2016
+    if LC_ALL=C _YEP_NAME="$_name_fmt" _YEP_CFG="$_cfg_tmp" awk "${_RNEX_YAML_AWK_LEX}"'
+      BEGIN { name = ENVIRON["_YEP_NAME"]; cfg_file = ENVIRON["_YEP_CFG"]; added = 0 }
+      !added {
+        cl = strip_comment($0)
+        if (cl != "" && substr(cl, 1, 1) !~ /[ \t]/) {
+          cp = find_colon(cl)
+          if (cp > 0 && unquote_val(substr(cl, 1, cp - 1)) == "plugins") {
+            pv = tolower(trim(substr(cl, cp + 1)))
+            if (pv == "" || pv == "{}" || pv == "[]" || pv == "null" || pv == "~") {
+              print "plugins:"
+              if (cfg_file != "") {
+                printf "  %s:\n", name
+                while ((getline line < cfg_file) > 0) print line
+                close(cfg_file)
+              } else {
+                printf "  %s: {}\n", name
+              }
+              added = 1
+              next
+            }
+          }
         }
-        { print }
-        END {
-          if (!added) {
-            printf "plugins:\n  %s:\n", name
+      }
+      { print }
+      END {
+        if (!added) {
+          printf "\nplugins:\n"
+          if (cfg_file != "") {
+            printf "  %s:\n", name
             while ((getline line < cfg_file) > 0) print line
             close(cfg_file)
+          } else {
+            printf "  %s: {}\n", name
           }
         }
-      ' "$_target_file" > "$_tmp"
-      rm -f "$_cfg_tmp"
-      mv "$_tmp" "$_target_file"
-    else
-      awk -v name="$_name" '
-        /^plugins:[ ]*$/ || /^plugins:[ ]*#/ {
-          print
-          printf "  %s: {}\n", name
-          added=1
-          next
-        }
-        { print }
-        END {
-          if (!added) {
-            printf "plugins:\n  %s: {}\n", name
-          }
-        }
-      ' "$_target_file" > "$_tmp" && mv "$_tmp" "$_target_file"
+      }
+    ' "$_target_file" > "$_tmp"; then
+      [ -n "$_cfg_tmp" ] && rm -f "$_cfg_tmp"
+      rnex_atomic_write_file "$_target_file" "$_tmp"
+      return $?
     fi
-  else
-    if [ -f "$_target_file" ]; then
-      _yaml_plugin_set_in_file "$_target_file" "$_name" "enabled" "true"
-    fi
+    [ -n "$_cfg_tmp" ] && rm -f "$_cfg_tmp"
+    rm -f "$_tmp"
+    return 1
+  elif [ -f "$_target_file" ]; then
+    _yaml_section_set_unlocked "$_target_file" "plugins" "$_name" "enabled" "true"
   fi
+}
+
+yaml_enable_plugin() {
+  _yaml_with_lock "${2:-$WORKSPACE_YAML}" _yaml_enable_plugin_unlocked "$1" "${2:-$WORKSPACE_YAML}"
 }
 
 _yaml_disable_plugin_in_file() {
@@ -2002,8 +2610,8 @@ _yaml_disable_plugin_in_file() {
 
 yaml_disable_plugin() {
   _name="$1"
-  _yaml_disable_plugin_in_file "$WORKSPACE_YAML" "$_name"
-  _yaml_disable_plugin_in_file "$WORKSPACE_LOCAL_YAML" "$_name"
+  _yaml_with_lock "$WORKSPACE_YAML" _yaml_disable_plugin_in_file "$WORKSPACE_YAML" "$_name" || return 1
+  _yaml_with_lock "$WORKSPACE_LOCAL_YAML" _yaml_disable_plugin_in_file "$WORKSPACE_LOCAL_YAML" "$_name"
 }
 
 # ---- Repository Configuration Operations -----------------------------------
@@ -2125,23 +2733,18 @@ _yaml_parse_plugin_default_from_manifest() {
       val = trimmed
       sub(/^[^:]*:[ \t]*/, "", val)
 
-      if (val ~ /^\[/) {
-        sub(/\][^\]]*$/, "]", val)
-        if (val ~ /^\[.*\]$/) {
-          inner = substr(val, 2, length(val) - 2)
-          parse_inline_array(inner)
-          exit
-        }
+      if (substr(val, 1, 1) == "[") {
+        parse_inline_array(extract_inline_bracket(val))
+        exit
       }
 
-      v_clean = val
-      sub(/[ \t]*#.*$/, "", v_clean)
-      sub(/^[ \t]+/, "", v_clean)
-      sub(/[ \t]+$/, "", v_clean)
+      v_clean = trim(strip_comment(val))
 
       if (v_clean == "") {
         in_list = 1
         next
+      } else if (v_clean == "null" || v_clean == "~") {
+        exit
       } else {
         item = clean_item(v_clean)
         if (length(item) > 0) print item
@@ -2152,7 +2755,7 @@ _yaml_parse_plugin_default_from_manifest() {
 }
 
 # Add a new repository entry under 'repos:' in the main workspace configuration (rnex.yaml).
-yaml_add_repo() {
+_yaml_add_repo_unlocked() {
   _name="$1"; _url="$2"; _enabled="${3:-true}"; _readonly="${4:-false}"; _branch="${5:-}"
   if command -v rnex_validate_safe_identifier >/dev/null 2>&1; then
     rnex_validate_safe_identifier "$_name" || { log_err "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"; return 1; }
@@ -2166,32 +2769,71 @@ yaml_add_repo() {
   fi
   _yaml_validate_scalar "$_url" || { log_err "Unsafe newline in repository URL"; return 1; }
   _yaml_validate_scalar "$_branch" || { log_err "Unsafe newline in repository branch"; return 1; }
+  _name_fmt="$(_yaml_format_scalar "$_name")"
   _url_fmt="$(_yaml_format_scalar "$_url")"
   _branch_fmt=""
   [ -n "$_branch" ] && _branch_fmt="$(_yaml_format_scalar "$_branch")"
-  if ! grep -q '^repos:' "$WORKSPACE_YAML" 2>/dev/null; then
-    printf '\nrepos:\n' >> "$WORKSPACE_YAML"
-  fi
+
   _tmp="$(rnex_mktemp_in "$(dirname -- "$WORKSPACE_YAML")" ".rnex_yaml")" || return 1
-  _YAR_NAME="$_name" _YAR_URL="$_url_fmt" _YAR_EN="$_enabled" _YAR_RO="$_readonly" _YAR_BR="$_branch_fmt" awk '
+  if [ ! -s "$WORKSPACE_YAML" ]; then
+    {
+      printf 'repos:\n  %s:\n    url: %s\n' "$_name_fmt" "$_url_fmt"
+      [ "$_enabled" = "false" ] && printf '    enabled: false\n'
+      [ "$_readonly" = "true" ] && printf '    readonly: true\n'
+      [ -n "$_branch_fmt" ] && printf '    branch: %s\n' "$_branch_fmt"
+    } > "$_tmp" && rnex_atomic_write_file "$WORKSPACE_YAML" "$_tmp"
+    return $?
+  fi
+
+  # shellcheck disable=SC2016
+  if LC_ALL=C _YAR_NAME="$_name_fmt" _YAR_URL="$_url_fmt" _YAR_EN="$_enabled" _YAR_RO="$_readonly" _YAR_BR="$_branch_fmt" \
+    awk "${_RNEX_YAML_AWK_LEX}"'
     BEGIN {
       name = ENVIRON["_YAR_NAME"]
       url = ENVIRON["_YAR_URL"]
       en = ENVIRON["_YAR_EN"]
       ro = ENVIRON["_YAR_RO"]
       br = ENVIRON["_YAR_BR"]
+      added = 0
     }
-    !added && /^repos:[ ]*(\{\})?[ ]*(#.*)?$/ {
-      printf "repos:\n"
+    function print_entry() {
       printf "  %s:\n    url: %s\n", name, url
       if (en == "false") printf "    enabled: false\n"
       if (ro == "true") printf "    readonly: true\n"
       if (br != "") printf "    branch: %s\n", br
-      added = 1
-      next
+    }
+    !added {
+      cl = strip_comment($0)
+      if (cl != "" && substr(cl, 1, 1) !~ /[ \t]/) {
+        cp = find_colon(cl)
+        if (cp > 0 && unquote_val(substr(cl, 1, cp - 1)) == "repos") {
+          pv = tolower(trim(substr(cl, cp + 1)))
+          if (pv == "" || pv == "{}" || pv == "[]" || pv == "null" || pv == "~") {
+            print "repos:"
+            print_entry()
+            added = 1
+            next
+          }
+        }
+      }
     }
     { print }
-  ' "$WORKSPACE_YAML" > "$_tmp" && rnex_atomic_write_file "$WORKSPACE_YAML" "$_tmp"
+    END {
+      if (!added) {
+        printf "\nrepos:\n"
+        print_entry()
+      }
+    }
+  ' "$WORKSPACE_YAML" > "$_tmp"; then
+    rnex_atomic_write_file "$WORKSPACE_YAML" "$_tmp"
+    return $?
+  fi
+  rm -f "$_tmp"
+  return 1
+}
+
+yaml_add_repo() {
+  _yaml_with_lock "$WORKSPACE_YAML" _yaml_add_repo_unlocked "$@"
 }
 
 _yaml_remove_repo_from_file() {
@@ -2201,8 +2843,8 @@ _yaml_remove_repo_from_file() {
 # Remove a repository entry from both rnex.yaml and .local.rnex.yaml.
 yaml_remove_repo() {
   _name="$1"
-  _yaml_remove_repo_from_file "$WORKSPACE_YAML" "$_name"
-  _yaml_remove_repo_from_file "$WORKSPACE_LOCAL_YAML" "$_name"
+  _yaml_with_lock "$WORKSPACE_YAML" _yaml_remove_repo_from_file "$WORKSPACE_YAML" "$_name" || return 1
+  _yaml_with_lock "$WORKSPACE_LOCAL_YAML" _yaml_remove_repo_from_file "$WORKSPACE_LOCAL_YAML" "$_name"
 }
 
 _yaml_set_in_file() {
@@ -2214,10 +2856,14 @@ yaml_set() {
   _yaml_set_in_file "$WORKSPACE_YAML" "$1" "$2" "$3"
 }
 
+_yaml_set_local_locked() {
+  _ensure_local_yaml_file_unlocked "repos" || return 1
+  _yaml_section_set_unlocked "$WORKSPACE_LOCAL_YAML" "repos" "$1" "$2" "$3"
+}
+
 # Set a field value for a repo in local machine config (.local.rnex.yaml).
 yaml_set_local() {
-  _ensure_local_yaml_file "repos"
-  _yaml_set_in_file "$WORKSPACE_LOCAL_YAML" "$1" "$2" "$3"
+  _yaml_with_lock "$WORKSPACE_LOCAL_YAML" _yaml_set_local_locked "$1" "$2" "$3"
 }
 
 # ---- Top-Level Key Setters -------------------------------------------------
@@ -2231,8 +2877,8 @@ yaml_set_local() {
 # @param $2 key    Top-level property key name (alphanumeric, '_', '.', '-').
 # @param $3 value  Single-line scalar value string.
 # @returns 0 on success; 1 if file missing/unwritable or arguments invalid.
-# @sideEffects Atomically updates target YAML file via mktemp + mv when changed.
-_yaml_set_top_level_in_file() {
+# @sideEffects Atomically updates target YAML file in-dir while preserving permissions.
+_yaml_set_top_level_in_file_unlocked() {
   _file="$1"; _key="$2"; _val="$3"
   [ -f "$_file" ] && [ -w "$_file" ] || return 1
 
@@ -2245,7 +2891,7 @@ _yaml_set_top_level_in_file() {
 "*) return 1 ;;
   esac
 
-  _tmp="$(mktemp)" || return 1
+  _tmp="$(rnex_mktemp_in "$(dirname -- "$_file")" ".rnex_yaml")" || return 1
   _yst_ok=0
   if awk -v pat="^${_key}[ \t]*:" 'BEGIN { f = 0 } $0 ~ pat { f = 1; exit } END { exit !f }' "$_file" 2>/dev/null; then
     if _YST_VAL="$_val" awk -v key="$_key" '
@@ -2280,7 +2926,8 @@ _yaml_set_top_level_in_file() {
 
   if [ "$_yst_ok" -eq 1 ]; then
     if ! cmp -s "$_file" "$_tmp"; then
-      mv "$_tmp" "$_file"
+      rnex_atomic_write_file "$_file" "$_tmp"
+      return $?
     else
       rm -f "$_tmp"
     fi
@@ -2289,6 +2936,10 @@ _yaml_set_top_level_in_file() {
 
   rm -f "$_tmp"
   return 1
+}
+
+_yaml_set_top_level_in_file() {
+  _yaml_with_lock "$1" _yaml_set_top_level_in_file_unlocked "$@"
 }
 
 # Set or insert a top-level scalar property in team workspace config (rnex.yaml).
@@ -2308,111 +2959,6 @@ yaml_set_top_level() {
 #   Provide plugin-agnostic lexical helpers, nested key/path extraction, and
 #   pure POSIX YAML-to-JSON serialization consumed by lib/sdk.sh and plugins.
 # ==============================================================================
-
-# Shared POSIX awk lexical helpers (quote-aware comment stripping, mapping
-# colon lookup, scalar unquoting, and sequence indicator detection).
-# shellcheck disable=SC2016
-_RNEX_YAML_AWK_LEX='
-function trim(s) {
-  sub(/^[ \t]+/, "", s)
-  sub(/[ \t]+$/, "", s)
-  return s
-}
-
-function strip_comment(line,    len, i, c, prev, sq, dq) {
-  sub(/\r$/, "", line)
-  len = length(line); sq = 0; dq = 0; prev = ""
-  for (i = 1; i <= len; i++) {
-    c = substr(line, i, 1)
-    if (sq) {
-      if (c == "\047") {
-        if (substr(line, i + 1, 1) == "\047") { i++; prev = c; continue }
-        sq = 0
-      }
-    } else if (dq) {
-      if (c == "\\") { i++; prev = ""; continue }
-      if (c == "\"") dq = 0
-    } else {
-      if (c == "\047") sq = 1
-      else if (c == "\"") dq = 1
-      else if (c == "#" && (i == 1 || prev == " " || prev == "\t")) {
-        line = substr(line, 1, i - 1)
-        sub(/[ \t]+$/, "", line)
-        return line
-      }
-    }
-    prev = c
-  }
-  sub(/[ \t]+$/, "", line)
-  return line
-}
-
-# Locate top-level mapping colon outside quotes/brackets.
-# Returns >0 (1-based index), 0 (none), or -1 (unterminated quote).
-function find_colon(s,    len, i, c, nxt, sq, dq, bd, kd, cq) {
-  len = length(s); sq = 0; dq = 0; bd = 0; kd = 0; cq = 0
-  for (i = 1; i <= len; i++) {
-    c = substr(s, i, 1)
-    if (sq) {
-      if (c == "\047") {
-        if (substr(s, i + 1, 1) == "\047") { i++; continue }
-        sq = 0; if (bd == 0 && kd == 0) cq = 1
-      }
-    } else if (dq) {
-      if (c == "\\") { i++; continue }
-      if (c == "\"") { dq = 0; if (bd == 0 && kd == 0) cq = 1 }
-    } else {
-      if (c == "\047") { sq = 1; cq = 0 }
-      else if (c == "\"") { dq = 1; cq = 0 }
-      else if (c == "{") { bd++; cq = 0 }
-      else if (c == "}") { bd--; cq = 0 }
-      else if (c == "[") { kd++; cq = 0 }
-      else if (c == "]") { kd--; cq = 0 }
-      else if (c == ":" && bd == 0 && kd == 0) {
-        nxt = substr(s, i + 1, 1)
-        if (nxt == "" || nxt == " " || nxt == "\t" || cq) return i
-        cq = 0
-      } else if (c != " " && c != "\t") { cq = 0 }
-    }
-  }
-  return (sq || dq) ? -1 : 0
-}
-
-function unquote_val(raw,    s, len, i, c, esc, out) {
-  s = trim(raw); len = length(s)
-  if (len >= 2 && substr(s, 1, 1) == "\"" && substr(s, len, 1) == "\"") {
-    out = ""
-    for (i = 2; i < len; i++) {
-      c = substr(s, i, 1)
-      if (c == "\\" && i < len - 1) {
-        i++; esc = substr(s, i, 1)
-        if (esc == "n") out = out "\n"
-        else if (esc == "t") out = out "\t"
-        else if (esc == "r") out = out "\r"
-        else out = out esc
-      } else out = out c
-    }
-    return out
-  }
-  if (len >= 2 && substr(s, 1, 1) == "\047" && substr(s, len, 1) == "\047") {
-    out = ""
-    for (i = 2; i < len; i++) {
-      c = substr(s, i, 1)
-      if (c == "\047" && substr(s, i + 1, 1) == "\047" && i < len - 1) { i++; out = out "\047" }
-      else out = out c
-    }
-    return out
-  }
-  return s
-}
-
-function is_seq_line(t,    c2) {
-  if (t == "-") return 1
-  if (substr(t, 1, 1) != "-") return 0
-  c2 = substr(t, 2, 1)
-  return (c2 == " " || c2 == "\t") ? 1 : 0
-}
-'
 
 # Shared nested key query/extraction engine for rnex_yaml_has_nested_key ("has")
 # and rnex_yaml_extract_nested_block ("extract"). Matches direct children of
@@ -2818,8 +3364,17 @@ function j_dquote(raw, ln,    n, inn, m, i, c, e, h, hv, o, ro) {
         if (length(h) != 4 || h !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) fail(ln, "invalid \\uXXXX escape")
         o = o "\\u" h
         hv = hex4_to_int(h)
-        if (hv >= 32 && hv <= 126) ro = ro sprintf("%c", hv)
-        else ro = ro "\\u" h
+        if (hv == 0) {
+          if (OUT_MODE == "seq_records") fail(ln, "NUL byte not allowed")
+        } else if (hv < 128) {
+          ro = ro sprintf("%c", hv)
+        } else if (hv < 2048) {
+          ro = ro sprintf("%c%c", 192 + int(hv / 64), 128 + (hv % 64))
+        } else if (hv < 55296 || hv > 57343) {
+          ro = ro sprintf("%c%c%c", 224 + int(hv / 4096), 128 + (int(hv / 64) % 64), 128 + (hv % 64))
+        } else {
+          ro = ro "\\u" h
+        }
         i += 4
       } else fail(ln, "unsupported escape " BS e)
     } else if (c == DQ) fail(ln, "unexpected quote in double-quoted string")
@@ -3112,7 +3667,7 @@ rnex_yaml_block_to_json() {
     _out="$(LC_ALL=C awk "${_RNEX_YAML_AWK_LEX}${_RNEX_YAML_AWK_TO_JSON}")"
     _rc=$?
     if [ "$_rc" -ne 0 ]; then
-      printf '%b[✗]%b %s\n' "${_R:-}" "${_NC:-}" "${_out:-Invalid YAML block}" >&2
+      printf '%s[✗]%s %s\n' "${_R:-}" "${_NC:-}" "${_out:-Invalid YAML block}" >&2
       exit 1
     fi
     printf '%s\n' "$_out"
@@ -3149,7 +3704,7 @@ rnex_yaml_seq_block_to_records() {
       awk "${_RNEX_YAML_AWK_LEX}${_RNEX_YAML_AWK_TO_JSON}")"
     _rc=$?
     if [ "$_rc" -ne 0 ]; then
-      printf '%b[✗]%b %s\n' "${_R:-}" "${_NC:-}" "${_out:-Invalid YAML sequence block}" >&2
+      printf '%s[✗]%s %s\n' "${_R:-}" "${_NC:-}" "${_out:-Invalid YAML sequence block}" >&2
       exit 1
     fi
     [ -n "$_out" ] && printf '%s\n' "$_out"
