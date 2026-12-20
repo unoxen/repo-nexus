@@ -176,6 +176,8 @@ rnex_mktemp_in() {
 _rnex_file_mode_octal() {
   _rfmo_path="$1"
   [ -f "$_rfmo_path" ] && [ ! -L "$_rfmo_path" ] || return 1
+  # POSIX find lacks -printf; only field $1 (symbolic mode bits) is parsed, never the filename.
+  # shellcheck disable=SC2012
   LC_ALL=C ls -ld -- "$_rfmo_path" 2>/dev/null | awk '
     NR == 1 && substr($1, 1, 1) == "-" {
       m = substr($1, 2, 9)
