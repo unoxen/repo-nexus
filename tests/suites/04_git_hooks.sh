@@ -1083,6 +1083,9 @@ cp -R "$DIR/lib" "$TEST_HOOK_AUDIT_WS/lib"
 cp -R "$DIR/templates" "$TEST_HOOK_AUDIT_WS/templates"
 cp -R "$DIR/skills" "$TEST_HOOK_AUDIT_WS/skills"
 mkdir -p "$TEST_HOOK_AUDIT_WS/plugins"
+if [ -d "$DIR/plugins" ]; then
+  cp -R "$DIR/plugins/." "$TEST_HOOK_AUDIT_WS/plugins/"
+fi
 
 (cd "$TEST_HOOK_AUDIT_WS" && ./rnex init -y "$TEST_HOOK_AUDIT_WS" >/dev/null)
 

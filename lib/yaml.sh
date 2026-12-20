@@ -182,6 +182,34 @@ function is_seq_line(t,    c2) {
   return (c2 == " " || c2 == "\t") ? 1 : 0
 }
 
+# Unquote a single-line command/hook scalar without turning \n/\t/\r into control chars.
+# Unescapes double-quoted escapes and doubled single quotes while keeping \n intact for shell eval.
+function unquote_cmd(raw,    s, len, i, c, esc, out) {
+  s = trim(raw); len = length(s)
+  if (len >= 2 && substr(s, 1, 1) == "\"" && substr(s, len, 1) == "\"") {
+    out = ""
+    for (i = 2; i < len; i++) {
+      c = substr(s, i, 1)
+      if (c == "\\" && i < len - 1) {
+        i++; esc = substr(s, i, 1)
+        if (esc == "\"" || esc == "\\") out = out esc
+        else out = out "\\" esc
+      } else out = out c
+    }
+    return out
+  }
+  if (len >= 2 && substr(s, 1, 1) == "\047" && substr(s, len, 1) == "\047") {
+    out = ""
+    for (i = 2; i < len; i++) {
+      c = substr(s, i, 1)
+      if (c == "\047" && substr(s, i + 1, 1) == "\047" && i < len - 1) { i++; out = out "\047" }
+      else out = out c
+    }
+    return out
+  }
+  return s
+}
+
 # Extract the body inside matching [...] outside quotes/escapes, ignoring trailing comments.
 function extract_inline_bracket(s,    len, i, c, sq, dq, kd) {
   s = trim(strip_comment(s))
@@ -238,7 +266,7 @@ function parse_inline_array_mode(str, strip_dotslash,    len, sq, dq, depth, st,
     if (c == "," && depth == 0) {
       seg = trim(substr(str, st, i - st)); st = i + 1
       if (seg == "") continue
-      item = trim(unquote_val(seg))
+      item = trim(strip_dotslash ? unquote_val(seg) : unquote_cmd(seg))
       if (strip_dotslash) sub(/^\.\//, "", item)
       if (length(item) > 0) print item
     }
@@ -288,11 +316,11 @@ function split_inline_array(str, out_arr, strip_dotslash,    len, sq, dq, depth,
 }
 '
 
-# Backward-compatible POSIX AWK unquote function (quote-aware, preserves '#' and quotes inside literals).
+# Backward-compatible POSIX AWK unquote function (quote-aware, preserves '#' and '\n' in shell cmds).
 # shellcheck disable=SC2016
 _YAML_AWK_UNQUOTE="$_RNEX_YAML_AWK_LEX"'
 function unquote(v) {
-  return trim(unquote_val(trim(strip_comment(v))))
+  return trim(unquote_cmd(trim(strip_comment(v))))
 }
 '
 
