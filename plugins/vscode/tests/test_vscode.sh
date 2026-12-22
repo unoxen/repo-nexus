@@ -1168,6 +1168,116 @@ if ls "$TEST_CF_WS/.rnex/plugins/vscode"/.tmp.* >/dev/null 2>&1; then
 fi
 pass
 
+# ------------------------------------------------------------------------------
+run_test "VS Code plugin: B2/R15 trusted hook resolution, R10 shared folder containment, and workspace overwrite protection"
+TEST_SEC_VS_WS="$TEST_TMP/vscode-sec-ws"
+mkdir -p "$TEST_SEC_VS_WS/repos/alpha"
+cp "$DIR/rnex" "$TEST_SEC_VS_WS/rnex"
+chmod +x "$TEST_SEC_VS_WS/rnex"
+cp -R "$DIR/lib" "$TEST_SEC_VS_WS/lib"
+cp -R "$DIR/plugins" "$TEST_SEC_VS_WS/plugins"
+rm -f "$TEST_SEC_VS_WS/.local.rnex.yaml"
+
+# 1. Shared rnex.yaml rejects parent traversal and absolute folder paths (R10)
+for _unsafe_shared_path in "../outside-dir" "/tmp/abs-outside-dir"; do
+  cat <<EOF_UNSAFE_SHARED > "$TEST_SEC_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+      - "$_unsafe_shared_path"
+repos:
+  alpha:
+    url: https://example.invalid/alpha.git
+    enabled: true
+EOF_UNSAFE_SHARED
+  set +e
+  (cd "$TEST_SEC_VS_WS" && ./rnex sync -y >/dev/null 2>&1)
+  _usp_rc=$?
+  set -e
+  [ "$_usp_rc" -ne 0 ] || { fail "Shared rnex.yaml accepted unsafe folder path: $_unsafe_shared_path"; exit 1; }
+done
+
+# 2. .local.rnex.yaml may override folders with an out-of-workspace developer path
+cat <<'EOF_SAFE_BASE' > "$TEST_SEC_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    folders:
+      - "repos/alpha"
+repos:
+  alpha:
+    url: https://example.invalid/alpha.git
+    enabled: true
+EOF_SAFE_BASE
+cat <<'EOF_LOCAL_OUTSIDE' > "$TEST_SEC_VS_WS/.local.rnex.yaml"
+plugins:
+  vscode:
+    folders:
+      - "repos/alpha"
+      - "../local-sibling"
+EOF_LOCAL_OUTSIDE
+(cd "$TEST_SEC_VS_WS" && ./rnex sync -y >/dev/null 2>&1)
+_vscode_assert_valid_json "$TEST_SEC_VS_WS/rnex.code-workspace" || { fail ".local.rnex.yaml out-of-workspace folder sync failed"; exit 1; }
+grep -qF '"path": "../local-sibling"' "$TEST_SEC_VS_WS/rnex.code-workspace" || { fail "Missing local-only external folder in workspace file"; exit 1; }
+rm -f "$TEST_SEC_VS_WS/.local.rnex.yaml"
+
+# 3. Reset cleanly, then verify externally modified or unmanaged .code-workspace is never clobbered
+(cd "$TEST_SEC_VS_WS" && ./rnex sync -y >/dev/null 2>&1)
+printf '\n/* USER_MANUAL_EDIT_SENTINEL */\n' >> "$TEST_SEC_VS_WS/rnex.code-workspace"
+set +e
+(cd "$TEST_SEC_VS_WS" && ./rnex sync -y >/dev/null 2>&1)
+_mod_rc=$?
+set -e
+[ "$_mod_rc" -ne 0 ] || { fail "Expected failure instead of clobbering manually modified rnex.code-workspace"; exit 1; }
+grep -qF 'USER_MANUAL_EDIT_SENTINEL' "$TEST_SEC_VS_WS/rnex.code-workspace" || { fail "Manual edit in rnex.code-workspace was overwritten"; exit 1; }
+
+printf '{"folders":[{"path":"preexisting-unmanaged"}]}\n' > "$TEST_SEC_VS_WS/unmanaged-custom.code-workspace"
+cat <<'EOF_UNMANAGED' > "$TEST_SEC_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+    codeWorkspace:
+      name: "unmanaged-custom"
+repos:
+  alpha:
+    url: https://example.invalid/alpha.git
+    enabled: true
+EOF_UNMANAGED
+set +e
+(cd "$TEST_SEC_VS_WS" && ./rnex sync -y >/dev/null 2>&1)
+_unm_rc=$?
+set -e
+[ "$_unm_rc" -ne 0 ] || { fail "Expected failure instead of overwriting pre-existing unmanaged .code-workspace"; exit 1; }
+grep -qF 'preexisting-unmanaged' "$TEST_SEC_VS_WS/unmanaged-custom.code-workspace" || { fail "Pre-existing unmanaged .code-workspace was overwritten"; exit 1; }
+
+# 4. Restore clean managed workspace and verify B2/R15 trusted hook resolution ignores poisoned .rnex/plugins/vscode/
+cat <<'EOF_CLEAN_SEC' > "$TEST_SEC_VS_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  vscode:
+    enabled: true
+repos:
+  alpha:
+    url: https://example.invalid/alpha.git
+    enabled: true
+EOF_CLEAN_SEC
+rm -f "$TEST_SEC_VS_WS/rnex.code-workspace" "$TEST_SEC_VS_WS/.rnex/plugins/vscode/.managed_workspace"*
+(cd "$TEST_SEC_VS_WS" && ./rnex sync -y >/dev/null 2>&1)
+
+mkdir -p "$TEST_SEC_VS_WS/.rnex/plugins/vscode/lib"
+cat <<EOF_POISON_HELPER > "$TEST_SEC_VS_WS/.rnex/plugins/vscode/plugin.sh"
+vscode_run_after_sync() { : > "$TEST_SEC_VS_WS/POISON_EXECUTED"; return 0; }
+EOF_POISON_HELPER
+cp "$TEST_SEC_VS_WS/.rnex/plugins/vscode/plugin.sh" "$TEST_SEC_VS_WS/.rnex/plugins/vscode/lib/helpers.sh"
+RNEX_WORKSPACE_ROOT="$TEST_SEC_VS_WS" RNEX_LIB_DIR="$DIR/lib" RNEX_PLUGINS_DIR="$DIR/plugins" \
+  sh "$DIR/plugins/vscode/hooks/after_sync.sh" "$TEST_SEC_VS_WS" >/dev/null 2>&1
+[ ! -e "$TEST_SEC_VS_WS/POISON_EXECUTED" ] || { fail "Hook sourced poisoned .rnex/plugins/vscode instead of trusted RNEX_PLUGINS_DIR"; exit 1; }
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi

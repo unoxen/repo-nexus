@@ -23,3 +23,24 @@ PRD.md
 
 # Exported AI prompt history files
 *.history.md
+
+# REPO-NEXUS:START
+# Managed by Repo Nexus (rnex) — synced with git.ignore in workspace configuration
+# Member repos (managed by rnex, ignored at workspace level)
+repos/
+repos/*
+!repos/.gitkeep
+
+# Recursive Repo Nexus files and directories (rnex.yaml is excluded below)
+**/.rnex*
+**/rnex*
+.rnex*
+rnex*
+
+# Exclude workspace configuration from git ignore
+!rnex.yaml
+!**/rnex.yaml
+
+# Local machine-specific configuration
+.local.rnex.yaml
+# REPO-NEXUS:END

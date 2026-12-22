@@ -1,0 +1,4 @@
+# REPO-NEXUS:START
+# Member repos (un-ignored for ripgrep, AI tools, and editors)
+!repos/*
+# REPO-NEXUS:END

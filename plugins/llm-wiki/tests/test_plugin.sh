@@ -2537,6 +2537,125 @@ set -e
 [ ! -e "$_ext_dangle_victim" ] || { fail "ingest created external file through dangling symlink repo-nexus.md"; exit 1; }
 pass
 
+# ------------------------------------------------------------------------------
+run_test "LLM Wiki: B8 wikiDir containment & user note/symlink preservation, B9 UTF-8 tie-breaker & cross-prefix splits, and R2 quoted sources"
+TEST_P5_WIKI_WS="$TEST_TMP/llm-wiki-p5-ws"
+mkdir -p "$TEST_P5_WIKI_WS/docs" "$TEST_P5_WIKI_WS/repos/app"
+cp "$DIR/rnex" "$TEST_P5_WIKI_WS/rnex"
+chmod +x "$TEST_P5_WIKI_WS/rnex"
+cp -R "$DIR/lib" "$TEST_P5_WIKI_WS/lib"
+cp -R "$DIR/plugins" "$TEST_P5_WIKI_WS/plugins"
+
+# 1. B8: reject wikiDir overlapping reposDir or .rnex/plugins
+for _bad_wdir in "repos" "repos/sub" ".rnex/plugins/claude" ".rnex/tmp/work"; do
+  cat <<EOF_BAD_WDIR > "$TEST_P5_WIKI_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  llm-wiki:
+    enabled: true
+    wikiDir: "$_bad_wdir"
+    sources:
+      - docs
+repos:
+  app:
+    url: https://example.invalid/app.git
+    enabled: true
+EOF_BAD_WDIR
+  set +e
+  (cd "$TEST_P5_WIKI_WS" && ./rnex plugin llm-wiki ingest --quiet >/dev/null 2>&1)
+  _bw_rc=$?
+  set -e
+  [ "$_bw_rc" -ne 0 ] || { fail "Expected non-zero exit when wikiDir overlaps $_bad_wdir"; exit 1; }
+done
+
+# 2. B8 + R2: user-maintained notes & symlinks preserved in custom wikiDir; quote-aware sources list
+cat <<'EOF_COMMA_DOC' > "$TEST_P5_WIKI_WS/docs/alpha, comma.md"
+# Comma Doc
+
+Quoted filename summary text.
+EOF_COMMA_DOC
+
+cat <<'EOF_P5_CUSTOM' > "$TEST_P5_WIKI_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  llm-wiki:
+    enabled: true
+    wikiDir: "custom-wiki"
+    btreeShardMaxEntries: 4
+    sources: ["docs/alpha, comma.md"]
+repos:
+EOF_P5_CUSTOM
+
+(cd "$TEST_P5_WIKI_WS" && ./rnex plugin llm-wiki ingest --quiet)
+grep -qF 'alpha, comma.md' "$TEST_P5_WIKI_WS/custom-wiki/repo-nexus-docs.md" || { fail "R2 quote-aware sources failed to ingest filename with comma"; exit 1; }
+
+cat <<'EOF_USER_NOTE' > "$TEST_P5_WIKI_WS/custom-wiki/my-notes.md"
+# My Custom Architecture Notes
+
+- **[Handcrafted Entry](repo-nexus.md)** — Do not delete or rewrite me.
+EOF_USER_NOTE
+ln -s "../docs/alpha, comma.md" "$TEST_P5_WIKI_WS/custom-wiki/my-shortcut.md"
+
+set +e
+(cd "$TEST_P5_WIKI_WS" && ./rnex plugin llm-wiki lint --quiet >/dev/null 2>&1)
+_sym_nop_rc=$?
+set -e
+[ "$_sym_nop_rc" -ne 0 ] || { fail "lint without --prune-symlinks should report error rather than silently deleting symlink"; exit 1; }
+grep -qF 'Do not delete or rewrite me.' "$TEST_P5_WIKI_WS/custom-wiki/my-notes.md" || { fail "lint mutated user-owned custom-wiki/my-notes.md"; exit 1; }
+[ -L "$TEST_P5_WIKI_WS/custom-wiki/my-shortcut.md" ] || { fail "lint auto-deleted user symlink in custom-wiki without --prune-symlinks"; exit 1; }
+
+(cd "$TEST_P5_WIKI_WS" && ./rnex plugin llm-wiki lint --prune-symlinks --quiet)
+[ ! -L "$TEST_P5_WIKI_WS/custom-wiki/my-shortcut.md" ] || { fail "lint --prune-symlinks did not remove custom-wiki/my-shortcut.md"; exit 1; }
+grep -qF 'Do not delete or rewrite me.' "$TEST_P5_WIKI_WS/custom-wiki/my-notes.md" || { fail "lint --prune-symlinks mutated my-notes.md"; exit 1; }
+
+# 3. B9: non-ASCII / identical clean_alpha_key splitting + cross-prefix shard split without deadlock
+rm -rf "${TEST_P5_WIKI_WS:?}/custom-wiki" "${TEST_P5_WIKI_WS:?}/docs"
+for _u_dir in 一 二 三 四 五 六 七 八; do
+  mkdir -p "$TEST_P5_WIKI_WS/docs/$_u_dir"
+  printf '# 日本語 (%s)\n\nIdentical ASCII key non-ASCII title summary.\n' "$_u_dir" > "$TEST_P5_WIKI_WS/docs/${_u_dir}/note.md"
+done
+cat <<'EOF_P5_SPLIT' > "$TEST_P5_WIKI_WS/rnex.yaml"
+reposDir: "repos"
+plugins:
+  llm-wiki:
+    enabled: true
+    wikiDir: ".rnex/wiki"
+    btreeShardMaxEntries: 4
+    sources:
+      - docs
+repos:
+EOF_P5_SPLIT
+
+(cd "$TEST_P5_WIKI_WS" && ./rnex plugin llm-wiki ingest --quiet)
+(cd "$TEST_P5_WIKI_WS" && ./rnex plugin llm-wiki lint --quiet)
+_u_total=0
+for _u_f in "$TEST_P5_WIKI_WS/.rnex/wiki"/repo-nexus*.md; do
+  [ -f "$_u_f" ] || continue
+  _u_c="$(LC_ALL=C grep -c '^- \*\*' "$_u_f" 2>/dev/null || true)"
+  [ "${_u_c:-0}" -le 4 ] || { fail "Non-ASCII B9 shard $(basename "$_u_f") exceeded btreeShardMaxEntries=4 ($_u_c)"; exit 1; }
+  _u_total=$((_u_total + ${_u_c:-0}))
+done
+[ "$_u_total" -eq 8 ] || { fail "Expected all 8 non-ASCII entries indexed after B9 split, got $_u_total"; exit 1; }
+
+# Cross-prefix oversized shard (am-bc) splits contiguously via real CLI without stalling or dropping entries
+rm -f "$TEST_P5_WIKI_WS/.rnex/wiki"/repo-nexus-docs*.md
+cat <<'EOF_CPFX' > "$TEST_P5_WIKI_WS/.rnex/wiki/repo-nexus-docs-am-bc.md"
+# Wiki Index Shard: repo-nexus-docs-am-bc
+<!-- base: repo-nexus-docs -->
+
+- **[Am File](../docs/一/note.md)** (`docs/一/note.md`) — Non-ASCII title summary 1.
+- **[An File](../docs/二/note.md)** (`docs/二/note.md`) — Non-ASCII title summary 2.
+- **[Ao File](../docs/三/note.md)** (`docs/三/note.md`) — Non-ASCII title summary 3.
+- **[Ba File](../docs/四/note.md)** (`docs/四/note.md`) — Non-ASCII title summary 4.
+- **[Bb File](../docs/五/note.md)** (`docs/五/note.md`) — Non-ASCII title summary 5.
+- **[Bc File](../docs/六/note.md)** (`docs/六/note.md`) — Non-ASCII title summary 6.
+EOF_CPFX
+(cd "$TEST_P5_WIKI_WS" && ./rnex plugin llm-wiki lint --shallow --quiet) || { fail "Cross-prefix am-bc split failed"; exit 1; }
+[ ! -f "$TEST_P5_WIKI_WS/.rnex/wiki/repo-nexus-docs-am-bc.md" ] || { fail "Oversized cross-prefix shard repo-nexus-docs-am-bc.md was not split/replaced"; exit 1; }
+[ -f "$TEST_P5_WIKI_WS/.rnex/wiki/repo-nexus-docs-a.md" ] && [ -f "$TEST_P5_WIKI_WS/.rnex/wiki/repo-nexus-docs-b.md" ] || { fail "Expected cross-prefix am-bc split to create repo-nexus-docs-a.md and repo-nexus-docs-b.md"; exit 1; }
+[ "$(LC_ALL=C grep -c '^- \*\*' "$TEST_P5_WIKI_WS/.rnex/wiki"/repo-nexus-docs-*.md 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')" -eq 6 ] || { fail "Cross-prefix split dropped or duplicated entries"; exit 1; }
+pass
+
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then
   report_results
 fi
