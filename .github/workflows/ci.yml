@@ -38,7 +38,7 @@ jobs:
       cli_changed: ${{ steps.filter.outputs.cli_changed }}
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -121,7 +121,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Run ShellCheck
         run: |
@@ -138,6 +138,9 @@ jobs:
             tests/*.sh \
             tests/suites/*.sh
 
+      - name: Validate Example Manifest Against JSON Schema
+        run: node editors/vscode/scripts/validate-example-schema.mjs
+
   test:
     name: Automated Tests (${{ matrix.os }})
     needs: [changes, lint]
@@ -150,7 +153,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Run Test Suite
         run: |
@@ -177,7 +180,7 @@ jobs:
       packages: write
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -190,44 +193,22 @@ jobs:
         run: |
           set -eu
 
-          case "$REF_NAME" in
-            refs/tags/vscode-*)
-              echo "Skipping publish: '$REF_NAME' is a VS Code extension tag."
-              echo "eligible=false" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-          esac
-
           ELIGIBLE="true"
-          case "$REF_NAME" in
-            refs/tags/v[0-9]*)
-              PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${HEAD_SHA}^" 2>/dev/null || true)"
-              if [ -n "$PREV_TAG" ]; then
-                CHANGED="$(git diff --name-only "$PREV_TAG" "$HEAD_SHA" -- . ':!docs' ':!editors' ':!.gitattributes' ':!.github/workflows/vscode-*' ':!.github/workflows/deploy-docs.yml')"
-                if [ -z "$CHANGED" ]; then
-                  echo "Skipping publish: zero CLI paths changed between ${PREV_TAG} and ${REF_NAME}."
-                  ELIGIBLE="false"
-                fi
-              fi
-              ;;
-            *)
-              if [ -n "$BEFORE_SHA" ] && \
-                 [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && \
-                 git rev-parse --verify --quiet "${BEFORE_SHA}^{commit}" >/dev/null; then
-                CHANGED="$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" -- . ':!docs' ':!editors' ':!.gitattributes' ':!.github/workflows/vscode-*' ':!.github/workflows/deploy-docs.yml')"
-                if [ -z "$CHANGED" ]; then
-                  echo "Skipping publish: zero CLI paths changed between ${BEFORE_SHA} and ${HEAD_SHA}."
-                  ELIGIBLE="false"
-                fi
-              fi
-              ;;
-          esac
+          if [ -n "$BEFORE_SHA" ] && \
+             [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && \
+             git rev-parse --verify --quiet "${BEFORE_SHA}^{commit}" >/dev/null; then
+            CHANGED="$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" -- . ':!docs' ':!editors' ':!.gitattributes' ':!.github/workflows/vscode-*' ':!.github/workflows/deploy-docs.yml')"
+            if [ -z "$CHANGED" ]; then
+              echo "Skipping publish: zero CLI paths changed between ${BEFORE_SHA} and ${HEAD_SHA}."
+              ELIGIBLE="false"
+            fi
+          fi
 
           echo "eligible=${ELIGIBLE}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         if: steps.publish_guard.outputs.eligible == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'

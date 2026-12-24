@@ -16,12 +16,14 @@ on:
     branches: [ main, master ]
     paths:
       - 'editors/vscode/**'
+      - 'templates/rnex.example.yaml'
       - 'LICENSE'
       - '.github/workflows/vscode-ci.yml'
   pull_request:
     branches: [ main, master ]
     paths:
       - 'editors/vscode/**'
+      - 'templates/rnex.example.yaml'
       - 'LICENSE'
       - '.github/workflows/vscode-ci.yml'
 
@@ -44,10 +46,10 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.x'
           cache: 'npm'
@@ -56,8 +58,11 @@ jobs:
       - name: Install Isolated Dependencies
         run: npm ci
 
-      - name: Audit Production Dependencies
-        run: npm audit --omit=dev --audit-level=moderate
+      - name: Audit Extension Dependencies
+        run: npm audit --audit-level=moderate
+
+      - name: Validate Example Manifest Against JSON Schema
+        run: npm run validate:schema
 
       - name: Run Strict TypeScript Check
         run: npm run typecheck
@@ -68,42 +73,11 @@ jobs:
       - name: Run Extension Unit Tests
         run: npm test
 
-      - name: Verify VSIX File Allowlist
-        run: |
-          set -eu
-          MANIFEST_FILES="$(npx --no-install @vscode/vsce ls)"
-          printf '%s\n' "$MANIFEST_FILES"
-          if printf '%s\n' "$MANIFEST_FILES" | grep -Eq '^(node_modules|src|tests)/|\.map$|\.vsix$'; then
-            echo "::error::Forbidden source, test, sourcemap, or node_modules files detected in VSIX allowlist."
-            exit 1
-          fi
-          for req in package.json dist/extension.js LICENSE schemas/rnex.schema.json schemas/local.rnex.schema.json media/rnex-activity.svg; do
-            if ! printf '%s\n' "$MANIFEST_FILES" | grep -Fxq -- "$req"; then
-              printf '::error::Required VSIX entry missing: %s\n' "$req"
-              exit 1
-            fi
-          done
-
-      - name: Package VSIX Artifact
-        run: |
-          set -eu
-          rm -f ./*.vsix
-          npm run package
-          node -e '
-            const Module = require("node:module");
-            const origLoad = Module._load;
-            Module._load = function (request, parent, isMain) {
-              if (request === "vscode") return {};
-              return origLoad.apply(this, arguments);
-            };
-            const ext = require("./dist/extension.js");
-            if (typeof ext.activate !== "function" || typeof ext.deactivate !== "function") {
-              throw new Error("Bundled dist/extension.js must export activate() and deactivate()");
-            }
-          '
+      - name: Verify VSIX Allowlist, Package & Smoke-Test Bundle
+        run: npm run verify:vsix
 
       - name: Upload VSIX Artifact for Manual Testing
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: repo-nexus-vscode-vsix
           path: editors/vscode/*.vsix

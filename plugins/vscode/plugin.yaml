@@ -1,5 +1,5 @@
 name: vscode
-version: 0.10.32
+version: 0.10.33
 description: VS Code multi-root workspace integration (generates and reconciles <name>.code-workspace for enabled, cloned member repositories)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus

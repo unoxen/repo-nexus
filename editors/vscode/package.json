@@ -307,6 +307,8 @@
     "compile": "npm run typecheck && npm run build",
     "test": "node --test tests/*.test.mjs",
     "package": "vsce package --no-dependencies",
+    "verify:vsix": "node scripts/verify-vsix.mjs",
+    "validate:schema": "node scripts/validate-example-schema.mjs",
     "vscode:prepublish": "npm run build"
   },
   "devDependencies": {

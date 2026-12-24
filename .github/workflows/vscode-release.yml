@@ -52,16 +52,9 @@ jobs:
 
     steps:
       - name: Checkout Repository with Tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24.x'
-          cache: 'npm'
-          cache-dependency-path: 'editors/vscode/package-lock.json'
 
       - name: Verify Tag-to-Manifest Version Contract
         id: meta
@@ -74,8 +67,8 @@ jobs:
         run: |
           set -eu
 
-          MANIFEST_VERSION="$(node -p "require('./package.json').version")"
-          PKG_NAME="$(node -p "require('./package.json').name")"
+          MANIFEST_VERSION="$(awk '/^[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]/ { sub(/.*"version"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }' package.json)"
+          PKG_NAME="$(awk '/^[[:blank:]]*"name"[[:blank:]]*:[[:blank:]]*"/ { sub(/.*"name"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }' package.json)"
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             IS_DRY_RUN="${INPUT_DRY_RUN:-true}"
@@ -117,8 +110,8 @@ jobs:
               CURRENT_COMMIT="$(git rev-parse HEAD)"
               if [ "$TAG_COMMIT" != "$CURRENT_COMMIT" ]; then
                 git checkout --detach "$TAG_COMMIT"
-                MANIFEST_VERSION="$(node -p "require('./package.json').version")"
-                PKG_NAME="$(node -p "require('./package.json').name")"
+                MANIFEST_VERSION="$(awk '/^[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]/ { sub(/.*"version"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }' package.json)"
+                PKG_NAME="$(awk '/^[[:blank:]]*"name"[[:blank:]]*:[[:blank:]]*"/ { sub(/.*"name"[[:blank:]]*:[[:blank:]]*"/, ""); sub(/".*/, ""); print; exit }' package.json)"
               fi
             elif [ "$IS_DRY_RUN" != "true" ]; then
               printf '::error::Tag "%s" does not exist in Git repository.\n' "$EFFECTIVE_TAG"
@@ -137,8 +130,10 @@ jobs:
           # VS Code Marketplace numeric pre-release convention: odd minor version (X.ODD.Z)
           _minor="${TAG_VERSION#*.}"
           _minor="${_minor%%.*}"
+          _minor="${_minor#"${_minor%%[!0]*}"}"
+          [ -n "$_minor" ] || _minor=0
           IS_PRERELEASE="false"
-          if [ $((10#$_minor % 2)) -eq 1 ]; then
+          if [ $((_minor % 2)) -eq 1 ]; then
             IS_PRERELEASE="true"
           fi
 
@@ -155,39 +150,26 @@ jobs:
             printf 'prerelease=%s\n' "$IS_PRERELEASE"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+          cache-dependency-path: 'editors/vscode/package-lock.json'
+
       - name: Clean Install, Audit, Typecheck, Build, Test & Package VSIX
         env:
           EXPECTED_VSIX: ${{ steps.meta.outputs.vsix }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -eu
-          rm -f ./*.vsix
           npm ci
-          npm audit --omit=dev --audit-level=moderate
+          npm audit --audit-level=moderate
+          npm run validate:schema
           npm run typecheck
           npm run build
           npm test
-          MANIFEST_FILES="$(npx --no-install @vscode/vsce ls)"
-          if printf '%s\n' "$MANIFEST_FILES" | grep -Eq '^(node_modules|src|tests)/|\.map$|\.vsix$'; then
-            echo "::error::Forbidden source, test, sourcemap, or node_modules files detected in VSIX allowlist."
-            exit 1
-          fi
-          for req in package.json dist/extension.js LICENSE schemas/rnex.schema.json schemas/local.rnex.schema.json media/rnex-activity.svg; do
-            if ! printf '%s\n' "$MANIFEST_FILES" | grep -Fxq -- "$req"; then
-              printf '::error::Required VSIX entry missing: %s\n' "$req"
-              exit 1
-            fi
-          done
-          if [ "$IS_PRERELEASE" = "true" ]; then
-            npx --no-install @vscode/vsce package --no-dependencies --pre-release
-          else
-            npm run package
-          fi
-
-          if [ ! -f "$EXPECTED_VSIX" ]; then
-            printf '::error::Expected VSIX artifact "%s" was not produced by vsce package.\n' "$EXPECTED_VSIX"
-            exit 1
-          fi
+          npm run verify:vsix
 
       - name: Validate Publish Secrets Up Front (Fail-Fast)
         if: steps.meta.outputs.dry_run != 'true'
@@ -208,7 +190,7 @@ jobs:
           [ "$_missing" -eq 0 ] || exit 1
 
       - name: Upload VSIX Build Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: repo-nexus-vscode-${{ steps.meta.outputs.version }}-vsix
           path: editors/vscode/${{ steps.meta.outputs.vsix }}
