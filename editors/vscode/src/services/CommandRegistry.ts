@@ -8,23 +8,44 @@ import {
   ConfigValidationError,
   InputValidationError,
   WorkspaceNotFoundError,
+  WorkspaceUntrustedError,
   type DisposableLike,
 } from '../contracts/types';
-import { sanitizeForLog } from '../utils/sanitizeCliArg';
+import { redactUrlCredentials, sanitizeForLog } from '../utils/sanitizeCliArg';
+
+const TRUSTED_ONLY_COMMANDS = new Set([
+  'rnex.init',
+  'rnex.clone',
+  'rnex.sync',
+  'rnex.status',
+  'rnex.repo.add',
+  'rnex.repo.clone',
+  'rnex.repo.toggleLocal',
+  'rnex.exec',
+]);
 
 export class CommandRegistry implements DisposableLike {
   private readonly logger: ILogger;
   private readonly configService: IConfigService;
+  private readonly isTrusted: () => boolean;
   private readonly disposables: DisposableLike[] = [];
 
-  public constructor(logger: ILogger, configService: IConfigService) {
+  public constructor(
+    logger: ILogger,
+    configService: IConfigService,
+    isTrusted: () => boolean = () => true,
+  ) {
     this.logger = logger;
     this.configService = configService;
+    this.isTrusted = isTrusted;
   }
 
   public register(command: ICommand): DisposableLike {
     const disposable = vscode.commands.registerCommand(command.id, async (...args: unknown[]) => {
       try {
+        if (TRUSTED_ONLY_COMMANDS.has(command.id) && !this.isTrusted()) {
+          throw new WorkspaceUntrustedError();
+        }
         await command.execute(...args);
       } catch (err) {
         await this.handleError(command.id, err);
@@ -63,8 +84,27 @@ export class CommandRegistry implements DisposableLike {
       return;
     }
 
+    if (err instanceof WorkspaceUntrustedError) {
+      this.logger.warn(`[${commandId}] ${err.message}`);
+      const choice = await vscode.window.showWarningMessage(
+        err.message,
+        'Manage Workspace Trust',
+      );
+      if (choice === 'Manage Workspace Trust') {
+        await vscode.commands.executeCommand('workbench.action.manageTrust');
+      }
+      return;
+    }
+
     if (err instanceof WorkspaceNotFoundError) {
       this.logger.warn(`[${commandId}] ${err.message}`);
+      if (commandId === 'rnex.init') {
+        const choice = await vscode.window.showWarningMessage(err.message, 'Open Folder');
+        if (choice === 'Open Folder') {
+          await vscode.commands.executeCommand('workbench.action.files.openFolder');
+        }
+        return;
+      }
       const choice = await vscode.window.showWarningMessage(err.message, 'Initialize Workspace');
       if (choice === 'Initialize Workspace') {
         await vscode.commands.executeCommand('rnex.init');
@@ -74,18 +114,19 @@ export class CommandRegistry implements DisposableLike {
 
     if (err instanceof InputValidationError || err instanceof ConfigValidationError) {
       this.logger.warn(`[${commandId}] ${err.message}`);
-      await vscode.window.showWarningMessage(err.message);
+      await vscode.window.showWarningMessage(redactUrlCredentials(err.message));
       return;
     }
 
     if (err instanceof CliExecutionError) {
+      const safeCommand = redactUrlCredentials(err.command);
       const safeDetail = sanitizeForLog(err.stderr || err.message);
-      this.logger.error(`[${commandId}] ${err.message}\n${safeDetail}`);
+      this.logger.error(`[${commandId}] ${safeCommand} failed (exit ${String(err.exitCode)})\n${safeDetail}`);
       if (this.configService.getConfig().revealOutputOnRun !== 'never') {
         this.logger.show(true);
       }
       const choice = await vscode.window.showErrorMessage(
-        `Repo Nexus command failed (exit ${String(err.exitCode)}): ${err.command}`,
+        `Repo Nexus command failed (exit ${String(err.exitCode)}): ${safeCommand}`,
         'Show Logs',
       );
       if (choice === 'Show Logs') {

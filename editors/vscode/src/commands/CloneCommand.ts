@@ -5,9 +5,9 @@ import type { IConfigService } from '../contracts/IConfigService';
 import type { ILogger } from '../contracts/ILogger';
 import type { IStatusService } from '../contracts/IStatusService';
 import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
-import { validateRepoName } from '../utils/sanitizeCliArg';
+import { redactUrlCredentials, validateRepoName } from '../utils/sanitizeCliArg';
 import type { RepoTreeNode } from '../views/NexusTreeProvider';
-import { requireWorkspaceRoot, runStreamingWithProgress } from './commandHelpers';
+import { OperationQueue, requireWorkspaceRoot, runStreamingWithProgress } from './commandHelpers';
 
 export class CloneCommand implements ICommand {
   public readonly id = 'rnex.clone';
@@ -17,6 +17,7 @@ export class CloneCommand implements ICommand {
   private readonly statusService: IStatusService;
   private readonly workspaceFs: IWorkspaceFs;
   private readonly logger: ILogger;
+  private readonly queue: OperationQueue;
 
   public constructor(
     cliGateway: ICliGateway,
@@ -24,33 +25,37 @@ export class CloneCommand implements ICommand {
     statusService: IStatusService,
     workspaceFs: IWorkspaceFs,
     logger: ILogger,
+    queue?: OperationQueue,
   ) {
     this.cliGateway = cliGateway;
     this.configService = configService;
     this.statusService = statusService;
     this.workspaceFs = workspaceFs;
     this.logger = logger;
+    this.queue = queue ?? new OperationQueue();
   }
 
   public async execute(): Promise<void> {
     const cwd = await requireWorkspaceRoot(this.statusService, this.workspaceFs);
-    this.statusService.setRefreshing('cloning...');
-    try {
-      const result = await runStreamingWithProgress({
-        title: 'Repo Nexus: Cloning member repositories...',
-        args: ['clone'],
-        cwd,
-        cliGateway: this.cliGateway,
-        configService: this.configService,
-        logger: this.logger,
-        cancellable: true,
-      });
-      if (!result.cancelled) {
-        await vscode.window.showInformationMessage('Repo Nexus: Member repositories cloned.');
+    await this.queue.enqueue(async () => {
+      this.statusService.setRefreshing('cloning...');
+      try {
+        const result = await runStreamingWithProgress({
+          title: 'Repo Nexus: Cloning member repositories...',
+          args: ['clone'],
+          cwd,
+          cliGateway: this.cliGateway,
+          configService: this.configService,
+          logger: this.logger,
+          cancellable: true,
+        });
+        if (!result.cancelled) {
+          await vscode.window.showInformationMessage('Repo Nexus: Member repositories cloned.');
+        }
+      } finally {
+        await this.statusService.refresh('clone');
       }
-    } finally {
-      await this.statusService.refresh('clone');
-    }
+    });
   }
 }
 
@@ -62,6 +67,7 @@ export class CloneSingleRepoCommand implements ICommand {
   private readonly statusService: IStatusService;
   private readonly workspaceFs: IWorkspaceFs;
   private readonly logger: ILogger;
+  private readonly queue: OperationQueue;
 
   public constructor(
     cliGateway: ICliGateway,
@@ -69,12 +75,14 @@ export class CloneSingleRepoCommand implements ICommand {
     statusService: IStatusService,
     workspaceFs: IWorkspaceFs,
     logger: ILogger,
+    queue?: OperationQueue,
   ) {
     this.cliGateway = cliGateway;
     this.configService = configService;
     this.statusService = statusService;
     this.workspaceFs = workspaceFs;
     this.logger = logger;
+    this.queue = queue ?? new OperationQueue();
   }
 
   public async execute(target?: unknown): Promise<void> {
@@ -92,7 +100,7 @@ export class CloneSingleRepoCommand implements ICommand {
       const picked = await vscode.window.showQuickPick(
         uncloned.map((repo) => ({
           label: repo.name,
-          ...(repo.url ? { description: repo.url } : {}),
+          ...(repo.url ? { description: redactUrlCredentials(repo.url) } : {}),
         })),
         { placeHolder: 'Select an uncloned repository to clone' },
       );
@@ -103,23 +111,25 @@ export class CloneSingleRepoCommand implements ICommand {
     }
 
     const safeName = validateRepoName(repoName);
-    this.statusService.setRefreshing(`cloning ${safeName}...`);
-    try {
-      const result = await runStreamingWithProgress({
-        title: `Repo Nexus: Cloning "${safeName}"...`,
-        args: ['repo', 'clone', safeName],
-        cwd,
-        cliGateway: this.cliGateway,
-        configService: this.configService,
-        logger: this.logger,
-        cancellable: true,
-      });
-      if (!result.cancelled) {
-        await vscode.window.showInformationMessage(`Repo Nexus: Cloned "${safeName}".`);
+    await this.queue.enqueue(async () => {
+      this.statusService.setRefreshing(`cloning ${safeName}...`);
+      try {
+        const result = await runStreamingWithProgress({
+          title: `Repo Nexus: Cloning "${safeName}"...`,
+          args: ['repo', 'clone', safeName],
+          cwd,
+          cliGateway: this.cliGateway,
+          configService: this.configService,
+          logger: this.logger,
+          cancellable: true,
+        });
+        if (!result.cancelled) {
+          await vscode.window.showInformationMessage(`Repo Nexus: Cloned "${safeName}".`);
+        }
+      } finally {
+        await this.statusService.refresh('repo-clone');
       }
-    } finally {
-      await this.statusService.refresh('repo-clone');
-    }
+    });
   }
 }
 

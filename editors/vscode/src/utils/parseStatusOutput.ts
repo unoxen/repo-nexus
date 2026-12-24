@@ -1,14 +1,100 @@
 import * as path from 'node:path';
 import type { MemberRepoStatus, PluginStatus } from '../contracts/types';
-import { stripAnsi } from './sanitizeCliArg';
+import { redactUrlCredentials, stripAnsi } from './sanitizeCliArg';
 
 export interface ParsedStatusOutput {
   readonly manifestPath?: string;
   readonly localManifestExists: boolean;
   readonly reposDir?: string;
   readonly syncOutOfDate: boolean;
+  readonly missingAiContext: boolean;
   readonly repos: readonly MemberRepoStatus[];
   readonly plugins: readonly PluginStatus[];
+}
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+function stripYamlInlineComment(line: string): string {
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = undefined;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function scanYamlRepoFields(yamlContent: string): ReadonlyMap<string, ReadonlyMap<string, string>> {
+  const fields = new Map<string, Map<string, string>>();
+  const lines = yamlContent.split(/\r?\n/);
+  let inRepos = false;
+  let currentRepo: string | undefined;
+  let repoIndent = -1;
+
+  for (const rawLine of lines) {
+    const withoutComment = stripYamlInlineComment(rawLine);
+    if (withoutComment.trim().length === 0) {
+      continue;
+    }
+
+    const indent = rawLine.length - rawLine.trimStart().length;
+    const trimmed = withoutComment.trim();
+
+    if (indent === 0) {
+      inRepos = /^repos\s*:/.test(trimmed);
+      currentRepo = undefined;
+      repoIndent = -1;
+      continue;
+    }
+
+    if (!inRepos) {
+      continue;
+    }
+
+    if (repoIndent === -1 || indent <= repoIndent) {
+      const repoMatch = /^([A-Za-z0-9._-]+)\s*:/.exec(trimmed);
+      if (repoMatch?.[1]) {
+        currentRepo = repoMatch[1];
+        repoIndent = indent;
+        if (!fields.has(currentRepo)) {
+          fields.set(currentRepo, new Map());
+        }
+      } else {
+        currentRepo = undefined;
+      }
+      continue;
+    }
+
+    if (currentRepo && indent > repoIndent) {
+      const propMatch = /^([A-Za-z0-9._-]+)\s*:\s*(.*)$/.exec(trimmed);
+      if (propMatch?.[1]) {
+        fields.get(currentRepo)?.set(propMatch[1], unquoteYamlScalar(propMatch[2] ?? ''));
+      }
+    }
+  }
+
+  return fields;
 }
 
 export function parseVersionOutput(raw: string): string {
@@ -21,7 +107,11 @@ export function parseVersionOutput(raw: string): string {
   return firstLine || 'unknown';
 }
 
-export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedStatusOutput {
+export function parseStatusOutput(
+  raw: string,
+  workspaceRoot: string,
+  customRepoPaths?: ReadonlyMap<string, string>,
+): ParsedStatusOutput {
   const lines = stripAnsi(raw).split(/\r?\n/);
 
   let section: 'none' | 'config' | 'ai' | 'plugins' | 'repos' = 'none';
@@ -29,26 +119,35 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
   let localManifestExists = false;
   let reposDir: string | undefined;
   let syncOutOfDate = false;
+  let missingAiContext = false;
   const plugins: PluginStatus[] = [];
   const repos: MemberRepoStatus[] = [];
+
+  const resolveRepoLocalPath = (name: string, resolvedReposDir: string): string => {
+    const custom = customRepoPaths?.get(name);
+    if (custom && custom.trim().length > 0) {
+      return path.resolve(workspaceRoot, custom.trim());
+    }
+    return path.resolve(resolvedReposDir, name);
+  };
 
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
     const trimmed = line.trim();
 
-    if (trimmed === 'Configuration:') {
+    if (/^Configuration\s*:/i.test(trimmed)) {
       section = 'config';
       continue;
     }
-    if (trimmed.startsWith('Workspace AI Context')) {
+    if (/^Workspace AI Context\b/i.test(trimmed)) {
       section = 'ai';
       continue;
     }
-    if (trimmed === 'Active Plugins:') {
+    if (/^Active Plugins\s*:/i.test(trimmed)) {
       section = 'plugins';
       continue;
     }
-    if (trimmed === 'Member Repositories:') {
+    if (/^Member Repositories\s*:/i.test(trimmed)) {
       section = 'repos';
       continue;
     }
@@ -57,7 +156,7 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
     }
 
     if (section === 'config') {
-      const repoCfgMatch = /Repo Config:\s+(.+?)\s+\((loaded|missing)\)/.exec(trimmed);
+      const repoCfgMatch = /Repo Config:\s+(.+?)\s+\((loaded|missing)\)/i.exec(trimmed);
       if (repoCfgMatch?.[1]) {
         manifestPath = repoCfgMatch[1].trim();
         continue;
@@ -74,6 +173,13 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
       if (trimmed.includes('Sync Stamp:')) {
         syncOutOfDate = /out of sync/i.test(trimmed);
         continue;
+      }
+      continue;
+    }
+
+    if (section === 'ai') {
+      if (trimmed.startsWith('✗') && /\bMISSING\b/i.test(trimmed)) {
+        missingAiContext = true;
       }
       continue;
     }
@@ -125,7 +231,7 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
           disabledLocally: false,
           missing: false,
           ...(activeMatch[2] ? { version: activeMatch[2].trim() } : {}),
-          ...(activeMatch[3] ? { description: activeMatch[3].trim() } : {}),
+          ...(activeMatch[3] ? { description: redactUrlCredentials(activeMatch[3].trim()) } : {}),
         };
         plugins.push(plugin);
       }
@@ -136,12 +242,15 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
       if (trimmed.startsWith('(No repositories')) {
         continue;
       }
-      const resolvedReposDir = reposDir ?? path.join(workspaceRoot, 'repos');
+      const resolvedReposDir = reposDir
+        ? path.resolve(workspaceRoot, reposDir)
+        : path.join(workspaceRoot, 'repos');
 
       const disabledMatch = /^○\s+(\S+)\s+\[disabled\](?:\s+-\s+(.+))?$/i.exec(trimmed);
       if (disabledMatch?.[1]) {
         const name = disabledMatch[1];
-        const url = disabledMatch[2]?.trim();
+        const rawUrl = disabledMatch[2]?.trim();
+        const url = rawUrl ? redactUrlCredentials(rawUrl) : undefined;
         repos.push({
           name,
           state: 'disabled',
@@ -150,7 +259,7 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
           cloned: false,
           dirty: false,
           readonly: false,
-          localPath: path.resolve(resolvedReposDir, name),
+          localPath: resolveRepoLocalPath(name, resolvedReposDir),
           ...(url ? { url } : {}),
         });
         continue;
@@ -159,7 +268,8 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
       const missingMatch = /^✗\s+(\S+)\s+\[missing[^\]]*\](?:\s+-\s+(.+))?$/i.exec(trimmed);
       if (missingMatch?.[1]) {
         const name = missingMatch[1];
-        const url = missingMatch[2]?.trim();
+        const rawUrl = missingMatch[2]?.trim();
+        const url = rawUrl ? redactUrlCredentials(rawUrl) : undefined;
         repos.push({
           name,
           state: 'uncloned',
@@ -168,7 +278,7 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
           cloned: false,
           dirty: false,
           readonly: false,
-          localPath: path.resolve(resolvedReposDir, name),
+          localPath: resolveRepoLocalPath(name, resolvedReposDir),
           ...(url ? { url } : {}),
         });
         continue;
@@ -181,7 +291,8 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
         const name = clonedMatch[1];
         const branch = clonedMatch[2]?.trim();
         const isReadonly = /\[readonly\]/i.test(trimmed);
-        const url = clonedMatch[3]?.trim();
+        const rawUrl = clonedMatch[3]?.trim();
+        const url = rawUrl ? redactUrlCredentials(rawUrl) : undefined;
         repos.push({
           name,
           state: 'cloned',
@@ -190,7 +301,7 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
           cloned: true,
           dirty: false,
           readonly: isReadonly,
-          localPath: path.resolve(resolvedReposDir, name),
+          localPath: resolveRepoLocalPath(name, resolvedReposDir),
           ...(branch ? { branch } : {}),
           ...(url ? { url } : {}),
         });
@@ -203,6 +314,7 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
     localManifestExists,
     ...(reposDir ? { reposDir } : {}),
     syncOutOfDate,
+    missingAiContext,
     repos,
     plugins,
   };
@@ -210,47 +322,24 @@ export function parseStatusOutput(raw: string, workspaceRoot: string): ParsedSta
 
 export function parseLocalDisabledRepos(localYamlContent: string): ReadonlySet<string> {
   const disabled = new Set<string>();
-  const lines = localYamlContent.split(/\r?\n/);
-  let inRepos = false;
-  let currentRepo: string | undefined;
-
-  for (const rawLine of lines) {
-    const withoutComment = rawLine.replace(/#.*$/, '');
-    if (withoutComment.trim().length === 0) {
-      continue;
-    }
-
-    const indent = rawLine.length - rawLine.trimStart().length;
-    const trimmed = withoutComment.trim();
-
-    if (indent === 0) {
-      inRepos = /^repos\s*:/.test(trimmed);
-      currentRepo = undefined;
-      continue;
-    }
-
-    if (!inRepos) {
-      continue;
-    }
-
-    if (indent === 2) {
-      const repoMatch = /^([A-Za-z0-9._-]+)\s*:/.exec(trimmed);
-      currentRepo = repoMatch?.[1];
-      continue;
-    }
-
-    if (indent >= 4 && currentRepo) {
-      const enabledMatch = /^enabled\s*:\s*(\S+)/.exec(trimmed);
-      if (enabledMatch?.[1]) {
-        const val = enabledMatch[1].replace(/^['"]|['"]$/g, '').toLowerCase();
-        if (['false', 'no', '0', 'disabled', 'off', 'none'].includes(val)) {
-          disabled.add(currentRepo);
-        } else {
-          disabled.delete(currentRepo);
-        }
-      }
+  const fields = scanYamlRepoFields(localYamlContent);
+  for (const [repoName, props] of fields) {
+    const val = props.get('enabled');
+    if (val !== undefined && ['false', 'no', '0', 'disabled', 'off', 'none'].includes(val.toLowerCase())) {
+      disabled.add(repoName);
     }
   }
-
   return disabled;
+}
+
+export function parseRepoCustomPaths(yamlContent: string): Map<string, string> {
+  const result = new Map<string, string>();
+  const fields = scanYamlRepoFields(yamlContent);
+  for (const [repoName, props] of fields) {
+    const customPath = props.get('path');
+    if (customPath !== undefined && customPath.trim().length > 0) {
+      result.set(repoName, customPath.trim());
+    }
+  }
+  return result;
 }

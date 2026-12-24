@@ -25,14 +25,32 @@ function createFakeConfigService(overrides = {}) {
 function createFakeFs(folders, existingPaths = [], files = {}) {
   const existSet = new Set(existingPaths);
   const watcherHandlers = [];
+  const createdWatchers = [];
+  const folderListeners = [];
   return {
     watcherHandlers,
+    createdWatchers,
+    triggerWorkspaceFolderChange: () => {
+      for (const l of folderListeners) l();
+    },
     getWorkspaceFolderPaths: () => folders,
     exists: async (p) => existSet.has(p),
     readFile: async (p) => files[p] ?? '',
     writeFile: async () => {},
     watch: (_glob, cb) => {
+      const w = {
+        disposed: false,
+        cb,
+        dispose() {
+          w.disposed = true;
+        },
+      };
+      createdWatchers.push(w);
       watcherHandlers.push(cb);
+      return w;
+    },
+    onDidChangeWorkspaceFolders: (listener) => {
+      folderListeners.push(listener);
       return { dispose() {} };
     },
     openTextDocument: async () => {},
@@ -150,5 +168,62 @@ describe('services/StatusService', () => {
 
     assert.equal(svc.getSnapshot().state, 'healthy');
     svc.dispose();
+  });
+
+  it('resolves custom repo path overrides, flags missing plugin/AI context as attention, and recreates watchers on folder change', async () => {
+    const dirtyCheckedPaths = [];
+    const fs = createFakeFs(
+      ['/ws'],
+      ['/ws/rnex.yaml', '/ws/.local.rnex.yaml'],
+      {
+        '/ws/rnex.yaml': 'repos:\n  api:\n    path: custom/shared-api\n',
+        '/ws/.local.rnex.yaml': 'repos:\n  api:\n    path: custom/local-api\n',
+      },
+    );
+    const statusWithMissingPlugin = `
+Configuration:
+  ● Repo Config:   /ws/rnex.yaml (loaded)
+  ● Local Config:  /ws/.local.rnex.yaml (loaded, overrides repo config)
+  ● Repos Dir:     /ws/repos
+  ✓ Sync Stamp:    workspace synchronized with configuration
+
+Workspace AI Context (Routing):
+  ✗ .rnex/ai-instructions.md (compiled AI instructions — MISSING; run "rnex sync" to create)
+
+Active Plugins:
+  ✗ missing-plugin MISSING
+
+Member Repositories:
+  ● api [main] - git@github.com:org/api.git
+`;
+    const gw = {
+      checkHealth: async () => ({ available: true, cliPath: 'rnex', version: '0.10.20' }),
+      run: async () => ({ exitCode: 0, stdout: statusWithMissingPlugin, stderr: '', cancelled: false }),
+      checkGitDirty: async (p) => {
+        dirtyCheckedPaths.push(p);
+        return false;
+      },
+    };
+
+    const svc = new StatusService(createFakeConfigService(), gw, fs, createMockLogger(), {
+      debounceMs: 10,
+    });
+    svc.start();
+    const initialCount = fs.createdWatchers.length;
+    assert.ok(initialCount > 0);
+
+    const snap = await svc.refresh('custom-path-test');
+    assert.deepEqual(dirtyCheckedPaths, ['/ws/custom/local-api']);
+    assert.equal(snap.repos[0].localPath, '/ws/custom/local-api');
+    assert.equal(snap.state, 'attention');
+
+    // Recreate watchers cleanly when workspace folders change
+    fs.triggerWorkspaceFolderChange();
+    const firstBatch = fs.createdWatchers.slice(0, initialCount);
+    assert.ok(firstBatch.every((w) => w.disposed === true));
+    assert.ok(fs.createdWatchers.length >= initialCount * 2);
+
+    svc.dispose();
+    assert.ok(fs.createdWatchers.every((w) => w.disposed === true));
   });
 });

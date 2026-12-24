@@ -33,6 +33,19 @@ const VALID_REVEAL_POLICIES: ReadonlySet<RevealOutputPolicy> = new Set([
 
 const VALID_LOG_LEVELS: ReadonlySet<LogLevel> = new Set(['error', 'warn', 'info', 'debug']);
 
+function configsEqual(a: Readonly<ExtensionConfig>, b: Readonly<ExtensionConfig>): boolean {
+  return (
+    a.cliPath === b.cliPath &&
+    a.statusEnabled === b.statusEnabled &&
+    a.pollIntervalSeconds === b.pollIntervalSeconds &&
+    a.showCounts === b.showCounts &&
+    a.execTimeoutSeconds === b.execTimeoutSeconds &&
+    a.revealOutputOnRun === b.revealOutputOnRun &&
+    a.autoSyncOnManifestSave === b.autoSyncOnManifestSave &&
+    a.loggingLevel === b.loggingLevel
+  );
+}
+
 function expectBoolean(raw: Record<string, unknown>, key: string, fallback: boolean): boolean {
   const val = raw[key];
   if (val === undefined) {
@@ -175,6 +188,9 @@ export class ConfigService implements IConfigService, DisposableLike {
     this.current = this.loadSafe(true);
     this.subscription = this.reader.onDidChange?.(() => {
       const next = this.loadSafe(false);
+      if (configsEqual(this.current, next)) {
+        return;
+      }
       this.current = next;
       for (const listener of this.listeners) {
         listener(next);

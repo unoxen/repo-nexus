@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import { ConfigValidationError, InputValidationError } from '../contracts/types';
 
 // eslint-disable-next-line no-control-regex
@@ -5,9 +6,14 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const CLI_PATH_FORBIDDEN_RE = /[;&|`$<>!{}[\]()\r\n]/;
 const PATH_TRAVERSAL_RE = /(^|[\\/])\.\.([\\/]|$)/;
 const SAFE_REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
-const SAFE_BRANCH_FORBIDDEN_RE = /[\s\\~^:?*[\]]|\.\.|@\{/;
+const SAFE_BRANCH_FORBIDDEN_RE = /[\s\\~^:?*[\]]|\.\.|@\{|\/\//;
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^@\s/]+)@/g;
+
+export function redactUrlCredentials(text: string): string {
+  return text.replace(URL_CREDENTIALS_RE, '$1***@');
+}
 
 export function validateCliPath(rawPath: string): string {
   const trimmed = rawPath.trim();
@@ -27,6 +33,12 @@ export function validateCliPath(rawPath: string): string {
     throw new ConfigValidationError(
       'rnex.cliPath',
       'CLI path must not contain parent directory traversal ("..").',
+    );
+  }
+  if (/[\\/]/.test(trimmed) && !path.isAbsolute(trimmed)) {
+    throw new ConfigValidationError(
+      'rnex.cliPath',
+      'CLI path must be a bare executable name (e.g., "rnex") or an absolute path; relative paths with separators are disallowed.',
     );
   }
   return trimmed;
@@ -100,6 +112,7 @@ export function validateBranchName(rawBranch: string): string {
     trimmed.startsWith('/') ||
     trimmed.endsWith('/') ||
     trimmed.endsWith('.') ||
+    trimmed.endsWith('.lock') ||
     SAFE_BRANCH_FORBIDDEN_RE.test(trimmed)
   ) {
     throw new InputValidationError('branch', `Invalid Git branch name "${trimmed}".`);
@@ -121,9 +134,7 @@ export function stripAnsi(text: string): string {
 }
 
 export function sanitizeForLog(text: string): string {
-  let sanitized = stripAnsi(text);
-  // Redact embedded credentials in URLs: https://user:secret@host -> https://***@host
-  sanitized = sanitized.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^@\s/]+)@/g, '$1***@');
+  let sanitized = redactUrlCredentials(stripAnsi(text));
   // Redact Bearer tokens
   sanitized = sanitized.replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]');
   // Redact common secret env/key assignments

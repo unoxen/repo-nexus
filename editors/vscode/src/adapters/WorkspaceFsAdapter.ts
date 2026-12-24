@@ -26,6 +26,19 @@ export class WorkspaceFsAdapter implements IWorkspaceFs {
     await fs.writeFile(filePath, content, 'utf8');
   }
 
+  public async writeFileExclusive(filePath: string, content: string): Promise<boolean> {
+    try {
+      await fs.writeFile(filePath, content, { encoding: 'utf8', flag: 'wx' });
+      return true;
+    } catch (err) {
+      const nodeErr = err as NodeJS.ErrnoException;
+      if (nodeErr.code === 'EEXIST') {
+        return false;
+      }
+      throw err;
+    }
+  }
+
   public watch(globPattern: string, onEvent: (uriPath: string) => void): DisposableLike {
     const watcher = vscode.workspace.createFileSystemWatcher(globPattern);
     const onChange = watcher.onDidChange((uri) => onEvent(uri.fsPath));
@@ -39,6 +52,15 @@ export class WorkspaceFsAdapter implements IWorkspaceFs {
         watcher.dispose();
       },
     };
+  }
+
+  public onDidChangeWorkspaceFolders(listener: () => void): DisposableLike {
+    if (typeof vscode.workspace.onDidChangeWorkspaceFolders !== 'function') {
+      return { dispose() {} };
+    }
+    return vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      listener();
+    });
   }
 
   public async openTextDocument(filePath: string): Promise<void> {

@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CliProcessGateway } from './adapters/CliProcessGateway';
@@ -5,6 +6,7 @@ import { OutputLogger } from './adapters/OutputLogger';
 import { WorkspaceFsAdapter } from './adapters/WorkspaceFsAdapter';
 import { AddRepoCommand } from './commands/AddRepoCommand';
 import { CloneCommand, CloneSingleRepoCommand } from './commands/CloneCommand';
+import { OperationQueue } from './commands/commandHelpers';
 import { ExecCommand } from './commands/ExecCommand';
 import { InitCommand } from './commands/InitCommand';
 import { OpenLocalManifestCommand, OpenManifestCommand } from './commands/OpenManifestCommand';
@@ -27,8 +29,26 @@ import { StatusBarController } from './views/StatusBarController';
 const MANIFEST_BASENAMES = new Set(['rnex.yaml', '.rnex.yaml', '.local.rnex.yaml']);
 
 let activeDisposables: DisposableLike[] = [];
+let extensionDeactivated = false;
+
+function isWorkspaceTrustedNow(): boolean {
+  return vscode.workspace.isTrusted === true;
+}
+
+function sameResolvedDir(filePath: string, workspaceRoot: string): boolean {
+  try {
+    return fs.realpathSync(path.dirname(filePath)) === fs.realpathSync(workspaceRoot);
+  } catch {
+    return path.dirname(filePath) === workspaceRoot;
+  }
+}
 
 export function activate(context: vscode.ExtensionContext): void {
+  if (activeDisposables.length > 0) {
+    deactivate();
+  }
+  extensionDeactivated = false;
+
   const outputChannel = vscode.window.createOutputChannel('Repo Nexus');
   const logger = new OutputLogger(outputChannel);
 
@@ -54,12 +74,14 @@ export function activate(context: vscode.ExtensionContext): void {
     logger.setLevel(cfg.loggingLevel);
   });
 
+  const operationQueue = new OperationQueue();
   const workspaceFs = new WorkspaceFsAdapter();
-  const cliGateway = new CliProcessGateway(configService, logger);
+  const cliGateway = new CliProcessGateway(configService, logger, isWorkspaceTrustedNow);
   const statusService = new StatusService(configService, cliGateway, workspaceFs, logger, {
     onContextChange: (key, value) => {
       void vscode.commands.executeCommand('setContext', key, value);
     },
+    isTrusted: isWorkspaceTrustedNow,
   });
 
   const statusBarController = new StatusBarController(statusService, configService);
@@ -78,7 +100,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // Offer a single non-intrusive CLI setup prompt per session when CLI is missing
   let hasNotifiedCliMissing = false;
   const cliMissingSub = statusService.onDidChange((snapshot) => {
-    if (snapshot.state === 'cli-missing' && !hasNotifiedCliMissing) {
+    if (snapshot.state === 'cli-missing' && !hasNotifiedCliMissing && isWorkspaceTrustedNow()) {
       hasNotifiedCliMissing = true;
       void vscode.window
         .showWarningMessage(
@@ -102,10 +124,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
 
-  // Optional auto-sync on manifest save (rnex.workspace.autoSyncOnManifestSave)
-  let autoSyncInFlight = false;
+  // Optional auto-sync on manifest save (rnex.workspace.autoSyncOnManifestSave),
+  // strictly gated on Workspace Trust and serialized through OperationQueue.
+  let autoSyncPending = false;
   const saveListener = vscode.workspace.onDidSaveTextDocument((document) => {
-    if (!configService.getConfig().autoSyncOnManifestSave || autoSyncInFlight) {
+    if (!isWorkspaceTrustedNow() || !configService.getConfig().autoSyncOnManifestSave) {
       return;
     }
     const workspaceRoot = statusService.getSnapshot().workspaceRoot;
@@ -113,27 +136,34 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     const filePath = document.uri.fsPath;
-    if (
-      path.dirname(filePath) === workspaceRoot &&
-      MANIFEST_BASENAMES.has(path.basename(filePath))
-    ) {
-      autoSyncInFlight = true;
-      logger.info(`Manifest saved (${path.basename(filePath)}); running automatic rnex sync.`);
-      void Promise.resolve(vscode.commands.executeCommand('rnex.sync')).finally(() => {
-        autoSyncInFlight = false;
-      });
+    if (sameResolvedDir(filePath, workspaceRoot) && MANIFEST_BASENAMES.has(path.basename(filePath))) {
+      if (autoSyncPending) {
+        return;
+      }
+      autoSyncPending = true;
+      logger.info(`Manifest saved (${path.basename(filePath)}); scheduling serialized rnex sync.`);
+      void operationQueue
+        .enqueue(async () => {
+          if (!isWorkspaceTrustedNow() || !configService.getConfig().autoSyncOnManifestSave) {
+            return;
+          }
+          await vscode.commands.executeCommand('rnex.sync');
+        })
+        .finally(() => {
+          autoSyncPending = false;
+        });
     }
   });
 
-  const commandRegistry = new CommandRegistry(logger, configService);
+  const commandRegistry = new CommandRegistry(logger, configService, isWorkspaceTrustedNow);
   commandRegistry.registerAll([
-    new InitCommand(cliGateway, configService, statusService, workspaceFs, logger),
-    new CloneCommand(cliGateway, configService, statusService, workspaceFs, logger),
-    new CloneSingleRepoCommand(cliGateway, configService, statusService, workspaceFs, logger),
-    new SyncCommand(cliGateway, configService, statusService, workspaceFs, logger),
+    new InitCommand(cliGateway, configService, statusService, workspaceFs, logger, operationQueue),
+    new CloneCommand(cliGateway, configService, statusService, workspaceFs, logger, operationQueue),
+    new CloneSingleRepoCommand(cliGateway, configService, statusService, workspaceFs, logger, operationQueue),
+    new SyncCommand(cliGateway, configService, statusService, workspaceFs, logger, operationQueue),
     new StatusCommand(statusService, logger),
-    new AddRepoCommand(cliGateway, configService, statusService, workspaceFs, logger),
-    new ToggleLocalRepoCommand(cliGateway, statusService, workspaceFs, logger),
+    new AddRepoCommand(cliGateway, configService, statusService, workspaceFs, logger, operationQueue),
+    new ToggleLocalRepoCommand(cliGateway, statusService, workspaceFs, logger, operationQueue),
     new ExecCommand(cliGateway, configService, statusService, workspaceFs, logger),
     new OpenManifestCommand(statusService, workspaceFs),
     new OpenLocalManifestCommand(statusService, workspaceFs),
@@ -158,17 +188,48 @@ export function activate(context: vscode.ExtensionContext): void {
     logger,
   ];
 
-  activeDisposables = disposables;
-  for (const item of disposables) {
-    context.subscriptions.push(item);
-  }
+  const trustSub: DisposableLike =
+    typeof vscode.workspace.onDidGrantWorkspaceTrust === 'function'
+      ? vscode.workspace.onDidGrantWorkspaceTrust(() => {
+          if (extensionDeactivated) {
+            return;
+          }
+          void vscode.commands.executeCommand('setContext', 'rnex.untrusted', false);
+          logger.info('Workspace trust granted; activating Repo Nexus status monitoring.');
+          statusService.start();
+        })
+      : { dispose() {} };
+  disposables.push(trustSub);
 
-  statusService.start();
+  activeDisposables = disposables;
+  // Single tracked subscription prevents double-disposal when VS Code calls dispose() alongside deactivate().
+  context.subscriptions.push({
+    dispose: () => {
+      deactivate();
+    },
+  });
+
+  if (isWorkspaceTrustedNow()) {
+    void vscode.commands.executeCommand('setContext', 'rnex.untrusted', false);
+    statusService.start();
+  } else {
+    void vscode.commands.executeCommand('setContext', 'rnex.untrusted', true);
+    logger.warn('Workspace is untrusted (Restricted Mode); CLI execution and auto-sync are disabled.');
+  }
 }
 
 export function deactivate(): void {
-  for (const item of activeDisposables) {
-    item.dispose();
+  if (extensionDeactivated) {
+    return;
   }
+  extensionDeactivated = true;
+  const toDispose = activeDisposables;
   activeDisposables = [];
+  for (const item of toDispose) {
+    try {
+      item.dispose();
+    } catch {
+      // Best-effort cleanup on deactivation
+    }
+  }
 }

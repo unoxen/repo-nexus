@@ -6,7 +6,7 @@ export interface ResolvedWorkspaceRoot {
   readonly manifestPath: string;
 }
 
-const MANIFEST_FILENAMES = ['rnex.yaml', '.rnex.yaml', '.local.rnex.yaml'] as const;
+const MANIFEST_FILENAMES = ['rnex.yaml', '.rnex.yaml'] as const;
 
 async function findManifestInDir(
   dirPath: string,

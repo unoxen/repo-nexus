@@ -4,16 +4,48 @@ import type { IConfigService } from '../contracts/IConfigService';
 import type { ILogger } from '../contracts/ILogger';
 import {
   CliNotFoundError,
+  WorkspaceUntrustedError,
   type CliExecOptions,
   type CliExecResult,
   type CliHealthResult,
 } from '../contracts/types';
 import { parseVersionOutput } from '../utils/parseStatusOutput';
-import { sanitizeForLog, validateCliArgs } from '../utils/sanitizeCliArg';
+import { redactUrlCredentials, sanitizeForLog, validateCliArgs } from '../utils/sanitizeCliArg';
 
 const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+const MAX_STREAM_RETAINED_BYTES = 256 * 1024;
+const STREAM_TRUNCATION_BANNER = '...[output truncated to last 256 KiB]...\n';
 const HEALTH_CHECK_TIMEOUT_MS = 10_000;
 const GIT_DIRTY_TIMEOUT_MS = 5_000;
+const SIGKILL_GRACE_MS = 1500;
+
+interface CappedStreamBuffer {
+  value: string;
+  truncated: boolean;
+}
+
+function appendCappedStream(buf: CappedStreamBuffer, chunk: string): void {
+  const combined = buf.value + chunk;
+  if (combined.length > MAX_STREAM_RETAINED_BYTES) {
+    buf.truncated = true;
+    buf.value = combined.slice(combined.length - MAX_STREAM_RETAINED_BYTES);
+  } else {
+    buf.value = combined;
+  }
+}
+
+function finalizeCappedStream(buf: CappedStreamBuffer): string {
+  return buf.truncated ? `${STREAM_TRUNCATION_BANNER}${buf.value}` : buf.value;
+}
+
+function normalizeTimeoutMs(explicitMs: number | undefined, fallbackSeconds: number): number {
+  const candidate = explicitMs ?? fallbackSeconds * 1000;
+  if (Number.isFinite(candidate) && candidate > 0) {
+    return candidate;
+  }
+  const fallbackMs = fallbackSeconds * 1000;
+  return Number.isFinite(fallbackMs) && fallbackMs > 0 ? Math.max(1000, fallbackMs) : 120_000;
+}
 
 function isNotFoundCode(code: unknown): boolean {
   return code === 'ENOENT' || code === 'EACCES';
@@ -22,13 +54,20 @@ function isNotFoundCode(code: unknown): boolean {
 export class CliProcessGateway implements ICliGateway {
   private readonly configService: IConfigService;
   private readonly logger: ILogger;
+  private readonly isTrusted: () => boolean;
 
-  public constructor(configService: IConfigService, logger: ILogger) {
+  public constructor(
+    configService: IConfigService,
+    logger: ILogger,
+    isTrusted: () => boolean = () => true,
+  ) {
     this.configService = configService;
     this.logger = logger;
+    this.isTrusted = isTrusted;
   }
 
   public async checkHealth(cwd?: string): Promise<CliHealthResult> {
+    this.assertTrusted();
     const { cliPath } = this.configService.getConfig();
     try {
       const result = await this.execFilePromise(cliPath, ['--version'], {
@@ -48,6 +87,9 @@ export class CliProcessGateway implements ICliGateway {
         errorMessage: sanitizeForLog(result.stderr || result.stdout || `Exit code ${String(result.exitCode)}`),
       };
     } catch (err) {
+      if (err instanceof WorkspaceUntrustedError) {
+        throw err;
+      }
       const msg = err instanceof Error ? sanitizeForLog(err.message) : 'Unknown CLI health error';
       return {
         available: false,
@@ -58,11 +100,14 @@ export class CliProcessGateway implements ICliGateway {
   }
 
   public async run(args: readonly string[], options: CliExecOptions): Promise<CliExecResult> {
+    this.assertTrusted();
     validateCliArgs(args);
     const { cliPath, execTimeoutSeconds } = this.configService.getConfig();
-    const timeoutMs = options.timeoutMs ?? execTimeoutSeconds * 1000;
+    const timeoutMs = normalizeTimeoutMs(options.timeoutMs, execTimeoutSeconds);
 
-    this.logger.debug(`Running: ${cliPath} ${args.join(' ')} (cwd: ${options.cwd})`);
+    this.logger.debug(
+      redactUrlCredentials(`Running: ${cliPath} ${args.join(' ')} (cwd: ${options.cwd})`),
+    );
     return this.execFilePromise(cliPath, args, { ...options, timeoutMs });
   }
 
@@ -70,46 +115,82 @@ export class CliProcessGateway implements ICliGateway {
     args: readonly string[],
     options: CliExecOptions,
   ): Promise<CliExecResult> {
+    this.assertTrusted();
     validateCliArgs(args);
     const { cliPath, execTimeoutSeconds } = this.configService.getConfig();
-    const timeoutMs = options.timeoutMs ?? execTimeoutSeconds * 1000;
+    const timeoutMs = normalizeTimeoutMs(options.timeoutMs, execTimeoutSeconds);
 
     if (options.signal?.aborted) {
       return { exitCode: 130, stdout: '', stderr: '', cancelled: true };
     }
 
-    this.logger.debug(`Streaming: ${cliPath} ${args.join(' ')} (cwd: ${options.cwd})`);
+    this.logger.debug(
+      redactUrlCredentials(`Streaming: ${cliPath} ${args.join(' ')} (cwd: ${options.cwd})`),
+    );
 
     return new Promise<CliExecResult>((resolve, reject) => {
-      // OWASP A03: shell is strictly disabled; arguments are passed as an explicit array.
+      // OWASP A03: shell is strictly disabled; detached POSIX process group allows tree teardown.
+      const useProcessGroup = process.platform !== 'win32';
       const child = spawn(cliPath, [...args], {
         cwd: options.cwd,
         shell: false,
         windowsHide: true,
+        detached: useProcessGroup,
       });
 
-      let stdout = '';
-      let stderr = '';
+      const stdoutBuf: CappedStreamBuffer = { value: '', truncated: false };
+      const stderrBuf: CappedStreamBuffer = { value: '', truncated: false };
       let settled = false;
       let cancelled = false;
+      let terminated = false;
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const isChildAlive = (): boolean => child.exitCode === null && child.signalCode === null;
+
+      const sendSignal = (signal: NodeJS.Signals): void => {
+        if (useProcessGroup && child.pid !== undefined) {
+          try {
+            process.kill(-child.pid, signal);
+            return;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
+              return;
+            }
+          }
+        }
+        try {
+          child.kill(signal);
+        } catch {
+          // Process already exited
+        }
+      };
 
       const cleanup = (): void => {
         if (timeoutHandle !== undefined) {
           clearTimeout(timeoutHandle);
+          timeoutHandle = undefined;
+        }
+        if (killTimer !== undefined) {
+          clearTimeout(killTimer);
+          killTimer = undefined;
         }
         options.signal?.removeEventListener('abort', onAbort);
       };
 
       const terminateChild = (): void => {
-        if (!child.killed) {
-          child.kill('SIGTERM');
-          const killTimer = setTimeout(() => {
-            if (!child.killed) {
-              child.kill('SIGKILL');
-            }
-          }, 2000);
-          killTimer.unref?.();
+        if (terminated || !isChildAlive()) {
+          return;
         }
+        terminated = true;
+        sendSignal('SIGTERM');
+        killTimer = setTimeout(() => {
+          killTimer = undefined;
+          if (!settled && isChildAlive()) {
+            sendSignal('SIGKILL');
+          }
+        }, SIGKILL_GRACE_MS);
+        killTimer.unref?.();
       };
 
       const onAbort = (): void => {
@@ -119,23 +200,24 @@ export class CliProcessGateway implements ICliGateway {
 
       options.signal?.addEventListener('abort', onAbort, { once: true });
 
-      const timeoutHandle =
-        timeoutMs > 0
-          ? setTimeout(() => {
-              stderr += `\nCommand timed out after ${String(Math.round(timeoutMs / 1000))}s.`;
-              terminateChild();
-            }, timeoutMs)
-          : undefined;
+      timeoutHandle = setTimeout(() => {
+        appendCappedStream(
+          stderrBuf,
+          `\nCommand timed out after ${String(Math.round(timeoutMs / 1000))}s.`,
+        );
+        terminateChild();
+      }, timeoutMs);
+      timeoutHandle.unref?.();
 
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (chunk: string) => {
-        stdout += chunk;
+        appendCappedStream(stdoutBuf, chunk);
         options.onStdout?.(chunk);
       });
 
       child.stderr?.setEncoding('utf8');
       child.stderr?.on('data', (chunk: string) => {
-        stderr += chunk;
+        appendCappedStream(stderrBuf, chunk);
         options.onStderr?.(chunk);
       });
 
@@ -160,12 +242,18 @@ export class CliProcessGateway implements ICliGateway {
         cleanup();
         resolve({
           exitCode: cancelled ? 130 : (code ?? 1),
-          stdout,
-          stderr,
+          stdout: finalizeCappedStream(stdoutBuf),
+          stderr: finalizeCappedStream(stderrBuf),
           cancelled,
         });
       });
     });
+  }
+
+  private assertTrusted(): void {
+    if (!this.isTrusted()) {
+      throw new WorkspaceUntrustedError();
+    }
   }
 
   public async checkGitDirty(

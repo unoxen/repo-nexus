@@ -165,3 +165,13 @@ export class InputValidationError extends RnexError {
     this.field = field;
   }
 }
+
+export class WorkspaceUntrustedError extends RnexError {
+  public constructor(message?: string) {
+    super(
+      message ??
+        'Repo Nexus CLI execution is disabled in Restricted Mode. Trust this workspace to run CLI commands.',
+      'RNEX_WORKSPACE_UNTRUSTED',
+    );
+  }
+}

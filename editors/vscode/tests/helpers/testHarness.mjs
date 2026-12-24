@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -30,7 +30,7 @@ function ensureCompiledSrc() {
     return compiledOutDir;
   }
   const srcRoot = resolve(EXTENSION_ROOT, 'src');
-  const outDir = mkdtempSync(join(tmpdir(), 'rnex-vscode-test-'));
+  const outDir = realpathSync(mkdtempSync(join(tmpdir(), 'rnex-vscode-test-')));
   const entryPoints = collectTsFiles(srcRoot);
 
   esbuild.buildSync({
@@ -140,7 +140,10 @@ export function createMockVscode(overrides = {}) {
   const watchers = [];
   const configListeners = [];
   const saveListeners = [];
+  const trustListeners = [];
+  const folderListeners = [];
   const rawConfig = { ...(overrides.config ?? {}) };
+  let trusted = overrides.isTrusted ?? true;
 
   let inputBoxQueue = [...(overrides.inputBoxResponses ?? [])];
   let quickPickQueue = [...(overrides.quickPickResponses ?? [])];
@@ -321,6 +324,9 @@ export function createMockVscode(overrides = {}) {
       },
     },
     workspace: {
+      get isTrusted() {
+        return trusted;
+      },
       workspaceFolders: (overrides.workspaceFolders ?? []).map((fsPath) => ({
         uri: { fsPath },
       })),
@@ -335,6 +341,24 @@ export function createMockVscode(overrides = {}) {
         configListeners.push(listener);
         return { dispose() {} };
       },
+      onDidGrantWorkspaceTrust(listener) {
+        trustListeners.push(listener);
+        return {
+          dispose() {
+            const idx = trustListeners.indexOf(listener);
+            if (idx >= 0) trustListeners.splice(idx, 1);
+          },
+        };
+      },
+      onDidChangeWorkspaceFolders(listener) {
+        folderListeners.push(listener);
+        return {
+          dispose() {
+            const idx = folderListeners.indexOf(listener);
+            if (idx >= 0) folderListeners.splice(idx, 1);
+          },
+        };
+      },
       onDidSaveTextDocument(listener) {
         saveListeners.push(listener);
         return { dispose() {} };
@@ -342,10 +366,13 @@ export function createMockVscode(overrides = {}) {
       createFileSystemWatcher(glob) {
         const w = {
           glob,
+          disposed: false,
           onDidChange: () => ({ dispose() {} }),
           onDidCreate: () => ({ dispose() {} }),
           onDidDelete: () => ({ dispose() {} }),
-          dispose() {},
+          dispose() {
+            w.disposed = true;
+          },
         };
         watchers.push(w);
         return w;
@@ -367,7 +394,13 @@ export function createMockVscode(overrides = {}) {
       watchers,
       configListeners,
       saveListeners,
+      trustListeners,
+      folderListeners,
       rawConfig,
+      grantTrust() {
+        trusted = true;
+        for (const l of [...trustListeners]) l();
+      },
       setInputBoxQueue(q) {
         inputBoxQueue = [...q];
       },

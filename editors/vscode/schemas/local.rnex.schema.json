@@ -47,7 +47,7 @@
       "type": ["object", "null"],
       "description": "Per-repository local overrides (e.g., enabled: false, readonly: true, or local URL/branch).",
       "propertyNames": {
-        "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*$"
+        "pattern": "^(?!-)(?!\\.\\.?$)(?!.*\\.\\.)[A-Za-z0-9._-]+$"
       },
       "additionalProperties": {
         "type": ["object", "null"],
@@ -58,13 +58,53 @@
           "branch": { "type": "string" },
           "enabled": { "type": "boolean" },
           "readonly": { "type": "boolean" },
+          "mode": { "type": "string" },
+          "access": { "type": "string" },
           "description": { "type": "string" }
         }
       }
     },
     "plugins": {
       "type": ["object", "null"],
-      "description": "Per-plugin local overrides (e.g., enabled: false or custom codeWorkspace settings).",
+      "description": "Per-plugin local overrides (e.g., enabled: false or custom codeWorkspace/folders settings).",
+      "properties": {
+        "vscode": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "folders": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path"],
+                    "properties": {
+                      "path": { "type": "string", "minLength": 1 },
+                      "name": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                ]
+              }
+            },
+            "codeWorkspace": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                },
+                "includeReadonlyRepos": { "type": "boolean" },
+                "settings": { "type": "object" }
+              }
+            }
+          }
+        }
+      },
       "additionalProperties": {
         "type": ["object", "null"],
         "additionalProperties": true,

@@ -37,7 +37,7 @@ export class StatusCommand implements ICommand {
       }
       case 'healthy':
         await vscode.window.showInformationMessage(
-          `Repo Nexus: ${String(snapshot.counts.cloned)}/${String(snapshot.counts.total)} repositories synced.`,
+          `Repo Nexus: ${String(snapshot.counts.cloned)}/${String(snapshot.counts.active)} active repositories synced.`,
         );
         break;
       case 'attention':

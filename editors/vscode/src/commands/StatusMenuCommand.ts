@@ -51,6 +51,42 @@ export class StatusMenuCommand implements ICommand {
       return;
     }
 
+    if (snapshot.state === 'no-workspace') {
+      const items: ActionQuickPickItem[] = [
+        {
+          label: '$(new-folder) Initialize Workspace',
+          description: 'Create rnex.yaml in the current folder',
+          action: async () => {
+            await vscode.commands.executeCommand('rnex.init');
+          },
+        },
+        {
+          label: '$(folder-opened) Open Folder',
+          description: 'Open a folder containing rnex.yaml',
+          action: async () => {
+            await vscode.commands.executeCommand('workbench.action.files.openFolder');
+          },
+        },
+        {
+          label: '$(refresh) Refresh Status',
+          action: async () => {
+            await this.statusService.refresh('menu-refresh');
+          },
+        },
+        {
+          label: '$(output) Show Output Logs',
+          action: () => this.logger.show(false),
+        },
+      ];
+
+      const picked = await vscode.window.showQuickPick(items, {
+        title: 'Repo Nexus — No Workspace Detected',
+        placeHolder: 'Initialize a Repo Nexus workspace or open a folder',
+      });
+      await picked?.action();
+      return;
+    }
+
     if (snapshot.state === 'cli-missing') {
       const items: ActionQuickPickItem[] = [
         {
@@ -192,7 +228,7 @@ export class StatusMenuCommand implements ICommand {
     );
 
     const picked = await vscode.window.showQuickPick(items, {
-      title: `Repo Nexus (${String(snapshot.counts.cloned)}/${String(snapshot.counts.total)} cloned)`,
+      title: `Repo Nexus (${String(snapshot.counts.cloned)}/${String(snapshot.counts.active)} active cloned)`,
       placeHolder: 'Select a Repo Nexus workspace action',
     });
     await picked?.action();

@@ -10,6 +10,20 @@ import {
   type CliExecResult,
 } from '../contracts/types';
 import { resolveWorkspaceRoot } from '../helpers/resolveWorkspaceRoot';
+import { redactUrlCredentials } from '../utils/sanitizeCliArg';
+
+export class OperationQueue {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  public enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(task, task);
+    this.tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+}
 
 export interface RunProgressOptions {
   readonly title: string;
@@ -39,17 +53,18 @@ export async function requireWorkspaceRoot(
 export async function runStreamingWithProgress(options: RunProgressOptions): Promise<CliExecResult> {
   const { title, args, cwd, cliGateway, configService, logger, cancellable = true } = options;
   const config = configService.getConfig();
+  const safeCommand = redactUrlCredentials(`rnex ${args.join(' ')}`);
 
   if (config.revealOutputOnRun === 'always') {
     logger.show(true);
   }
 
-  logger.info(`> rnex ${args.join(' ')}`);
+  logger.info(`> ${safeCommand}`);
 
   const result = await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title,
+      title: redactUrlCredentials(title),
       cancellable,
     },
     async (_progress, token) => {
@@ -73,7 +88,7 @@ export async function runStreamingWithProgress(options: RunProgressOptions): Pro
   );
 
   if (result.cancelled) {
-    logger.warn(`Cancelled: rnex ${args.join(' ')}`);
+    logger.warn(`Cancelled: ${safeCommand}`);
     return result;
   }
 
@@ -81,7 +96,7 @@ export async function runStreamingWithProgress(options: RunProgressOptions): Pro
     if (config.revealOutputOnRun === 'onError') {
       logger.show(true);
     }
-    throw new CliExecutionError(`rnex ${args.join(' ')}`, result.exitCode, result.stderr);
+    throw new CliExecutionError(safeCommand, result.exitCode, result.stderr);
   }
 
   return result;

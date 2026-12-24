@@ -8,6 +8,7 @@ import type {
   PluginStatus,
 } from '../contracts/types';
 import { formatRepoDescription, getRepoContextValue } from '../helpers/formatStatusBadge';
+import { redactUrlCredentials } from '../utils/sanitizeCliArg';
 
 export interface RepoTreeNode {
   readonly kind: 'repo';
@@ -58,7 +59,7 @@ export class MemberReposTreeProvider
     const tooltipLines = [
       `Repository: ${repo.name}`,
       `State: ${formatRepoDescription(repo)}`,
-      ...(repo.url ? [`URL: ${repo.url}`] : []),
+      ...(repo.url ? [`URL: ${redactUrlCredentials(repo.url)}`] : []),
       ...(repo.localPath ? [`Path: ${repo.localPath}`] : []),
     ];
     item.tooltip = tooltipLines.join('\n');

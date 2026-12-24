@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ICommand } from '../contracts/ICommand';
@@ -8,8 +9,20 @@ import type { RepoTreeNode } from '../views/NexusTreeProvider';
 import { requireWorkspaceRoot } from './commandHelpers';
 
 function isPathInsideWorkspace(targetPath: string, workspaceRoot: string): boolean {
-  const rel = path.relative(path.resolve(workspaceRoot), path.resolve(targetPath));
-  return rel.length > 0 && !rel.startsWith('..') && !path.isAbsolute(rel);
+  const resolvedRoot = path.resolve(workspaceRoot);
+  const resolvedTarget = path.resolve(targetPath);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel.length === 0 || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return false;
+  }
+  try {
+    const realRoot = fs.realpathSync(resolvedRoot);
+    const realTarget = fs.realpathSync(resolvedTarget);
+    const realRel = path.relative(realRoot, realTarget);
+    return realRel.length > 0 && !realRel.startsWith('..') && !path.isAbsolute(realRel);
+  } catch {
+    return false;
+  }
 }
 
 async function resolveClonedRepo(

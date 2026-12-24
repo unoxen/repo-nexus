@@ -6,7 +6,7 @@ import type { ILogger } from '../contracts/ILogger';
 import type { IStatusService } from '../contracts/IStatusService';
 import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
 import { WorkspaceNotFoundError } from '../contracts/types';
-import { runStreamingWithProgress } from './commandHelpers';
+import { OperationQueue, runStreamingWithProgress } from './commandHelpers';
 
 export class InitCommand implements ICommand {
   public readonly id = 'rnex.init';
@@ -16,6 +16,7 @@ export class InitCommand implements ICommand {
   private readonly statusService: IStatusService;
   private readonly workspaceFs: IWorkspaceFs;
   private readonly logger: ILogger;
+  private readonly queue: OperationQueue;
 
   public constructor(
     cliGateway: ICliGateway,
@@ -23,12 +24,14 @@ export class InitCommand implements ICommand {
     statusService: IStatusService,
     workspaceFs: IWorkspaceFs,
     logger: ILogger,
+    queue?: OperationQueue,
   ) {
     this.cliGateway = cliGateway;
     this.configService = configService;
     this.statusService = statusService;
     this.workspaceFs = workspaceFs;
     this.logger = logger;
+    this.queue = queue ?? new OperationQueue();
   }
 
   public async execute(): Promise<void> {
@@ -53,21 +56,23 @@ export class InitCommand implements ICommand {
       return;
     }
 
-    this.statusService.setRefreshing('initializing...');
-    try {
-      const result = await runStreamingWithProgress({
-        title: 'Repo Nexus: Initializing workspace...',
-        args: ['init', '-y'],
-        cwd: targetDir,
-        cliGateway: this.cliGateway,
-        configService: this.configService,
-        logger: this.logger,
-      });
-      if (!result.cancelled) {
-        await vscode.window.showInformationMessage('Repo Nexus workspace initialized.');
+    await this.queue.enqueue(async () => {
+      this.statusService.setRefreshing('initializing...');
+      try {
+        const result = await runStreamingWithProgress({
+          title: 'Repo Nexus: Initializing workspace...',
+          args: ['init', '-y'],
+          cwd: targetDir,
+          cliGateway: this.cliGateway,
+          configService: this.configService,
+          logger: this.logger,
+        });
+        if (!result.cancelled) {
+          await vscode.window.showInformationMessage('Repo Nexus workspace initialized.');
+        }
+      } finally {
+        await this.statusService.refresh('init');
       }
-    } finally {
-      await this.statusService.refresh('init');
-    }
+    });
   }
 }

@@ -37,6 +37,12 @@
     "workspaceContains:.rnex.yaml",
     "workspaceContains:.local.rnex.yaml"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Spawning the rnex CLI and automatic sync on manifest save are disabled in Restricted Mode."
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "Repo Nexus",
@@ -44,7 +50,8 @@
         "rnex.cliPath": {
           "type": "string",
           "default": "rnex",
-          "description": "Path to the rnex executable (validated against path traversal and shell metacharacters)."
+          "scope": "machine",
+          "description": "Path to the rnex executable (bare name resolved via PATH or an absolute path)."
         },
         "rnex.status.enabled": {
           "type": "boolean",
@@ -83,6 +90,7 @@
         "rnex.workspace.autoSyncOnManifestSave": {
           "type": "boolean",
           "default": false,
+          "scope": "machine",
           "description": "Automatically run rnex sync when rnex.yaml or .local.rnex.yaml is saved."
         },
         "rnex.logging.level": {

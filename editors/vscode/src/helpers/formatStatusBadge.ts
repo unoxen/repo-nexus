@@ -64,9 +64,9 @@ export function formatStatusBarPresentation(
     }
 
     case 'healthy': {
-      const { active, total, cloned } = snapshot.counts;
+      const { active, cloned } = snapshot.counts;
       const text = config.showCounts
-        ? `$(repo) rnex: ${String(cloned)}/${String(total)} synced`
+        ? `$(repo) rnex: ${String(cloned)}/${String(active)} synced`
         : '$(repo) rnex: synced';
       const versionLine = snapshot.cliVersion ? `CLI v${snapshot.cliVersion}` : 'CLI ready';
       const tooltip = `Repo Nexus (${versionLine}) — ${String(cloned)}/${String(active)} active repos cloned and clean. Click for actions.`;
@@ -90,6 +90,9 @@ export function formatStatusBarPresentation(
       }
       if (snapshot.syncOutOfDate) {
         reasons.push('sync needed');
+      }
+      if (snapshot.plugins.some((p) => p.missing)) {
+        reasons.push('missing plugin');
       }
       const suffix = reasons.length > 0 ? ` (${reasons.join(', ')})` : '';
       const text = config.showCounts

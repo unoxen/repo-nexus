@@ -6,11 +6,12 @@ import type { ILogger } from '../contracts/ILogger';
 import type { IStatusService } from '../contracts/IStatusService';
 import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
 import {
+  redactUrlCredentials,
   validateBranchName,
   validateGitUrl,
   validateRepoName,
 } from '../utils/sanitizeCliArg';
-import { requireWorkspaceRoot, runStreamingWithProgress } from './commandHelpers';
+import { OperationQueue, requireWorkspaceRoot, runStreamingWithProgress } from './commandHelpers';
 
 export class AddRepoCommand implements ICommand {
   public readonly id = 'rnex.repo.add';
@@ -20,6 +21,7 @@ export class AddRepoCommand implements ICommand {
   private readonly statusService: IStatusService;
   private readonly workspaceFs: IWorkspaceFs;
   private readonly logger: ILogger;
+  private readonly queue: OperationQueue;
 
   public constructor(
     cliGateway: ICliGateway,
@@ -27,12 +29,14 @@ export class AddRepoCommand implements ICommand {
     statusService: IStatusService,
     workspaceFs: IWorkspaceFs,
     logger: ILogger,
+    queue?: OperationQueue,
   ) {
     this.cliGateway = cliGateway;
     this.configService = configService;
     this.statusService = statusService;
     this.workspaceFs = workspaceFs;
     this.logger = logger;
+    this.queue = queue ?? new OperationQueue();
   }
 
   public async execute(): Promise<void> {
@@ -109,24 +113,27 @@ export class AddRepoCommand implements ICommand {
       args.push('--branch', branch);
     }
 
-    this.statusService.setRefreshing('adding repo...');
-    try {
-      const result = await runStreamingWithProgress({
-        title: `Repo Nexus: Adding ${name ?? url}...`,
-        args,
-        cwd,
-        cliGateway: this.cliGateway,
-        configService: this.configService,
-        logger: this.logger,
-        cancellable: true,
-      });
-      if (!result.cancelled) {
-        await vscode.window.showInformationMessage(
-          `Repo Nexus: Added repository "${name ?? url}".`,
-        );
+    const displayTarget = name ?? redactUrlCredentials(url);
+    await this.queue.enqueue(async () => {
+      this.statusService.setRefreshing('adding repo...');
+      try {
+        const result = await runStreamingWithProgress({
+          title: `Repo Nexus: Adding ${displayTarget}...`,
+          args,
+          cwd,
+          cliGateway: this.cliGateway,
+          configService: this.configService,
+          logger: this.logger,
+          cancellable: true,
+        });
+        if (!result.cancelled) {
+          await vscode.window.showInformationMessage(
+            `Repo Nexus: Added repository "${displayTarget}".`,
+          );
+        }
+      } finally {
+        await this.statusService.refresh('repo-add');
       }
-    } finally {
-      await this.statusService.refresh('repo-add');
-    }
+    });
   }
 }

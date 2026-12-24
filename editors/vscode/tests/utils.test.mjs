@@ -11,11 +11,13 @@ const {
   validateCliArgs,
   stripAnsi,
   sanitizeForLog,
+  redactUrlCredentials,
 } = loadSrcModule('utils/sanitizeCliArg.ts');
 const {
   parseVersionOutput,
   parseStatusOutput,
   parseLocalDisabledRepos,
+  parseRepoCustomPaths,
 } = loadSrcModule('utils/parseStatusOutput.ts');
 const {
   formatStatusBarPresentation,
@@ -59,6 +61,8 @@ describe('utils/sanitizeCliArg', () => {
     assert.throws(() => validateCliPath('rnex | cat'), /shell metacharacters/);
     assert.throws(() => validateCliPath('$(whoami)'), /shell metacharacters/);
     assert.throws(() => validateCliPath('../bin/rnex'), /traversal/);
+    assert.throws(() => validateCliPath('./rnex'), /relative paths with separators/);
+    assert.throws(() => validateCliPath('bin/rnex'), /relative paths with separators/);
     assert.throws(() => validateCliPath('rnex\x00evil'), /control characters/);
   });
 
@@ -110,6 +114,10 @@ describe('utils/sanitizeCliArg', () => {
     assert.match(safe, /https:\/\/\*\*\*@github\.com/);
     assert.match(safe, /Bearer \[REDACTED\]/);
     assert.match(safe, /GITHUB_TOKEN=\[REDACTED\]/);
+    assert.equal(
+      redactUrlCredentials('https://alice:secret@github.com/org/repo.git'),
+      'https://***@github.com/org/repo.git',
+    );
   });
 });
 
@@ -191,6 +199,31 @@ plugins:
     assert.equal(disabled.has('active-one'), false);
     assert.equal(disabled.has('claude'), false);
   });
+
+  it('resolves custom repo paths, relative reposDir, missing AI context, and redacts parsed URLs', () => {
+    const sharedYaml = `
+repos:
+  custom-svc:
+    path: services/custom-svc
+`;
+    const customPaths = parseRepoCustomPaths(sharedYaml);
+    assert.equal(customPaths.get('custom-svc'), 'services/custom-svc');
+
+    const statusOut = [
+      'Configuration:',
+      '  ● Repo Config:   /ws/rnex.yaml (loaded)',
+      '  ● Repos Dir:     alt-repos',
+      'Workspace AI Context (Routing):',
+      '  ✗ .rnex/ai-instructions.md (compiled AI instructions — MISSING; run "rnex sync" to create)',
+      'Member Repositories:',
+      '  ● custom-svc [main] - https://user:pw@example.invalid/org/custom.git',
+    ].join('\n');
+
+    const parsed = parseStatusOutput(statusOut, '/ws', customPaths);
+    assert.equal(parsed.missingAiContext, true);
+    assert.equal(parsed.repos[0].localPath, '/ws/services/custom-svc');
+    assert.equal(parsed.repos[0].url, 'https://***@example.invalid/org/custom.git');
+  });
 });
 
 describe('helpers/formatStatusBadge & resolveWorkspaceRoot', () => {
@@ -220,6 +253,29 @@ describe('helpers/formatStatusBadge & resolveWorkspaceRoot', () => {
     assert.equal(
       formatStatusBarPresentation({ ...base, state: 'healthy' }, DEFAULT_CONFIG).text,
       '$(repo) rnex: 4/4 synced',
+    );
+    assert.equal(
+      formatStatusBarPresentation(
+        {
+          ...base,
+          state: 'healthy',
+          counts: { total: 4, active: 3, cloned: 3, uncloned: 0, disabled: 1, dirty: 0 },
+        },
+        DEFAULT_CONFIG,
+      ).text,
+      '$(repo) rnex: 3/3 synced',
+    );
+    assert.equal(
+      formatStatusBarPresentation(
+        {
+          ...base,
+          state: 'attention',
+          plugins: [{ name: 'missing-p', enabled: true, disabledLocally: false, missing: true }],
+          counts: { total: 4, active: 4, cloned: 4, uncloned: 0, disabled: 0, dirty: 0 },
+        },
+        DEFAULT_CONFIG,
+      ).text,
+      '$(repo-force-push) rnex: 4/4 (missing plugin)',
     );
     assert.equal(
       formatStatusBarPresentation(
@@ -284,5 +340,11 @@ describe('helpers/formatStatusBadge & resolveWorkspaceRoot', () => {
 
     const missing = await resolveWorkspaceRoot(['/tmp/unrelated'], fakeFs);
     assert.equal(missing, undefined);
+
+    const localOnlyFiles = new Set(['/tmp/local-only/.local.rnex.yaml']);
+    assert.equal(
+      await resolveWorkspaceRoot(['/tmp/local-only'], { exists: async (p) => localOnlyFiles.has(p) }),
+      undefined,
+    );
   });
 });

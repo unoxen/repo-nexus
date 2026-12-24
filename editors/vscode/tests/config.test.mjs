@@ -73,6 +73,10 @@ describe('config/ConfigService', () => {
 
     assert.equal(service.getConfig().loggingLevel, 'debug');
     assert.deepEqual(seen, ['debug']);
+
+    // Unchanged effective config must not re-notify listeners
+    triggerChange();
+    assert.deepEqual(seen, ['debug']);
     service.dispose();
   });
 

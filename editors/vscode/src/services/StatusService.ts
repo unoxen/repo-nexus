@@ -6,6 +6,7 @@ import type { IStatusService } from '../contracts/IStatusService';
 import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
 import {
   CliNotFoundError,
+  WorkspaceUntrustedError,
   type AiContextFileStatus,
   type DisposableLike,
   type MemberRepoStatus,
@@ -14,7 +15,11 @@ import {
 } from '../contracts/types';
 import { resolveWorkspaceRoot } from '../helpers/resolveWorkspaceRoot';
 import { createDebounced, type DebouncedFunction } from '../utils/debounce';
-import { parseLocalDisabledRepos, parseStatusOutput } from '../utils/parseStatusOutput';
+import {
+  parseLocalDisabledRepos,
+  parseRepoCustomPaths,
+  parseStatusOutput,
+} from '../utils/parseStatusOutput';
 import { sanitizeForLog } from '../utils/sanitizeCliArg';
 
 const WATCH_DEBOUNCE_MS = 500;
@@ -102,6 +107,7 @@ async function mapWithConcurrency<TInput, TOutput>(
 export interface StatusServiceOptions {
   readonly debounceMs?: number;
   readonly onContextChange?: (contextKey: string, value: boolean) => void;
+  readonly isTrusted?: () => boolean;
 }
 
 export class StatusService implements IStatusService {
@@ -110,9 +116,11 @@ export class StatusService implements IStatusService {
   private readonly workspaceFs: IWorkspaceFs;
   private readonly logger: ILogger;
   private readonly onContextChange: ((contextKey: string, value: boolean) => void) | undefined;
+  private readonly isTrusted: () => boolean;
   private readonly listeners = new Set<(snapshot: WorkspaceStatusSnapshot) => void>();
   private readonly debouncedRefresh: DebouncedFunction<[string]>;
   private readonly disposables: DisposableLike[] = [];
+  private readonly watcherDisposables: DisposableLike[] = [];
 
   private snapshot: WorkspaceStatusSnapshot = createInitialSnapshot();
   private refreshGeneration = 0;
@@ -134,6 +142,7 @@ export class StatusService implements IStatusService {
     this.workspaceFs = workspaceFs;
     this.logger = logger;
     this.onContextChange = options?.onContextChange;
+    this.isTrusted = options?.isTrusted ?? (() => true);
     this.lastCliPath = configService.getConfig().cliPath;
 
     const delay = options?.debounceMs ?? WATCH_DEBOUNCE_MS;
@@ -173,25 +182,15 @@ export class StatusService implements IStatusService {
     }
     this.started = true;
 
-    const watchPatterns = [
-      '**/rnex.yaml',
-      '**/.rnex.yaml',
-      '**/.local.rnex.yaml',
-      '**/.rnex/sync_stamp',
-      '**/.rnex/ai-instructions.md',
-      '**/.rnex/repos-instructions.md',
-      '**/.rnex/plugins/**',
-    ];
+    this.registerWatchers();
 
-    for (const pattern of watchPatterns) {
-      const sub = this.workspaceFs.watch(pattern, (uriPath) => {
-        if (uriPath.includes(`${path.sep}node_modules${path.sep}`) || uriPath.includes(`${path.sep}.git${path.sep}`)) {
-          return;
-        }
-        this.logger.debug(`Watcher event on ${uriPath}; scheduling status refresh.`);
-        this.debouncedRefresh('watcher');
-      });
-      this.disposables.push(sub);
+    const folderSub = this.workspaceFs.onDidChangeWorkspaceFolders?.(() => {
+      this.logger.debug('Workspace folders changed; recreating watchers and scheduling status refresh.');
+      this.registerWatchers();
+      this.debouncedRefresh('workspace-folders');
+    });
+    if (folderSub) {
+      this.disposables.push(folderSub);
     }
 
     const configSub = this.configService.onDidChange((cfg) => {
@@ -210,6 +209,9 @@ export class StatusService implements IStatusService {
   public async refresh(reason = 'manual'): Promise<WorkspaceStatusSnapshot> {
     if (this.disposed) {
       return this.snapshot;
+    }
+    if (!this.isTrusted()) {
+      throw new WorkspaceUntrustedError();
     }
 
     // Cancel any in-flight refresh so only the latest generation can commit state.
@@ -285,17 +287,41 @@ export class StatusService implements IStatusService {
         return next;
       }
 
-      const parsed = parseStatusOutput(result.stdout, workspaceRoot);
+      // Read shared + local manifests (best-effort) to resolve custom repos.<name>.path
+      // and local override enabled flags accurately.
+      const customRepoPaths = new Map<string, string>();
+      try {
+        const sharedYaml = await this.workspaceFs.readFile(manifestPath);
+        for (const [repoName, customPath] of parseRepoCustomPaths(sharedYaml)) {
+          customRepoPaths.set(repoName, customPath);
+        }
+      } catch {
+        // Ignore unreadable shared manifest during enrichment
+      }
 
-      // Enrich disabled repos with local override flag from .local.rnex.yaml
       let localDisabled = new Set<string>();
       const localManifestPath = path.join(workspaceRoot, '.local.rnex.yaml');
-      if (parsed.localManifestExists || (await this.workspaceFs.exists(localManifestPath))) {
+      const hasLocalManifestHint = await this.workspaceFs.exists(localManifestPath);
+      let localYamlContent: string | undefined;
+      if (hasLocalManifestHint) {
         try {
-          const localYaml = await this.workspaceFs.readFile(localManifestPath);
-          localDisabled = new Set(parseLocalDisabledRepos(localYaml));
+          localYamlContent = await this.workspaceFs.readFile(localManifestPath);
+          localDisabled = new Set(parseLocalDisabledRepos(localYamlContent));
+          for (const [repoName, customPath] of parseRepoCustomPaths(localYamlContent)) {
+            customRepoPaths.set(repoName, customPath);
+          }
         } catch {
           // Ignore unreadable local manifest; treat as no local overrides detected
+        }
+      }
+
+      const parsed = parseStatusOutput(result.stdout, workspaceRoot, customRepoPaths);
+      if (parsed.localManifestExists && !localYamlContent) {
+        try {
+          localYamlContent = await this.workspaceFs.readFile(localManifestPath);
+          localDisabled = new Set(parseLocalDisabledRepos(localYamlContent));
+        } catch {
+          // Ignore unreadable local manifest
         }
       }
 
@@ -340,8 +366,13 @@ export class StatusService implements IStatusService {
       }
 
       const counts = computeCounts(enrichedRepos);
+      const hasMissingPlugin = parsed.plugins.some((plugin) => plugin.missing);
       const needsAttention =
-        counts.uncloned > 0 || counts.dirty > 0 || parsed.syncOutOfDate;
+        counts.uncloned > 0 ||
+        counts.dirty > 0 ||
+        parsed.syncOutOfDate ||
+        hasMissingPlugin ||
+        parsed.missingAiContext;
 
       const next: WorkspaceStatusSnapshot = {
         state: needsAttention ? 'attention' : 'healthy',
@@ -363,6 +394,9 @@ export class StatusService implements IStatusService {
     } catch (err) {
       if (generation !== this.refreshGeneration || this.disposed) {
         return this.snapshot;
+      }
+      if (err instanceof WorkspaceUntrustedError) {
+        throw err;
       }
       if (err instanceof CliNotFoundError) {
         const next: WorkspaceStatusSnapshot = {
@@ -395,11 +429,48 @@ export class StatusService implements IStatusService {
     this.debouncedRefresh.cancel();
     this.activeController?.abort();
     this.clearPolling();
+    this.clearWatchers();
     for (const sub of this.disposables) {
       sub.dispose();
     }
     this.disposables.length = 0;
     this.listeners.clear();
+  }
+
+  private registerWatchers(): void {
+    this.clearWatchers();
+    if (this.disposed) {
+      return;
+    }
+    const watchPatterns = [
+      '**/rnex.yaml',
+      '**/.rnex.yaml',
+      '**/.local.rnex.yaml',
+      '**/.rnex/sync_stamp',
+      '**/.rnex/ai-instructions.md',
+      '**/.rnex/repos-instructions.md',
+      '**/.rnex/plugins/**',
+    ];
+    for (const pattern of watchPatterns) {
+      const sub = this.workspaceFs.watch(pattern, (uriPath) => {
+        if (
+          uriPath.includes(`${path.sep}node_modules${path.sep}`) ||
+          uriPath.includes(`${path.sep}.git${path.sep}`)
+        ) {
+          return;
+        }
+        this.logger.debug(`Watcher event on ${uriPath}; scheduling status refresh.`);
+        this.debouncedRefresh('watcher');
+      });
+      this.watcherDisposables.push(sub);
+    }
+  }
+
+  private clearWatchers(): void {
+    for (const sub of this.watcherDisposables) {
+      sub.dispose();
+    }
+    this.watcherDisposables.length = 0;
   }
 
   private configurePolling(intervalSeconds: number): void {
