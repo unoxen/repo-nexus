@@ -381,7 +381,9 @@ run_plugin_git_hooks() {
     _h_cand="$(_resolve_plugin_hook_script "$RNEX_ROOT" "$_pname" "git_${_hook_name}.sh" "${_hook_name}.sh" || true)"
 
     if [ -n "$_h_cand" ] && [ -f "$_h_cand" ]; then
-      if [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && command -v _plugin_is_builtin >/dev/null 2>&1; then
+      # shellcheck disable=SC2031
+      _rpgh_ignore_hooks="${RNEX_IGNORE_HOOKS:-0}"
+      if [ "$_rpgh_ignore_hooks" = "1" ] && command -v _plugin_is_builtin >/dev/null 2>&1; then
         _h_pdir="$(dirname -- "$(dirname -- "$_h_cand")")"
         if ! _plugin_is_builtin "$_pname" "$_h_pdir"; then
           continue
@@ -403,7 +405,7 @@ run_plugin_git_hooks() {
         RNEX_ARGS="$RNEX_ARGS" \
         RNEX_QUIET="$RNEX_QUIET" \
         RNEX_LIB_DIR="${RNEX_LIB_DIR:-}" \
-        RNEX_IGNORE_HOOKS="${RNEX_IGNORE_HOOKS:-0}" \
+        RNEX_IGNORE_HOOKS="$_rpgh_ignore_hooks" \
         RNEX_CONFIG_FILE="${RNEX_CONFIG_FILE:-rnex.yaml}" \
         RNEX_LOCAL_CONFIG_FILE="${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}" \
         "$_h_cand" "$@" || _rpgh_item_rc=$?

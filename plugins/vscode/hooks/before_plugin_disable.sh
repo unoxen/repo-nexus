@@ -31,6 +31,9 @@ for _cand in "${RNEX_PLUGINS_DIR:+$RNEX_PLUGINS_DIR/vscode}" "$_hook_parent" "${
     break
   fi
 done
-[ "$_v_loaded" -eq 1 ] && command -v on_plugin_disable >/dev/null 2>&1 || { printf '[✗] vscode hook: on_plugin_disable unavailable\n' >&2; exit 1; }
+if [ "$_v_loaded" -ne 1 ] || ! command -v on_plugin_disable >/dev/null 2>&1; then
+  printf '[✗] vscode hook: on_plugin_disable unavailable\n' >&2
+  exit 1
+fi
 
 on_plugin_disable "$_root"

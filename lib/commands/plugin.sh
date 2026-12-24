@@ -407,16 +407,20 @@ cmd_plugin() {
   # 3. Check if command belongs to an available but disabled plugin
   _cp_d_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_cpd" 2>/dev/null || mktemp)"
   list_all_available_plugin_dirs > "$_cp_d_tmp" 2>/dev/null || true
+  _disabled_owner=""
   while IFS= read -r _pdir || [ -n "$_pdir" ]; do
     [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
     _p="$(plugin_get_field "$_pdir" "name" 2>/dev/null || basename "$_pdir")"
     [ -n "$_p" ] || continue
     if plugin_has_command "$_p" "$_action"; then
-      rm -f "$_cp_d_tmp"
-      die "Command '$_action' belongs to plugin '$_p', which is currently disabled. Run: rnex plugin enable $_p"
+      _disabled_owner="$_p"
+      break
     fi
   done < "$_cp_d_tmp"
   rm -f "$_cp_d_tmp"
+  if [ -n "$_disabled_owner" ]; then
+    die "Command '$_action' belongs to plugin '$_disabled_owner', which is currently disabled. Run: rnex plugin enable $_disabled_owner"
+  fi
 
   die "Unknown plugin subcommand or plugin: $_action (try 'rnex plugin list')"
 }

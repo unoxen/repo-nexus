@@ -413,13 +413,18 @@ lint_existing_wiki_directory() {
             fi
             _fixes_count=$((_fixes_count + 1))
 
+            _reroute_err=0
             while IFS= read -r _m_line <&7; do
                 [ -n "$_m_line" ] || continue
-                _rerouted="$(reroute_wiki_entry_line "$_m_line" "$_base_id")" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
+                _rerouted="$(reroute_wiki_entry_line "$_m_line" "$_base_id")" || { _reroute_err=1; break; }
                 _target_shard_id="${_rerouted%%|*}"
                 _title="${_rerouted#*|}"
-                append_wiki_log_entry "lint" "updated: \`${_target_shard_id}.md\` (re-routed misplaced entry \"${_title}\")" || { rm -f "$_valid_entries" "$_misplaced_entries"; return 1; }
+                append_wiki_log_entry "lint" "updated: \`${_target_shard_id}.md\` (re-routed misplaced entry \"${_title}\")" || { _reroute_err=1; break; }
             done 7< "$_misplaced_entries"
+            if [ "$_reroute_err" -ne 0 ]; then
+                rm -f "$_valid_entries" "$_misplaced_entries"
+                return 1
+            fi
         fi
         rm -f "$_valid_entries" "$_misplaced_entries"
     done

@@ -1417,9 +1417,9 @@ set +e
 (cd "$_p4_hm_ws" && git commit -m "feat: partial stage guard" >/dev/null 2>&1)
 _p4_hc_rc=$?
 set -e
-[ "$_p4_hc_rc" -ne 0 ] && grep -q "unstaged edit" "$_p4_hm_ws/plugins/demo/plugin.yaml" || {
+if [ "$_p4_hc_rc" -eq 0 ] || ! grep -q "unstaged edit" "$_p4_hm_ws/plugins/demo/plugin.yaml"; then
   fail "R9: pre-commit auto-bumped/staged over unstaged working-tree edits"; exit 1;
-}
+fi
 pass
 
 if [ "${_STANDALONE_RUN:-0}" -eq 1 ]; then

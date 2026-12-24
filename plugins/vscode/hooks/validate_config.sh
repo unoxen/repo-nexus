@@ -30,6 +30,9 @@ for _cand in "${RNEX_PLUGINS_DIR:+$RNEX_PLUGINS_DIR/vscode}" "$_hook_parent" "${
     break
   fi
 done
-[ "$_v_loaded" -eq 1 ] && command -v on_validate_config >/dev/null 2>&1 || { printf '[✗] vscode hook: on_validate_config unavailable\n' >&2; exit 1; }
+if [ "$_v_loaded" -ne 1 ] || ! command -v on_validate_config >/dev/null 2>&1; then
+  printf '[✗] vscode hook: on_validate_config unavailable\n' >&2
+  exit 1
+fi
 
 on_validate_config "$_root"

@@ -1708,37 +1708,47 @@ force_reingest_sources_into_btree() {
 
     # 4. Insert newly created entries.
     if [ -s "$_fr_create_lines" ]; then
+        _fr_loop_err=0
         while IFS="$(printf '\t')" read -r _fr_c_rel _fr_c_line <&3; do
             [ -n "$_fr_c_rel" ] || continue
-            _fr_up_res="$(upsert_wiki_entry_line "$_fr_c_line")" || { rm -f "$_fr_create_lines" "$_fr_update_lines"; return 1; }
+            _fr_up_res="$(upsert_wiki_entry_line "$_fr_c_line")" || { _fr_loop_err=1; break; }
             _fr_t_sid="${_fr_up_res%%|*}"
             _fr_t_existed="${_fr_up_res#*|}"
             _fr_created_count=$((_fr_created_count + 1))
-            append_wiki_log_entry "ingest" "created: \`${_fr_c_rel}\` (indexed into \`${_fr_t_sid}.md\`)" || { rm -f "$_fr_create_lines" "$_fr_update_lines"; return 1; }
+            append_wiki_log_entry "ingest" "created: \`${_fr_c_rel}\` (indexed into \`${_fr_t_sid}.md\`)" || { _fr_loop_err=1; break; }
             if [ "$_fr_t_existed" -eq 0 ]; then
-                append_wiki_log_entry "ingest" "created: \`${_fr_t_sid}.md\` (new shard)" || { rm -f "$_fr_create_lines" "$_fr_update_lines"; return 1; }
+                append_wiki_log_entry "ingest" "created: \`${_fr_t_sid}.md\` (new shard)" || { _fr_loop_err=1; break; }
             else
-                append_wiki_log_entry "ingest" "updated: \`${_fr_t_sid}.md\` (appended entry)" || { rm -f "$_fr_create_lines" "$_fr_update_lines"; return 1; }
+                append_wiki_log_entry "ingest" "updated: \`${_fr_t_sid}.md\` (appended entry)" || { _fr_loop_err=1; break; }
             fi
         done 3< "$_fr_create_lines"
+        if [ "$_fr_loop_err" -ne 0 ]; then
+            rm -f "$_fr_create_lines" "$_fr_update_lines"
+            return 1
+        fi
     fi
     rm -f "$_fr_create_lines"
 
     # 5. Re-insert updated entries into their canonical shards.
     if [ -s "$_fr_update_lines" ]; then
+        _fr_loop_err=0
         while IFS="$(printf '\t')" read -r _fr_u_rel _fr_u_line <&3; do
             [ -n "$_fr_u_rel" ] || continue
-            _fr_up_res="$(upsert_wiki_entry_line "$_fr_u_line")" || { rm -f "$_fr_update_lines"; return 1; }
+            _fr_up_res="$(upsert_wiki_entry_line "$_fr_u_line")" || { _fr_loop_err=1; break; }
             _fr_t_sid="${_fr_up_res%%|*}"
             _fr_t_existed="${_fr_up_res#*|}"
             _fr_updated_count=$((_fr_updated_count + 1))
-            append_wiki_log_entry "ingest" "updated: \`${_fr_u_rel}\` (re-indexed into \`${_fr_t_sid}.md\`)" || { rm -f "$_fr_update_lines"; return 1; }
+            append_wiki_log_entry "ingest" "updated: \`${_fr_u_rel}\` (re-indexed into \`${_fr_t_sid}.md\`)" || { _fr_loop_err=1; break; }
             if [ "$_fr_t_existed" -eq 0 ]; then
-                append_wiki_log_entry "ingest" "created: \`${_fr_t_sid}.md\` (new shard)" || { rm -f "$_fr_update_lines"; return 1; }
+                append_wiki_log_entry "ingest" "created: \`${_fr_t_sid}.md\` (new shard)" || { _fr_loop_err=1; break; }
             else
-                append_wiki_log_entry "ingest" "updated: \`${_fr_t_sid}.md\` (updated entry)" || { rm -f "$_fr_update_lines"; return 1; }
+                append_wiki_log_entry "ingest" "updated: \`${_fr_t_sid}.md\` (updated entry)" || { _fr_loop_err=1; break; }
             fi
         done 3< "$_fr_update_lines"
+        if [ "$_fr_loop_err" -ne 0 ]; then
+            rm -f "$_fr_update_lines"
+            return 1
+        fi
     fi
     rm -f "$_fr_update_lines"
 

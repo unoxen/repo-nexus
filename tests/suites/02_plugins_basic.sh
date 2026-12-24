@@ -1042,7 +1042,9 @@ _reg_lock="$TEST_REG_WS/.rnex/tmp/stale-test.lock"
 # 4. Dotted identifier non-collision (api.v1 must NOT match apiXv1)
 (
   NEXUS_DIR="$TEST_REG_WS"
+  # shellcheck disable=SC2030
   WORKSPACE_YAML="$TEST_REG_WS/rnex.yaml"
+  # shellcheck disable=SC2030
   WORKSPACE_LOCAL_YAML="$TEST_REG_WS/.local.rnex.yaml"
   . "$TEST_REG_WS/lib/core.sh"
   . "$TEST_REG_WS/lib/yaml.sh"
@@ -1274,9 +1276,9 @@ grep -q "my-codex-hook" "$TEST_P3_WS/.codex/hooks.json" || { fail "B4: user .cod
 grep -q "my-claude-hook" "$TEST_P3_WS/.claude/settings.json" || { fail "B4: user .claude/settings.json hooks wiped"; exit 1; }
 grep -q "keep-reversed-gi" "$TEST_P3_WS/.gitignore" || { fail "B6: reversed/substring .gitignore markers lost user rule"; exit 1; }
 grep -q "unclosed-user-rule" "$TEST_P3_WS/.cursorignore" || { fail "B6: unclosed .cursorignore marker lost user rule"; exit 1; }
-grep -q "keep-user-claude-header" "$TEST_P3_WS/CLAUDE.md" && grep -q "keep-user-claude-footer" "$TEST_P3_WS/CLAUDE.md" || {
-  fail "B6: reversed CLAUDE.md markers corrupted user content"; exit 1;
-}
+if ! grep -q "keep-user-claude-header" "$TEST_P3_WS/CLAUDE.md" || ! grep -q "keep-user-claude-footer" "$TEST_P3_WS/CLAUDE.md"; then
+  fail "B6: reversed CLAUDE.md markers corrupted user content"; exit 1
+fi
 
 # B5: Symlinked provider skills directory must never read/write/delete outside workspace
 _p3_outside_sk="$TEST_TMP/p3-outside-skills"

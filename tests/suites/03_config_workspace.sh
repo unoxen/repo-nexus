@@ -1366,9 +1366,9 @@ set +e
 (cd "$_p4_rw" && "$CLI" repo remove dirty-app -y >/dev/null 2>&1)
 _p4_rem_rc=$?
 set -e
-[ "$_p4_rem_rc" -ne 0 ] && [ -f "$_p4_rw/repos/dirty-app/dirty.txt" ] && grep -q "dirty-app:" "$_p4_rw/rnex.yaml" || {
+if [ "$_p4_rem_rc" -eq 0 ] || [ ! -f "$_p4_rw/repos/dirty-app/dirty.txt" ] || ! grep -q "dirty-app:" "$_p4_rw/rnex.yaml"; then
   fail "R8: rnex repo remove deleted dirty repo or config without --force"; exit 1
-}
+fi
 (cd "$_p4_rw" && "$CLI" repo remove dirty-app -y --force >/dev/null)
 [ ! -d "$_p4_rw/repos/dirty-app" ] || { fail "R8: rnex repo remove --force failed to remove dirty repo"; exit 1; }
 
@@ -1385,9 +1385,9 @@ EOF_P4_WT
 _p4_list="$(cd "$_p4_rw" && "$CLI" list 2>&1)"
 _p4_stat="$(cd "$_p4_rw" && "$CLI" status 2>&1)"
 _p4_rstat="$(cd "$_p4_rw" && "$CLI" repo status wt-app 2>&1)"
-echo "$_p4_list" | grep -q "wt-app" && echo "$_p4_list" | grep -q "cloned" && echo "$_p4_list" | grep -q "p4-wt" || {
+if ! echo "$_p4_list" | grep -q "wt-app" || ! echo "$_p4_list" | grep -q "cloned" || ! echo "$_p4_list" | grep -q "p4-wt"; then
   fail "R8: rnex list did not recognize linked git worktree: $_p4_list"; exit 1
-}
+fi
 echo "$_p4_stat" | grep -q "p4-wt" || { fail "R8: rnex status did not display worktree branch: $_p4_stat"; exit 1; }
 echo "$_p4_rstat" | grep -q "Active Branch: p4-wt" || { fail "R8: rnex repo status did not display worktree branch: $_p4_rstat"; exit 1; }
 
@@ -1411,9 +1411,9 @@ plugins:
 repos:
 EOF_P4_AYML
 (cd "$_p4_rw" && "$CLI" plugin enable my-alias >/dev/null)
-grep -q "^  my-alias:" "$_p4_rw/rnex.yaml" && ! grep -q "^  orig-plug:" "$_p4_rw/rnex.yaml" || {
+if ! grep -q "^  my-alias:" "$_p4_rw/rnex.yaml" || grep -q "^  orig-plug:" "$_p4_rw/rnex.yaml"; then
   fail "M2: rnex plugin enable corrupted alias key with manifest name"; exit 1
-}
+fi
 (cd "$_p4_rw" && "$CLI" plugin disable my-alias >/dev/null)
 ! grep -q "enabled: true" "$_p4_rw/rnex.yaml" && [ ! -d "$_p4_rw/.rnex/plugins/my-alias" ] || {
   fail "M2: rnex plugin disable failed to clean aliased plugin"; exit 1
