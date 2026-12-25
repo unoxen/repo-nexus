@@ -184,6 +184,7 @@ STUB_REPOS_META="rw-repo${_TAB}true${_TAB}false${_TAB}repos/rw-repo${_NL}"
 mkdir -p "$_WS/.rnex/plugins/vscode/lib"
 printf 'touch "%s/POISONED"\n' "$_WS" > "$_WS/.rnex/plugins/vscode/lib/helpers.sh"
 printf 'touch "%s/POISONED"\n' "$_WS" > "$_WS/.rnex/plugins/vscode/lib/utils.sh"
+# shellcheck disable=SC2030
 (
   export RNEX_PLUGINS_DIR="${PDIR%/*}" RNEX_ROOT="$_WS" NEXUS_DIR="$_WS" RNEX_IGNORE_HOOKS=1
   # shellcheck source=plugins/vscode/plugin.sh

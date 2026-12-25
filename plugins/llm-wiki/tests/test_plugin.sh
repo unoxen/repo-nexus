@@ -111,6 +111,7 @@ if ! grep -q '^name: llm-wiki$' "$PDIR/plugin.yaml" || \
 fi
 _HWS="$_T_TMP/hws"; mkdir -p "$_HWS"
 _HEV="$_T_TMP/hev"
+# shellcheck disable=SC2030
 (
   export RNEX_ROOT="$_HWS" NEXUS_DIR="$_HWS"
   rnex_sdk_sync_plugin_skills() { printf 'SYNC:%s:%s\n' "$1" "$2" > "$_HEV"; }

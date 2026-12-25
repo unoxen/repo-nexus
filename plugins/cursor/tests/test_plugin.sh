@@ -45,6 +45,7 @@ pass
 run_test "cursor: hooks/after_sync & before_plugin_disable invoke SDK with frontmatter & plugin guard"
 _CWS="$_T_TMP/ws"; mkdir -p "$_CWS"
 _EVENTS="$_T_TMP/events"
+# shellcheck disable=SC2030
 (
   export RNEX_ROOT="$_CWS" NEXUS_DIR="$_CWS"
   rnex_sdk_sync_frontmatter_instructions() { printf 'FM_SYNC:%s:%s:%s\n' "$1" "$2" "$3" > "$_EVENTS"; }

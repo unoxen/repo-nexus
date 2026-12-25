@@ -256,6 +256,7 @@ _run_hook_internal() {
             *)   _ph_had_e=0 ;;
           esac
           set +e
+          # shellcheck disable=SC2030
           (
             set -e
             RNEX_ROOT="$_hook_root"

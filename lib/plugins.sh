@@ -895,6 +895,7 @@ validate_configured_plugins() {
           _vcp_rc=1
         fi
       elif [ -f "$_vcp_dir/plugin.sh" ]; then
+        # shellcheck disable=SC2016
         if ! env \
           RNEX_ROOT="$_vcp_ws" NEXUS_DIR="$_vcp_ws" \
           RNEX_PLUGIN_DIR="$_vcp_ws/.rnex/plugins/$_vcp_name" \

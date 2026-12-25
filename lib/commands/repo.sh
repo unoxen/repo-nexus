@@ -121,6 +121,7 @@ _repo_clone_one() {
 
 _repo_run_in_dir() {
   _rrid_name="$1"; _rrid_dir="$2"; _rrid_branch="$3"; shift 3
+  # shellcheck disable=SC2030
   (
     RNEX_REPO_NAME="$_rrid_name"
     RNEX_REPO_PATH="$_rrid_dir"
@@ -174,6 +175,7 @@ cmd_repo_add() {
   [ -n "$_name" ] || die "Could not determine repository name from '$_url'"
   [ -n "$_url" ] || die "Usage: rnex repo add <url> [--name <name>] [--branch <branch>] [--local] [--disabled] [--readonly]"
   validate_repo_name "$_name" || die "Invalid repository name '$_name' (path traversal, separators, and leading '-' are disallowed)"
+  # shellcheck disable=SC2031
   export RNEX_REPO_NAME="$_name"
 
   ensure_repos_dir

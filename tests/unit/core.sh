@@ -97,6 +97,7 @@ fi
 pass
 
 run_test "core: lib/rnex-env.sh standalone env -i bootstrap"
+# shellcheck disable=SC2016
 env -i PATH="$PATH" HOME="$HOME" RNEX_ROOT="$DIR" sh -c '
   . "$1/lib/rnex-env.sh"
   command -v rnex_sdk_sync_provider >/dev/null 2>&1

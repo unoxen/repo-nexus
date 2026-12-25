@@ -53,6 +53,7 @@ yaml_get_repos_dir() { printf 'repos'; }
 _PWS="$_T_TMP/ws"
 _BUILTIN="$_T_TMP/builtin-plugins"
 mkdir -p "$_PWS/plugins/over" "$_BUILTIN/over" "$_BUILTIN/core-p/commands" "$_PWS/ext-p/hooks"
+# shellcheck disable=SC2031
 export NEXUS_DIR="$_PWS" RNEX_ROOT="$_PWS" SCRIPT_LOCATION="$_T_TMP" RNEX_PLUGINS_DIR="$_BUILTIN"
 printf 'name: over\nversion: 1.0.0\ndescription: builtin\n' > "$_BUILTIN/over/plugin.yaml"
 printf 'name: over\nversion: 2.0.0\ndescription: local-override\n' > "$_PWS/plugins/over/plugin.yaml"
