@@ -4,7 +4,6 @@
 # lib/commands/status.sh — Workspace health and status diagnostics
 # ============================================================================
 
-# Check if a directory contains any rnex-* user skill pointers or skill bundles.
 _status_has_rnex_skills() {
   [ -d "$1" ] || return 1
   for _shs_e in "$1"/rnex-*.md "$1"/rnex-*; do
@@ -13,33 +12,7 @@ _status_has_rnex_skills() {
   return 1
 }
 
-# Print comprehensive read-only workspace diagnostic report:
-# Shows configuration status, gitignore rules, AI context routing, registered plugins,
-# git hooks status, and member repository status.
-cmd_status() {
-  require_workspace
-  if command -v yaml_check_deprecated_manifest_keys >/dev/null 2>&1; then
-    yaml_check_deprecated_manifest_keys || return 1
-  fi
-
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      -f|--fix)
-        die "'rnex status --fix' is removed. Use 'rnex sync' to reconcile the workspace."
-        ;;
-      -y|--yes|-q|--quiet) ;;
-      *) ;;
-    esac
-    shift
-  done
-
-  # --------------------------------------------------------------------------
-  # Read-Only Inspection mode (rnex status)
-  # --------------------------------------------------------------------------
-  printf '\n%b%s%b\n' "$_B" "Repo Nexus Workspace Status" "$_NC"
-  printf '=%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28
-  printf '\n\n'
-
+_status_config() {
   printf '%bConfiguration:%b\n' "$_BOLD" "$_NC"
   if [ -f "$WORKSPACE_YAML" ]; then
     printf '  %b●%b Repo Config:   %s %b(loaded)%b\n' "$_G" "$_NC" "$WORKSPACE_YAML" "$_DIM" "$_NC"
@@ -64,7 +37,7 @@ cmd_status() {
   _gi="$NEXUS_DIR/.gitignore"
   _repos_dir_name="$(yaml_get_repos_dir 2>/dev/null || printf 'repos')"
   [ -n "$_repos_dir_name" ] || _repos_dir_name="repos"
-  _gi_repos=0; _gi_local=0; _gi_has_rnex=0; _gi_has_markers=0; _gi_custom_ok=1
+  _gi_repos=0 _gi_local=0 _gi_has_rnex=0 _gi_has_markers=0 _gi_custom_ok=1
   if [ -f "$_gi" ]; then
     (grep -q "^${_repos_dir_name}/" "$_gi" 2>/dev/null || grep -q "^${_repos_dir_name}\*" "$_gi" 2>/dev/null || grep -q '^repos' "$_gi" 2>/dev/null) && _gi_repos=1
     grep -qF "$RNEX_LOCAL_CONFIG_FILE" "$_gi" 2>/dev/null && _gi_local=1
@@ -76,13 +49,9 @@ cmd_status() {
       _gi_act_tmp="$(rnex_mktemp_in "$NEXUS_DIR/.rnex/tmp" ".gi_act" 2>/dev/null || mktemp)"
       _build_rnex_gitignore_section "$NEXUS_DIR" > "$_gi_exp_tmp"
       awk -v s="${GITIGNORE_MARKER_START:-# REPO-NEXUS:START}" -v e="${GITIGNORE_MARKER_END:-# REPO-NEXUS:END}" '
-        $0 == s { in_b = 1 }
-        in_b { print }
-        $0 == e { in_b = 0; exit }
+        $0 == s { in_b = 1 } in_b { print } $0 == e { in_b = 0; exit }
       ' "$_gi" > "$_gi_act_tmp"
-      if ! cmp -s "$_gi_exp_tmp" "$_gi_act_tmp"; then
-        _gi_custom_ok=0
-      fi
+      cmp -s "$_gi_exp_tmp" "$_gi_act_tmp" || _gi_custom_ok=0
       rm -f "$_gi_exp_tmp" "$_gi_act_tmp"
     fi
   fi
@@ -92,12 +61,13 @@ cmd_status() {
   else
     printf '  %b!%b Git Ignore:    recommend running "rnex sync" to update .gitignore (%s/, local configs)\n' "$_Y" "$_NC" "$_repos_dir_name"
   fi
+}
 
-  _git_dir=""
+_status_git_hooks() {
   _git_dir_label=".git"
   if git -C "$NEXUS_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     _git_dir="$(git -C "$NEXUS_DIR" rev-parse --git-dir 2>/dev/null || echo "$NEXUS_DIR/.git")"
-    _git_dir_label="$(basename "$_git_dir")"
+    _git_dir_label="${_git_dir##*/}"
   fi
 
   _hooks_verify_rc=0
@@ -108,16 +78,13 @@ cmd_status() {
   elif [ "$_hooks_verify_rc" -eq 1 ]; then
     printf '  %b!%b Git Hooks:     configured in git.hooks, but wrappers missing in %s/hooks (run "rnex sync")\n' "$_Y" "$_NC" "$_git_dir_label"
   else
-    # Exit code 2: no Git hooks configured in workspace
     _any_wrappers=0
     _chk_dir="$(hooks_get_dir "$NEXUS_DIR" 2>/dev/null || true)"
     if [ -n "$_chk_dir" ] && [ -d "$_chk_dir" ]; then
       for _wh in "$_chk_dir"/*; do
         [ -f "$_wh" ] || continue
-        if grep -q "REPO-NEXUS-HOOK-WRAPPER" "$_wh" 2>/dev/null || \
-           grep -q "Managed automatically by rnex" "$_wh" 2>/dev/null; then
-          _any_wrappers=1
-          break
+        if grep -q "REPO-NEXUS-HOOK-WRAPPER" "$_wh" 2>/dev/null || grep -q "Managed automatically by rnex" "$_wh" 2>/dev/null; then
+          _any_wrappers=1; break
         fi
       done
     fi
@@ -127,9 +94,10 @@ cmd_status() {
       printf '  %b○%b Git Hooks:     none configured in git.hooks (run "rnex sync" to install wrappers)\n' "$_DIM" "$_NC"
     fi
   fi
-
   printf '\n'
+}
 
+_status_ai_context() {
   printf '%bWorkspace AI Context (Routing):%b\n' "$_BOLD" "$_NC"
   if [ -f "$NEXUS_DIR/.rnex/ai-instructions.md" ]; then
     printf '  %b✓%b %s %b(compiled AI instructions)%b\n' "$_G" "$_NC" ".rnex/ai-instructions.md" "$_DIM" "$_NC"
@@ -142,108 +110,135 @@ cmd_status() {
     printf '  %b✓%b %s %b(standard instructions directive)%b\n' "$_G" "$_NC" "AGENTS.md" "$_DIM" "$_NC"
     _has_any_instructions=1
   fi
-  _st_pdirs_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_st_pdirs" 2>/dev/null || mktemp)"
-  list_all_available_plugin_dirs > "$_st_pdirs_tmp" 2>/dev/null || true
-  while IFS= read -r _pdir || [ -n "$_pdir" ]; do
-    [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
-    _ifile="$(plugin_get_field "$_pdir" "instruction_file" 2>/dev/null || true)"
-    [ -n "$_ifile" ] || continue
-    _pname="$(plugin_get_field "$_pdir" "name" 2>/dev/null || basename "$_pdir")"
-    if [ -f "$NEXUS_DIR/$_ifile" ]; then
-      printf '  %b✓%b %s %b(%s instructions)%b\n' "$_G" "$_NC" "$_ifile" "$_DIM" "$_pname" "$_NC"
-      _has_any_instructions=1
-    fi
-  done < "$_st_pdirs_tmp"
+  _st_pdirs="$(list_all_available_plugin_dirs 2>/dev/null || true)"
+  if [ -n "$_st_pdirs" ]; then
+    while IFS= read -r _pdir || [ -n "$_pdir" ]; do
+      [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
+      _ifile="$(plugin_get_field "$_pdir" "instruction_file" 2>/dev/null || true)"
+      [ -n "$_ifile" ] || continue
+      _pname="$(plugin_get_field "$_pdir" "name" 2>/dev/null || printf '%s' "${_pdir##*/}")"
+      if [ -f "$NEXUS_DIR/$_ifile" ]; then
+        printf '  %b✓%b %s %b(%s instructions)%b\n' "$_G" "$_NC" "$_ifile" "$_DIM" "$_pname" "$_NC"
+        _has_any_instructions=1
+      fi
+    done <<EOF_ST_I
+$_st_pdirs
+EOF_ST_I
+  fi
   if [ "$_has_any_instructions" -eq 0 ]; then
     _active_ifiles=""
     command -v get_active_provider_instruction_files >/dev/null 2>&1 && _active_ifiles="$(get_active_provider_instruction_files "$NEXUS_DIR" 2>/dev/null || true)"
-    _target_ifile="${_active_ifiles:-AGENTS.md}"
-    printf '  %b✗%b %s %b(instructions directive — MISSING; run "rnex sync" to create)%b\n' "$_R" "$_NC" "$_target_ifile" "$_R" "$_NC"
+    printf '  %b✗%b %s %b(instructions directive — MISSING; run "rnex sync" to create)%b\n' "$_R" "$_NC" "${_active_ifiles:-AGENTS.md}" "$_R" "$_NC"
   fi
-  if [ -d "$NEXUS_DIR/.rnex" ]; then
-    printf '  %b✓%b %s\n' "$_G" "$_NC" ".rnex/"
+  [ -d "$NEXUS_DIR/.rnex" ] && printf '  %b✓%b %s\n' "$_G" "$_NC" ".rnex/"
+  [ -d "$NEXUS_DIR/.rnex/skills" ] && printf '  %b✓%b %s %b(workspace skills)%b\n' "$_G" "$_NC" ".rnex/skills/" "$_DIM" "$_NC"
+  if [ -n "$_st_pdirs" ]; then
+    while IFS= read -r _pdir || [ -n "$_pdir" ]; do
+      [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
+      _sdir="$(plugin_get_field "$_pdir" "skill_dir" 2>/dev/null || true)"
+      [ -n "$_sdir" ] || continue
+      _pname="$(plugin_get_field "$_pdir" "name" 2>/dev/null || printf '%s' "${_pdir##*/}")"
+      if _status_has_rnex_skills "$NEXUS_DIR/${_sdir%/}"; then
+        printf '  %b✓%b %s/ %b(%s user skills)%b\n' "$_G" "$_NC" "${_sdir%/}" "$_DIM" "$_pname" "$_NC"
+      fi
+    done <<EOF_ST_S
+$_st_pdirs
+EOF_ST_S
   fi
-  if [ -d "$NEXUS_DIR/.rnex/skills" ]; then
-    printf '  %b✓%b %s %b(workspace skills)%b\n' "$_G" "$_NC" ".rnex/skills/" "$_DIM" "$_NC"
-  fi
-  while IFS= read -r _pdir || [ -n "$_pdir" ]; do
-    [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
-    _sdir="$(plugin_get_field "$_pdir" "skill_dir" 2>/dev/null || true)"
-    [ -n "$_sdir" ] || continue
-    _pname="$(plugin_get_field "$_pdir" "name" 2>/dev/null || basename "$_pdir")"
-    if _status_has_rnex_skills "$NEXUS_DIR/${_sdir%/}"; then
-      printf '  %b✓%b %s/ %b(%s user skills)%b\n' "$_G" "$_NC" "${_sdir%/}" "$_DIM" "$_pname" "$_NC"
-    fi
-  done < "$_st_pdirs_tmp"
-  rm -f "$_st_pdirs_tmp"
   printf '\n'
+}
 
+_status_plugins() {
   printf '%bActive Plugins:%b\n' "$_BOLD" "$_NC"
   _active_plugins="$(yaml_list_plugins)"
   if [ -z "$_active_plugins" ]; then
     printf '  %b%s%b\n' "$_DIM" "(No plugins enabled. Use 'rnex plugin list')" "$_NC"
-  else
-    echo "$_active_plugins" | while read -r _pname; do
-      [ -n "$_pname" ] || continue
-      _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
-      if [ -n "$_pdir" ]; then
-        _ver="$(plugin_get_version "$_pname" "$_pdir")"
-        _desc="$(plugin_get_field "$_pdir" "description")"
-        if ! yaml_plugin_enabled "$_pname"; then
-          printf '  %b○%b %-18s %b[disabled locally]%b\n' "$_DIM" "$_NC" "$_pname" "$_DIM" "$_NC"
-        else
-          printf '  %b●%b %-18s %b(v%s)%b %s\n' "$_G" "$_NC" "$_pname" "$_DIM" "${_ver:-0.1.0}" "$_NC" "${_desc:+- $_desc}"
-          printf '    %bScoped directory: .rnex/plugins/%s%b\n' "$_DIM" "$_pname" "$_NC"
-          if [ -n "$_pdir" ] && [ -f "$_pdir/plugin.yaml" ]; then
-            _opts=""
-            if grep -q "skills:" "$_pdir/plugin.yaml" 2>/dev/null || [ -n "$(yaml_plugin_get "$_pname" "skills" 2>/dev/null)" ]; then
-              _opts="${_opts:+$_opts, }skills=$(provider_option_enabled "$_pname" "skills" && echo "true" || echo "false")"
-            fi
-            if grep -q "hooks:" "$_pdir/plugin.yaml" 2>/dev/null || [ -n "$(yaml_list_plugin_hooks "$_pname" 2>/dev/null)" ]; then
-              _phooks="$(yaml_list_plugin_hooks "$_pname" 2>/dev/null | awk '{ out = (NR == 1) ? $0 : out "+" $0 } END { if (NR) print out }')"
-              _opts="${_opts:+$_opts, }hooks=${_phooks:-none}"
-            fi
-            if [ -n "$_opts" ]; then
-              printf '    %b↳ Options: %s%b\n' "$_DIM" "$_opts" "$_NC"
-            fi
-          fi
-        fi
-      else
-        printf '  %b✗%b %-18s %bMISSING%b\n' "$_R" "$_NC" "$_pname" "$_R" "$_NC"
-        printf '    %b↳ [!] Issue: plugin declared in config but directory not found on disk%b\n' "$_R" "$_NC"
-      fi
-    done
+    printf '\n'
+    return 0
   fi
+  printf '%s\n' "$_active_plugins" | while read -r _pname; do
+    [ -n "$_pname" ] || continue
+    _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
+    if [ -n "$_pdir" ]; then
+      _ver="$(plugin_get_version "$_pname" "$_pdir")"
+      _desc="$(plugin_get_field "$_pdir" "description")"
+      if ! yaml_plugin_enabled "$_pname"; then
+        printf '  %b○%b %-18s %b[disabled locally]%b\n' "$_DIM" "$_NC" "$_pname" "$_DIM" "$_NC"
+      else
+        printf '  %b●%b %-18s %b(v%s)%b %s\n' "$_G" "$_NC" "$_pname" "$_DIM" "${_ver:-0.1.0}" "$_NC" "${_desc:+- $_desc}"
+        printf '    %bScoped directory: .rnex/plugins/%s%b\n' "$_DIM" "$_pname" "$_NC"
+        if [ -f "$_pdir/plugin.yaml" ]; then
+          _opts=""
+          if grep -q "skills:" "$_pdir/plugin.yaml" 2>/dev/null || [ -n "$(yaml_plugin_get "$_pname" "skills" 2>/dev/null)" ]; then
+            _opts="${_opts:+$_opts, }skills=$(provider_option_enabled "$_pname" "skills" && echo "true" || echo "false")"
+          fi
+          if grep -q "hooks:" "$_pdir/plugin.yaml" 2>/dev/null || [ -n "$(yaml_list_plugin_hooks "$_pname" 2>/dev/null)" ]; then
+            _phooks="$(yaml_list_plugin_hooks "$_pname" 2>/dev/null | awk '{ out = (NR == 1) ? $0 : out "+" $0 } END { if (NR) print out }')"
+            _opts="${_opts:+$_opts, }hooks=${_phooks:-none}"
+          fi
+          [ -n "$_opts" ] && printf '    %b↳ Options: %s%b\n' "$_DIM" "$_opts" "$_NC"
+        fi
+      fi
+    else
+      printf '  %b✗%b %-18s %bMISSING%b\n' "$_R" "$_NC" "$_pname" "$_R" "$_NC"
+      printf '    %b↳ [!] Issue: plugin declared in config but directory not found on disk%b\n' "$_R" "$_NC"
+    fi
+  done
   printf '\n'
+}
 
+_status_repos() {
   printf '%b%s%b\n' "$_BOLD" "Member Repositories:" "$_NC"
   _all_repos="$(yaml_list_repos)"
   if [ -z "$_all_repos" ]; then
     printf '  %b%s%b\n' "$_DIM" "(No repositories registered yet. Use 'rnex repo add <git-url> [--name <name>]')" "$_NC"
-  else
-    echo "$_all_repos" | while read -r _name; do
-      [ -n "$_name" ] || continue
-      _url="$(yaml_get "$_name" "url")"
-      [ -n "$_url" ] || _url="$(yaml_get "$_name" "path")"
-      if [ -n "$_url" ] && command -v sanitize_url_credentials >/dev/null 2>&1; then
-        _url="$(sanitize_url_credentials "$_url")"
-      fi
-
-      _rdir="$(resolve_repo_path "$_name")"
-      if ! yaml_repo_enabled "$_name"; then
-        printf '  %b○%b %-18s %b[disabled]%b %s\n' "$_DIM" "$_NC" "$_name" "$_DIM" "$_NC" "${_url:+- $_url}"
-      elif is_git_repo_dir "$_rdir"; then
-        _b="$(get_repo_active_branch "$_rdir")"
-        [ -n "$_b" ] || _b="head"
-        _tags=""
-        if yaml_repo_readonly "$_name"; then
-          _tags=" ${_Y}[readonly]${_NC}"
-        fi
-        printf '  %b●%b %-18s %b[%s]%b%b %s\n' "$_G" "$_NC" "$_name" "$_C" "$_b" "$_NC" "$_tags" "${_url:+- $_url}"
-      else
-        printf '  %b✗%b %-18s %b[missing — run "rnex clone"]%b %s\n' "$_R" "$_NC" "$_name" "$_R" "$_NC" "${_url:+- $_url}"
-      fi
-    done
+    printf '\n'
+    return 0
   fi
+  printf '%s\n' "$_all_repos" | while read -r _name; do
+    [ -n "$_name" ] || continue
+    _url="$(yaml_get "$_name" "url")"
+    [ -n "$_url" ] || _url="$(yaml_get "$_name" "path")"
+    if [ -n "$_url" ] && command -v sanitize_url_credentials >/dev/null 2>&1; then
+      _url="$(sanitize_url_credentials "$_url")"
+    fi
+    _rdir="$(resolve_repo_path "$_name")"
+    if ! yaml_repo_enabled "$_name"; then
+      printf '  %b○%b %-18s %b[disabled]%b %s\n' "$_DIM" "$_NC" "$_name" "$_DIM" "$_NC" "${_url:+- $_url}"
+    elif is_git_repo_dir "$_rdir"; then
+      _b="$(get_repo_active_branch "$_rdir")"; [ -n "$_b" ] || _b="head"
+      _tags=""
+      yaml_repo_readonly "$_name" && _tags=" ${_Y}[readonly]${_NC}"
+      printf '  %b●%b %-18s %b[%s]%b%b %s\n' "$_G" "$_NC" "$_name" "$_C" "$_b" "$_NC" "$_tags" "${_url:+- $_url}"
+    else
+      printf '  %b✗%b %-18s %b[missing — run "rnex clone"]%b %s\n' "$_R" "$_NC" "$_name" "$_R" "$_NC" "${_url:+- $_url}"
+    fi
+  done
   printf '\n'
+}
+
+cmd_status() {
+  require_workspace
+  if command -v yaml_check_deprecated_manifest_keys >/dev/null 2>&1; then
+    yaml_check_deprecated_manifest_keys || return 1
+  fi
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -f|--fix) die "'rnex status --fix' is removed. Use 'rnex sync' to reconcile the workspace." ;;
+      -y|--yes|-q|--quiet) ;;
+      *) ;;
+    esac
+    shift
+  done
+
+  printf '\n%b%s%b\n' "$_B" "Repo Nexus Workspace Status" "$_NC"
+  printf '=%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28
+  printf '\n\n'
+
+  _status_config
+  _status_git_hooks
+  _status_ai_context
+  _status_plugins
+  _status_repos
 }

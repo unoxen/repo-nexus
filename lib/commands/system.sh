@@ -4,84 +4,75 @@
 # lib/commands/system.sh — System commands: install, version, help
 # ============================================================================
 
-# Install rnex and repo-nexus executables and asset libraries into user bin and share directories.
+_system_is_unsafe_install_dir() {
+  case "${1:-}" in
+    ""|"/"|"."|"$HOME"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/etc"|"/var"|"/tmp"|"/private/tmp"|"$HOME/.local"|"$HOME/.local/bin"|-*|*"${_RNEX_NL:-
+}"*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 cmd_install() {
   _target_bin="${1:-${RNEX_BIN_DIR:-$HOME/.local/bin}}"
   case "$_target_bin" in
-    ""|-*|*"
-"*) die "Refusing unsafe target bin directory: $_target_bin" ;;
+    ""|-*|*"${_RNEX_NL:-
+}"*) die "Refusing unsafe target bin directory: $_target_bin" ;;
   esac
   _target_bin="$(resolve_path "$_target_bin")"
   mkdir -p -- "$_target_bin"
   _target_bin="$(cd -P -- "$_target_bin" 2>/dev/null && pwd -P)" || die "Cannot resolve target bin directory: $_target_bin"
 
   _src_root="$SCRIPT_LOCATION"
-  [ -f "$_src_root/rnex" ] || _src_root="$(dirname -- "$SCRIPT_LOCATION")"
+  [ -f "$_src_root/rnex" ] || _src_root="${SCRIPT_LOCATION%/*}"
   _src_root="$(cd -P -- "$_src_root" 2>/dev/null && pwd -P)" || die "Could not resolve source root directory"
   _source_cli="$_src_root/rnex"
   [ -f "$_source_cli" ] && [ -f "$_src_root/lib/core.sh" ] || die "Could not locate source CLI executable and lib/ to install"
 
   if [ -n "${RNEX_INSTALL_DIR:-}" ]; then
     case "$RNEX_INSTALL_DIR" in
-      -*|*"
-"*) die "Refusing unsafe install directory: $RNEX_INSTALL_DIR" ;;
+      -*|*"${_RNEX_NL:-
+}"*) die "Refusing unsafe install directory: $RNEX_INSTALL_DIR" ;;
     esac
     _install_dir="$(resolve_path "$RNEX_INSTALL_DIR")"
   elif [ -n "${1:-}" ]; then
-    case "$(basename -- "$_target_bin")" in
-      bin) _install_dir="$(dirname -- "$_target_bin")/share/repo-nexus" ;;
-      *)   _install_dir="$_target_bin/repo-nexus" ;;
+    case "${_target_bin##*/}" in
+      bin)
+        _tb_parent="${_target_bin%/*}"; [ -n "$_tb_parent" ] || _tb_parent="/"
+        _install_dir="$_tb_parent/share/repo-nexus"
+        ;;
+      *) _install_dir="$_target_bin/repo-nexus" ;;
     esac
   else
     _install_dir="$HOME/.local/share/repo-nexus"
   fi
 
-  case "$_install_dir" in
-    ""|"/"|"."|"$HOME"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/etc"|"/var"|"/tmp"|"/private/tmp"|"$HOME/.local"|"$HOME/.local/bin"|-*|*"
-"*)
-      die "Refusing unsafe install directory: $_install_dir"
-      ;;
-  esac
+  _system_is_unsafe_install_dir "$_install_dir" && die "Refusing unsafe install directory: $_install_dir"
 
   _install_dir="$(strip_trailing_slashes "$_install_dir")"
-  _inst_parent="$(dirname -- "$_install_dir")"
+  _inst_parent="${_install_dir%/*}"; [ -n "$_inst_parent" ] || _inst_parent="/"
+  [ "$_inst_parent" != "$_install_dir" ] || _inst_parent="."
   mkdir -p -- "$_inst_parent"
   _inst_parent="$(cd -P -- "$_inst_parent" 2>/dev/null && pwd -P)" || die "Cannot resolve parent of install directory: $_install_dir"
-  _install_dir="${_inst_parent}/$(basename -- "$_install_dir")"
-  case "$_install_dir" in
-    ""|"/"|"."|"$HOME"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/etc"|"/var"|"/tmp"|"/private/tmp"|"$HOME/.local"|"$HOME/.local/bin")
-      die "Refusing unsafe canonical install directory: $_install_dir"
-      ;;
-  esac
+  _install_dir="${_inst_parent}/${_install_dir##*/}"
+
+  _system_is_unsafe_install_dir "$_install_dir" && die "Refusing unsafe canonical install directory: $_install_dir"
   case "$_src_root" in
-    "$_install_dir"/*)
-      die "Refusing install directory that is an ancestor of source checkout: $_install_dir"
-      ;;
+    "$_install_dir"/*) die "Refusing install directory that is an ancestor of source checkout: $_install_dir" ;;
   esac
 
   if [ "$_src_root" != "$_install_dir" ]; then
-    if [ -L "$_install_dir" ]; then
-      die "Refusing symlinked install directory: $_install_dir"
-    fi
-    if [ -d "$_install_dir" ]; then
-      _inst_has_entries=0
-      for _ie in "$_install_dir"/* "$_install_dir"/.[!.]* "$_install_dir"/..?*; do
-        if [ -e "$_ie" ] || [ -L "$_ie" ]; then
-          _inst_has_entries=1
-          break
-        fi
-      done
-      if [ "$_inst_has_entries" -eq 1 ] && [ ! -f "$_install_dir/rnex" ]; then
-        die "Refusing to install into non-empty non-rnex directory: $_install_dir"
-      fi
+    [ ! -L "$_install_dir" ] || die "Refusing symlinked install directory: $_install_dir"
+    if [ -d "$_install_dir" ] && ! rnex_dir_is_empty "$_install_dir" && [ ! -f "$_install_dir/rnex" ]; then
+      die "Refusing to install into non-empty non-rnex directory: $_install_dir"
     fi
 
-    # Stage complete runtime tree in a sibling directory, verify integrity, then swap atomically
     _stage_dir="$(mktemp -d "${_inst_parent}/.rnex-install.XXXXXX")" || die "Failed to create staging directory in $_inst_parent"
     _bak_dir=""
+    trap 'rm -rf "${_stage_dir:-}"' EXIT INT TERM HUP
     if ! cp "$_source_cli" "$_stage_dir/rnex"; then
-      rm -rf "${_stage_dir:?}"
-      die "Failed to stage rnex binary"
+      rm -rf "${_stage_dir:?}"; die "Failed to stage rnex binary"
     fi
     if [ -f "$_src_root/package.json" ]; then
       cp "$_src_root/package.json" "$_stage_dir/package.json" || { rm -rf "${_stage_dir:?}"; die "Failed to stage package.json"; }
@@ -105,20 +96,17 @@ cmd_install() {
       mv "$_install_dir" "$_bak_dir" || { rm -rf "${_stage_dir:?}"; die "Failed to prepare atomic swap for $_install_dir"; }
     fi
     if ! mv "$_stage_dir" "$_install_dir"; then
-      if [ -n "$_bak_dir" ] && [ -d "$_bak_dir" ]; then
-        mv "$_bak_dir" "$_install_dir" 2>/dev/null || true
-      fi
+      [ -n "$_bak_dir" ] && [ -d "$_bak_dir" ] && mv "$_bak_dir" "$_install_dir" 2>/dev/null || true
       rm -rf "${_stage_dir:?}"
       die "Failed to swap staged installation into $_install_dir"
     fi
+    trap - EXIT INT TERM HUP
     [ -n "$_bak_dir" ] && [ -d "$_bak_dir" ] && rm -rf "${_bak_dir:?}" 2>/dev/null || true
   fi
 
   _installed_cli="$_install_dir/rnex"
   chmod +x "$_installed_cli"
-  if [ "$_target_bin" != "$_install_dir" ]; then
-    ln -sf "$_installed_cli" "$_target_bin/rnex"
-  fi
+  [ "$_target_bin" != "$_install_dir" ] && ln -sf "$_installed_cli" "$_target_bin/rnex"
   ln -sf "$_installed_cli" "$_target_bin/repo-nexus"
 
   log_ok "Installed 'rnex' and 'repo-nexus' into $_target_bin"
@@ -132,27 +120,25 @@ cmd_install() {
   esac
 }
 
-# Output current Repo Nexus version from package.json.
 cmd_version() {
   printf 'rnex %s\n' "$RNEX_VERSION"
 }
 
-# Display complete CLI usage, command catalog, options, and practical examples.
 cmd_help() {
   _help_pflags=""
   if command -v list_all_available_plugin_dirs >/dev/null 2>&1; then
-    _help_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_help" 2>/dev/null || mktemp)"
-    list_all_available_plugin_dirs > "$_help_tmp" 2>/dev/null || true
-    while IFS= read -r _hpdir || [ -n "$_hpdir" ]; do
-      [ -n "$_hpdir" ] && [ -d "$_hpdir" ] || continue
-      _hpname="$(plugin_get_field "$_hpdir" "name" 2>/dev/null || basename "$_hpdir")"
-      [ -n "$_hpname" ] || continue
-      case " $_help_pflags " in
-        *" [--$_hpname] "*) continue ;;
-      esac
-      _help_pflags="${_help_pflags:+$_help_pflags }[--$_hpname]"
-    done < "$_help_tmp"
-    rm -f "$_help_tmp"
+    _help_pdirs="$(list_all_available_plugin_dirs 2>/dev/null || true)"
+    if [ -n "$_help_pdirs" ]; then
+      while IFS= read -r _hpdir || [ -n "$_hpdir" ]; do
+        [ -n "$_hpdir" ] && [ -d "$_hpdir" ] || continue
+        _hpname="$(plugin_get_field "$_hpdir" "name" 2>/dev/null || printf '%s' "${_hpdir##*/}")"
+        [ -n "$_hpname" ] || continue
+        case " $_help_pflags " in *" [--$_hpname] "*) continue ;; esac
+        _help_pflags="${_help_pflags:+$_help_pflags }[--$_hpname]"
+      done <<EOF_HELP
+$_help_pdirs
+EOF_HELP
+    fi
   fi
   cat <<EOF
 
@@ -180,7 +166,7 @@ cmd_help() {
   REPO MANAGEMENT (Single & Workspace-Wide)
     repo <subcommand>       Single-repository operations (add, remove, set, clone, status, exec, list)
       repo add <url> [--name <name>] [--branch <branch>] [--local] [--disabled] [--readonly]
-      repo remove <name> [--purge] [-y|--yes]
+      repo remove <name> [--purge] [-y|--yes] [--force]
       repo set <name> [--enable|--disable] [--readonly|--readwrite] [--global|--local]
       repo clone <name>
       repo status <name>

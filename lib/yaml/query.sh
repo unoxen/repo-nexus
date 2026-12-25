@@ -4,6 +4,8 @@
 # lib/yaml/query.sh — Generic N-level YAML path queries, list parsing, and section reads
 # ============================================================================
 
+: "${_wy:=}" "${_wly:=}"
+
 # Read a top-level scalar property matching a regex pattern from a YAML file.
 _yaml_top_level_from_file() {
   _ytf_f="$1"; _ytf_pat="$2"

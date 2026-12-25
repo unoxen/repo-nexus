@@ -193,41 +193,33 @@ if ! has_cli_changes "$_diff_base"; then
   exit 0
 fi
 
+queue_tag_if_owned() {
+  _qtio_ver="$1"
+  _qtio_amend="$2"
+  [ -n "$_qtio_ver" ] || return 0
+  sync_plugin_versions "$_qtio_ver"
+  if [ "$_qtio_amend" -eq 1 ]; then
+    _cur_head="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+    _cur_tag_sha="$(git rev-parse -q --verify "refs/tags/v${_qtio_ver}^{commit}" 2>/dev/null || true)"
+    if [ -z "$_cur_tag_sha" ] || [ "$_cur_tag_sha" = "$_cur_head" ]; then
+      write_pending_tag_state "v$_qtio_ver" 1
+    else
+      clear_pending_tag_state
+    fi
+  else
+    write_pending_tag_state "v$_qtio_ver" 0
+  fi
+}
+
 # If package.json top-level semver version was already explicitly bumped in the staged diff,
 # ensure all plugin manifests match and do not bump again.
 if git diff --cached "$PKG_JSON" 2>/dev/null | grep -Eq '^\+[[:blank:]]*"version"[[:blank:]]*:[[:blank:]]*"[0-9]'; then
-  CUR_VERSION="$(read_pkg_version)"
-  if [ -n "$CUR_VERSION" ]; then
-    sync_plugin_versions "$CUR_VERSION"
-    _cur_head="$(git rev-parse --verify HEAD 2>/dev/null || true)"
-    _cur_tag_sha="$(git rev-parse -q --verify "refs/tags/v${CUR_VERSION}^{commit}" 2>/dev/null || true)"
-    if [ "$_is_amend" -eq 1 ]; then
-      # Only re-point v<CUR_VERSION> when it does not exist or HEAD already owns it
-      if [ -z "$_cur_tag_sha" ] || [ "$_cur_tag_sha" = "$_cur_head" ]; then
-        write_pending_tag_state "v$CUR_VERSION" 1
-      else
-        clear_pending_tag_state
-      fi
-    else
-      write_pending_tag_state "v$CUR_VERSION" 0
-    fi
-  fi
+  queue_tag_if_owned "$(read_pkg_version)" "$_is_amend"
   exit 0
 fi
 
 if [ "$_is_amend" -eq 1 ]; then
-  CUR_VERSION="$(read_pkg_version)"
-  if [ -n "$CUR_VERSION" ]; then
-    sync_plugin_versions "$CUR_VERSION"
-    _cur_head="$(git rev-parse --verify HEAD 2>/dev/null || true)"
-    _cur_tag_sha="$(git rev-parse -q --verify "refs/tags/v${CUR_VERSION}^{commit}" 2>/dev/null || true)"
-    # Only re-point v<CUR_VERSION> when HEAD actually owns that release tag (never hijack an older CLI tag)
-    if [ -z "$_cur_tag_sha" ] || [ "$_cur_tag_sha" = "$_cur_head" ]; then
-      write_pending_tag_state "v$CUR_VERSION" 1
-    else
-      clear_pending_tag_state
-    fi
-  fi
+  queue_tag_if_owned "$(read_pkg_version)" 1
   exit 0
 fi
 

@@ -338,8 +338,9 @@ plugin_get_field() {
             *) break ;;
           esac
         done
+        _pgf_sq="'"
         case "$_pgf_val" in
-          *'#'*|*'"'*|*"'"*|*'\\'*) break ;;
+          *'#'*|*'"'*|*"$_pgf_sq"*|*"\\"*) break ;;
           *)
             printf '%s\n' "$_pgf_val"
             return 0

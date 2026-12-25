@@ -128,6 +128,8 @@ if ! command -v is_enabled_val >/dev/null 2>&1; then
   }
 fi
 
+_sdk_boot_root="${RNEX_ROOT:-}"
+
 # shellcheck source=lib/sdk/blocks.sh
 . "$_sdk_facade_dir/sdk/blocks.sh"
 # shellcheck source=lib/sdk/skills.sh
@@ -139,7 +141,7 @@ fi
 # shellcheck source=lib/sdk/contracts.sh
 . "$_sdk_facade_dir/sdk/contracts.sh"
 
-if [ "${RNEX_SDK_SKIP_BOOTSTRAP:-0}" != "1" ] && [ -z "${RNEX_PROVIDER_SKILL_DIRS:-}" ] && [ -n "${RNEX_ROOT:-}" ] && [ -d "${RNEX_ROOT:-}" ]; then
+if [ "${RNEX_SDK_SKIP_BOOTSTRAP:-0}" != "1" ] && [ -z "${RNEX_PROVIDER_SKILL_DIRS:-}" ] && [ -n "$_sdk_boot_root" ] && [ -d "$_sdk_boot_root" ]; then
   _sdk_dirs=""
   if command -v get_active_provider_skill_dirs >/dev/null 2>&1; then
     _sdk_dirs="$(get_active_provider_skill_dirs 2>/dev/null || true)"
@@ -148,8 +150,8 @@ if [ "${RNEX_SDK_SKIP_BOOTSTRAP:-0}" != "1" ] && [ -z "${RNEX_PROVIDER_SKILL_DIR
     for _sdk_proot in \
       "${RNEX_PLUGINS_DIR:-}" \
       "${SCRIPT_LOCATION:+$SCRIPT_LOCATION/plugins}" \
-      "$RNEX_ROOT/plugins" \
-      "$RNEX_ROOT/.rnex/plugins"; do
+      "$_sdk_boot_root/plugins" \
+      "$_sdk_boot_root/.rnex/plugins"; do
       [ -n "$_sdk_proot" ] && [ -d "$_sdk_proot" ] || continue
       for _sdk_pdir in "$_sdk_proot"/*; do
         [ -d "$_sdk_pdir" ] && [ -f "$_sdk_pdir/plugin.yaml" ] || continue
@@ -158,7 +160,7 @@ if [ "${RNEX_SDK_SKIP_BOOTSTRAP:-0}" != "1" ] && [ -z "${RNEX_PROVIDER_SKILL_DIR
         case "$_sdk_sdir" in /*|.|..|../*|*/../*|*/..) continue ;; esac
         case " $_sdk_dirs " in *" $_sdk_sdir "*) continue ;; esac
         _sdk_parent="${_sdk_sdir%/*}"
-        if [ -d "$RNEX_ROOT/$_sdk_sdir" ] || { [ "$_sdk_parent" != "$_sdk_sdir" ] && [ "$_sdk_parent" != ".github" ] && [ -d "$RNEX_ROOT/$_sdk_parent" ]; }; then
+        if [ -d "$_sdk_boot_root/$_sdk_sdir" ] || { [ "$_sdk_parent" != "$_sdk_sdir" ] && [ "$_sdk_parent" != ".github" ] && [ -d "$_sdk_boot_root/$_sdk_parent" ]; }; then
           _sdk_dirs="${_sdk_dirs:+$_sdk_dirs }$_sdk_sdir"
         fi
       done

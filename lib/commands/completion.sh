@@ -4,36 +4,50 @@
 # lib/commands/completion.sh — Shell completion generators (bash, zsh, fish)
 # ============================================================================
 
+_comp_posix_auto_sync() {
+  cat <<'EOF_AUTOSYNC'
+# Prompt hook for zero-fork auto-synchronization (only in initialized workspaces)
+_rnex_auto_sync() {
+  local _prev_rc=$?
+  [ -f rnex.yaml ] || [ -f .rnex.yaml ] || return "$_prev_rc"
+  local _stamp=".rnex/sync_stamp"
+  [ -f "$_stamp" ] || return "$_prev_rc"
+  local _cfg="rnex.yaml"
+  [ -f "$_cfg" ] || _cfg=".rnex.yaml"
+  if [ "$_cfg" -nt "$_stamp" ] || \
+     { [ -f .local.rnex.yaml ] && [ .local.rnex.yaml -nt "$_stamp" ]; }; then
+    rnex --ignore-hooks sync --no-prune -y --quiet || true
+  fi
+  return "$_prev_rc"
+}
+EOF_AUTOSYNC
+}
+
 # Generate tab-completion script for the requested shell (bash, zsh, or fish).
-# Usage:
-#   source <(rnex completion bash)
-#   source <(rnex completion zsh)
 cmd_completion() {
   _shell="${1:-bash}"
-  _comp_plugins_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_comp" 2>/dev/null || mktemp)"
-  if command -v list_all_available_plugin_dirs >/dev/null 2>&1; then
-    list_all_available_plugin_dirs > "$_comp_plugins_tmp" 2>/dev/null || true
-  else
-    : > "$_comp_plugins_tmp"
-  fi
   _comp_bash_flags=""
   _comp_zsh_specs=""
   _comp_fish_lines=""
-  while IFS= read -r _cpdir || [ -n "$_cpdir" ]; do
-    [ -n "$_cpdir" ] && [ -d "$_cpdir" ] || continue
-    _cpname="$(plugin_get_field "$_cpdir" "name" 2>/dev/null || basename "$_cpdir")"
-    case "$_cpname" in
-      *[!a-zA-Z0-9._-]*|""|.|..) continue ;;
-    esac
-    case " $_comp_bash_flags " in
-      *" --${_cpname} "*) continue ;;
-    esac
-    _comp_bash_flags="${_comp_bash_flags:+$_comp_bash_flags }--${_cpname}"
-    _comp_zsh_specs="${_comp_zsh_specs:+$_comp_zsh_specs }'--${_cpname}[Enable ${_cpname} plugin]'"
-    _comp_fish_lines="${_comp_fish_lines}complete -c rnex -n \"__fish_seen_subcommand_from init\" -l ${_cpname} -d \"Enable ${_cpname} plugin\"
+
+  _comp_pdirs=""
+  if command -v list_all_available_plugin_dirs >/dev/null 2>&1; then
+    _comp_pdirs="$(list_all_available_plugin_dirs 2>/dev/null || true)"
+  fi
+  if [ -n "$_comp_pdirs" ]; then
+    while IFS= read -r _cpdir || [ -n "$_cpdir" ]; do
+      [ -n "$_cpdir" ] && [ -d "$_cpdir" ] || continue
+      _cpname="$(plugin_get_field "$_cpdir" "name" 2>/dev/null || printf '%s' "${_cpdir##*/}")"
+      case "$_cpname" in *[!a-zA-Z0-9._-]*|""|.|..) continue ;; esac
+      case " $_comp_bash_flags " in *" --${_cpname} "*) continue ;; esac
+      _comp_bash_flags="${_comp_bash_flags:+$_comp_bash_flags }--${_cpname}"
+      _comp_zsh_specs="${_comp_zsh_specs:+$_comp_zsh_specs }'--${_cpname}[Enable ${_cpname} plugin]'"
+      _comp_fish_lines="${_comp_fish_lines}complete -c rnex -n \"__fish_seen_subcommand_from init\" -l ${_cpname} -d \"Enable ${_cpname} plugin\"
 "
-  done < "$_comp_plugins_tmp"
-  rm -f "$_comp_plugins_tmp"
+    done <<EOF_COMP
+$_comp_pdirs
+EOF_COMP
+  fi
 
   case "$_shell" in
     bash)
@@ -94,27 +108,16 @@ _rnex_completions() {
 complete -F _rnex_completions rnex
 complete -F _rnex_completions repo-nexus
 
-# Prompt hook for zero-fork auto-synchronization (only in initialized workspaces)
-_rnex_auto_sync() {
-  local _prev_rc=\$?
-  [ -f rnex.yaml ] || [ -f .rnex.yaml ] || return "\$_prev_rc"
-  local _stamp=".rnex/sync_stamp"
-  [ -f "\$_stamp" ] || return "\$_prev_rc"
-  local _cfg="rnex.yaml"
-  [ -f "\$_cfg" ] || _cfg=".rnex.yaml"
-  if [ "\$_cfg" -nt "\$_stamp" ] || \
-     { [ -f .local.rnex.yaml ] && [ .local.rnex.yaml -nt "\$_stamp" ]; }; then
-    rnex --ignore-hooks sync --no-prune -y --quiet || true
-  fi
-  return "\$_prev_rc"
-}
+EOF
+      _comp_posix_auto_sync
+      cat <<'EOF'
 if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
-  case " \${PROMPT_COMMAND[*]} " in
+  case " ${PROMPT_COMMAND[*]} " in
     *" _rnex_auto_sync "*) ;;
-    *) PROMPT_COMMAND=(_rnex_auto_sync "\${PROMPT_COMMAND[@]}") ;;
+    *) PROMPT_COMMAND=(_rnex_auto_sync "${PROMPT_COMMAND[@]}") ;;
   esac
-elif [[ ! "\$PROMPT_COMMAND" =~ _rnex_auto_sync ]]; then
-  PROMPT_COMMAND="_rnex_auto_sync\${PROMPT_COMMAND:+; \$PROMPT_COMMAND}"
+elif [[ ! "$PROMPT_COMMAND" =~ _rnex_auto_sync ]]; then
+  PROMPT_COMMAND="_rnex_auto_sync${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 fi
 EOF
       ;;
@@ -201,22 +204,9 @@ elif command -v compdef >/dev/null 2>&1; then
   compdef _rnex rnex repo-nexus
 fi
 
-# Prompt hook for zero-fork auto-synchronization (only in initialized workspaces)
-_rnex_auto_sync() {
-  local _prev_rc=\$?
-  [ -f rnex.yaml ] || [ -f .rnex.yaml ] || return "\$_prev_rc"
-  local _stamp=".rnex/sync_stamp"
-  [ -f "\$_stamp" ] || return "\$_prev_rc"
-  local _cfg="rnex.yaml"
-  [ -f "\$_cfg" ] || _cfg=".rnex.yaml"
-  if [ "\$_cfg" -nt "\$_stamp" ] || \
-     { [ -f .local.rnex.yaml ] && [ .local.rnex.yaml -nt "\$_stamp" ]; }; then
-    rnex --ignore-hooks sync --no-prune -y --quiet || true
-  fi
-  return "\$_prev_rc"
-}
-autoload -Uz add-zsh-hook 2>/dev/null && add-zsh-hook precmd _rnex_auto_sync || precmd_functions+=(_rnex_auto_sync)
 EOF
+      _comp_posix_auto_sync
+      printf '%s\n' 'autoload -Uz add-zsh-hook 2>/dev/null && add-zsh-hook precmd _rnex_auto_sync || precmd_functions+=(_rnex_auto_sync)'
       ;;
     fish)
       cat <<EOF

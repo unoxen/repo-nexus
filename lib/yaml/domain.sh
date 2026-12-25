@@ -4,6 +4,8 @@
 # lib/yaml/domain.sh — Domain YAML queries for git, rnexHooks, plugins, and repos
 # ============================================================================
 
+: "${_wy:=}" "${_wly:=}"
+
 # ---- Git Configuration Operations (git.ignore & git.hooks) -----------------
 
 _yaml_git_ignore_from_file() {
