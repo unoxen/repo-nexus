@@ -1,5 +1,5 @@
 name: copilot
-version: 0.10.37
+version: 0.10.38
 description: GitHub Copilot integration (maintains .github/copilot-instructions.md and user skills in .github/skills/)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus
@@ -7,7 +7,7 @@ instruction_file: .github/copilot-instructions.md
 skill_dir: .github/skills
 hooks_file: .github/hooks/rnex.json
 hooks_mode: standalone
-hooks_style: copilot
+hooks_style: dual_command
 hooks_version: 1
 hooks_events: "SessionStart:sessionStart sessionStart:sessionStart SessionEnd:sessionEnd sessionEnd:sessionEnd UserPromptSubmit:userPromptSubmitted userPromptSubmit:userPromptSubmitted userPromptSubmitted:userPromptSubmitted PreToolUse:preToolUse preToolUse:preToolUse PostToolUse:postToolUse postToolUse:postToolUse Stop:agentStop stop:agentStop agentStop:agentStop"
 

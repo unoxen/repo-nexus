@@ -176,7 +176,9 @@ _status_plugins() {
             _phooks="$(yaml_list_plugin_hooks "$_pname" 2>/dev/null | awk '{ out = (NR == 1) ? $0 : out "+" $0 } END { if (NR) print out }')"
             _opts="${_opts:+$_opts, }hooks=${_phooks:-none}"
           fi
-          [ -n "$_opts" ] && printf '    %b↳ Options: %s%b\n' "$_DIM" "$_opts" "$_NC"
+          if [ -n "$_opts" ]; then
+            printf '    %b↳ Options: %s%b\n' "$_DIM" "$_opts" "$_NC"
+          fi
         fi
       fi
     else

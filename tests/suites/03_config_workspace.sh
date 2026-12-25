@@ -964,10 +964,10 @@ grep -q '"path": "external/custom-svc"' "$TEST_REG_WS/rnex.code-workspace" || {
   fail "rnex.code-workspace did not honor custom repo path: $(cat "$TEST_REG_WS/rnex.code-workspace")"; exit 1;
 }
 
-# 4. Standalone env -i provider hook resolves .rnex/plugins/<name>/plugin.yaml without root plugins/
+# 4. Standalone env -i SDK provider sync resolves .rnex/plugins/<name>/plugin.yaml without root plugins/
 rm -rf "$TEST_REG_WS/plugins" "$TEST_REG_WS/.github/copilot-instructions.md"
 env -i PATH="$PATH" HOME="$HOME" RNEX_ROOT="$TEST_REG_WS" RNEX_LIB_DIR="$DIR/lib" \
-  sh "$TEST_REG_WS/.rnex/plugins/copilot/hooks/after_sync.sh" >/dev/null 2>&1
+  sh -c '. "$RNEX_LIB_DIR/sdk.sh" && rnex_sdk_sync_provider "$RNEX_ROOT" "copilot"' >/dev/null 2>&1
 [ -f "$TEST_REG_WS/.github/copilot-instructions.md" ] || {
   fail "Standalone provider hook failed to resolve manifest from .rnex/plugins/copilot/plugin.yaml"; exit 1;
 }

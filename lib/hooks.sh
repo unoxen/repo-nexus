@@ -243,7 +243,7 @@ _run_hook_internal() {
               if [ -z "$_hf_fn" ] && command -v "on_${_hook_phase_cmd}" >/dev/null 2>&1; then
                 _hf_fn="on_${_hook_phase_cmd}"
               fi
-              [ -z "$_hf_fn" ] || "$_hf_fn" "$@"
+              [ -z "$_hf_fn" ] || "$_hf_fn" "$_hook_root"
             fi
           )
           _ph_rc=$?

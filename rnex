@@ -179,7 +179,14 @@ case "$_subcmd" in
     . "$RNEX_LIB_DIR/workspace.sh"
     . "$RNEX_LIB_DIR/repos.sh"
     . "$RNEX_LIB_DIR/plugins.sh"
+    _rnex_prev_sdk_skip="${RNEX_SDK_SKIP_BOOTSTRAP:-}"
+    RNEX_SDK_SKIP_BOOTSTRAP=1
     . "$RNEX_LIB_DIR/sdk.sh"
+    if [ -n "$_rnex_prev_sdk_skip" ]; then
+      RNEX_SDK_SKIP_BOOTSTRAP="$_rnex_prev_sdk_skip"
+    else
+      unset RNEX_SDK_SKIP_BOOTSTRAP
+    fi
     . "$RNEX_LIB_DIR/ai.sh"
     . "$RNEX_LIB_DIR/hooks.sh"
     case "$_subcmd" in

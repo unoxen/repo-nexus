@@ -386,13 +386,13 @@ grep -qF '"name": "lc-rw"' "$_def_cw" || { fail "lc-rw not restored after repo s
 ! grep -qF '"name": "lc-rw"' "$_def_cw" || { fail "lc-rw still present after repo remove"; exit 1; }
 (cd "$TEST_VS_WS" && ./rnex repo remove lc-ro -y >/dev/null)
 
-# Standalone env -i hook run using only .rnex/plugins/vscode/ (even with root plugins/ moved aside)
+# Standalone env -i plugin.sh run using only .rnex/plugins/vscode/ (even with root plugins/ moved aside)
 mv "$TEST_VS_WS/plugins" "$TEST_VS_WS/plugins.bak"
 rm -f "$_def_cw"
 env -i PATH="$PATH" HOME="$HOME" RNEX_ROOT="$TEST_VS_WS" RNEX_LIB_DIR="$DIR/lib" \
-  sh "$TEST_VS_WS/.rnex/plugins/vscode/hooks/after_sync.sh" >/dev/null 2>&1 || {
+  sh -c '. "$RNEX_ROOT/.rnex/plugins/vscode/plugin.sh" && on_sync "$RNEX_ROOT"' >/dev/null 2>&1 || {
     mv "$TEST_VS_WS/plugins.bak" "$TEST_VS_WS/plugins"
-    fail "Standalone env -i hook execution failed"
+    fail "Standalone env -i plugin.sh execution failed"
     exit 1
   }
 mv "$TEST_VS_WS/plugins.bak" "$TEST_VS_WS/plugins"
@@ -1274,7 +1274,7 @@ vscode_run_after_sync() { : > "$TEST_SEC_VS_WS/POISON_EXECUTED"; return 0; }
 EOF_POISON_HELPER
 cp "$TEST_SEC_VS_WS/.rnex/plugins/vscode/plugin.sh" "$TEST_SEC_VS_WS/.rnex/plugins/vscode/lib/helpers.sh"
 RNEX_WORKSPACE_ROOT="$TEST_SEC_VS_WS" RNEX_LIB_DIR="$DIR/lib" RNEX_PLUGINS_DIR="$DIR/plugins" \
-  sh "$DIR/plugins/vscode/hooks/after_sync.sh" "$TEST_SEC_VS_WS" >/dev/null 2>&1
+  sh -c '. "$1/plugins/vscode/plugin.sh" && on_sync "$2"' _ "$DIR" "$TEST_SEC_VS_WS" >/dev/null 2>&1
 [ ! -e "$TEST_SEC_VS_WS/POISON_EXECUTED" ] || { fail "Hook sourced poisoned .rnex/plugins/vscode instead of trusted RNEX_PLUGINS_DIR"; exit 1; }
 pass
 

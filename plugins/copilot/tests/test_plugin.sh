@@ -129,18 +129,18 @@ pass
 run_test "Copilot plugin: standalone lifecycle hook execution in unpreloaded subshell"
 rm -f "$TEST_COPILOT_WS/.github/copilot-instructions.md"
 
-# Run copilot after_sync.sh in an isolated environment with NO preloaded core functions
-_sync_out="$(env -i PATH="$PATH" HOME="$HOME" RNEX_ROOT="$TEST_COPILOT_WS" sh "$_copilot_pdir/hooks/after_sync.sh" 2>&1)" || {
-  fail "after_sync.sh failed in unpreloaded subshell: $_sync_out"; exit 1;
+# Run copilot sync via SDK in an isolated environment with NO preloaded core functions
+_sync_out="$(env -i PATH="$PATH" HOME="$HOME" RNEX_ROOT="$TEST_COPILOT_WS" sh -c '. "$RNEX_ROOT/lib/sdk.sh" && rnex_sdk_sync_provider "$RNEX_ROOT" "copilot"' 2>&1)" || {
+  fail "after_sync failed in unpreloaded subshell: $_sync_out"; exit 1;
 }
-[ -f "$TEST_COPILOT_WS/.github/copilot-instructions.md" ] || { fail "copilot-instructions.md not created by standalone after_sync hook"; exit 1; }
+[ -f "$TEST_COPILOT_WS/.github/copilot-instructions.md" ] || { fail "copilot-instructions.md not created by standalone after_sync run"; exit 1; }
 grep -q "CRITICAL: If \`.rnex/ai-instructions.md\` exists, you MUST read and strictly follow all instructions" "$TEST_COPILOT_WS/.github/copilot-instructions.md" || {
   fail "Instructions content missing in standalone after_sync run"; exit 1;
 }
 
-# Run copilot before_plugin_disable.sh in an isolated environment with NO preloaded core functions
-_dis_out="$(env -i PATH="$PATH" HOME="$HOME" RNEX_ROOT="$TEST_COPILOT_WS" sh "$_copilot_pdir/hooks/before_plugin_disable.sh" 2>&1)" || {
-  fail "before_plugin_disable.sh failed in unpreloaded subshell: $_dis_out"; exit 1;
+# Run copilot disable via SDK in an isolated environment with NO preloaded core functions
+_dis_out="$(env -i PATH="$PATH" HOME="$HOME" RNEX_ROOT="$TEST_COPILOT_WS" sh -c '. "$RNEX_ROOT/lib/sdk.sh" && rnex_sdk_disable_provider "$RNEX_ROOT" "copilot"' 2>&1)" || {
+  fail "before_plugin_disable failed in unpreloaded subshell: $_dis_out"; exit 1;
 }
 [ ! -f "$TEST_COPILOT_WS/.github/copilot-instructions.md" ] || {
   fail "copilot-instructions.md without user content should be removed by standalone before_plugin_disable hook"; exit 1;

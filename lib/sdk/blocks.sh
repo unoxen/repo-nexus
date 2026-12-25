@@ -121,7 +121,7 @@ rnex_sdk_assert_contained_file() {
   _sacf_root="${1:-}"
   _sacf_file="${2:-}"
   [ -n "$_sacf_root" ] && [ -n "$_sacf_file" ] || return 1
-  [ ! -L "$_sacf_file" ] || return 1
+  [ -f "$_sacf_file" ] && [ ! -L "$_sacf_file" ] || return 1
   if command -v rnex_is_path_within_root >/dev/null 2>&1; then
     rnex_is_path_within_root "$_sacf_file" "$_sacf_root" 0 0
     return $?

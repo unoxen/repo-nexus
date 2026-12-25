@@ -1,5 +1,5 @@
 name: llm-wiki
-version: 0.10.37
+version: 0.10.38
 description: "Deterministic B-Tree Markdown Wiki (configurable via plugins.llm-wiki.wikiDir) for AI agents"
 config_defaults:
   wikiDir: ".rnex/wiki"
@@ -17,8 +17,6 @@ config_defaults:
   exclude: []
 commands:
   ingest:
-    script: "bin/ingest.sh"
     description: "Ingest missing sources (or force-refresh existing entries with --force/-f) into .rnex/wiki"
   lint:
-    script: "bin/lint.sh"
     description: "Validate and auto-heal existing wiki docs, headers, shard links, and references (--shallow for links only)"
