@@ -4,6 +4,19 @@
 # lib/plugins.sh — Plugin Engine (discovery, metadata, and scoped synchronization)
 # ============================================================================
 
+if [ -z "${_RNEX_AWK_SCALAR_CLEAN:-}" ]; then
+  for _pl_core in \
+    "${RNEX_LIB_DIR:+$RNEX_LIB_DIR/core.sh}" \
+    "${1:+${1%/*}/core.sh}" \
+    "${1:+$1/lib/core.sh}"; do
+    if [ -n "$_pl_core" ] && [ -f "$_pl_core" ]; then
+      # shellcheck source=lib/core.sh
+      . "$_pl_core"
+      break
+    fi
+  done
+fi
+
 # ============================================================================
 # plugin_resolve_dir
 #
@@ -28,67 +41,6 @@
 # ============================================================================
 # Return 0 if the resolved plugin directory belongs to a built-in embedded plugin
 # (shipped with the rnex CLI rather than a repo-committed or external plugin).
-# Shared POSIX awk scalar cleaner: strips unquoted trailing # comments and unquotes outer '...' or "..." without corrupting # inside quotes or apostrophes inside double quotes.
-_PLUGIN_AWK_SCALAR_FN='
-function _rnex_clean_scalar(s,   i, ch, q, out, n, body, j, c2, res) {
-  sub(/^[ \t]+/, "", s)
-  sub(/\r$/, "", s)
-  q = ""; out = ""; n = length(s)
-  for (i = 1; i <= n; i++) {
-    ch = substr(s, i, 1)
-    if (q != "") {
-      if (ch == "\\" && q == "\"" && i < n) {
-        out = out substr(s, i, 2); i++; continue
-      }
-      if (ch == q) {
-        if (q == "\047" && substr(s, i + 1, 1) == "\047") {
-          out = out "\047\047"; i++; continue
-        }
-        q = ""
-      }
-      out = out ch
-    } else {
-      if (ch == "\"" || ch == "\047") {
-        q = ch; out = out ch
-      } else if (ch == "#") {
-        if (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/) break
-        out = out ch
-      } else {
-        out = out ch
-      }
-    }
-  }
-  sub(/[ \t]+$/, "", out)
-  if (length(out) >= 2) {
-    if (substr(out, 1, 1) == "\"" && substr(out, length(out), 1) == "\"") {
-      body = substr(out, 2, length(out) - 2); res = ""
-      for (j = 1; j <= length(body); j++) {
-        c2 = substr(body, j, 1)
-        if (c2 == "\\" && j < length(body)) {
-          res = res substr(body, j + 1, 1); j++
-        } else {
-          res = res c2
-        }
-      }
-      return res
-    }
-    if (substr(out, 1, 1) == "\047" && substr(out, length(out), 1) == "\047") {
-      body = substr(out, 2, length(out) - 2); res = ""
-      for (j = 1; j <= length(body); j++) {
-        c2 = substr(body, j, 1)
-        if (c2 == "\047" && substr(body, j + 1, 1) == "\047") {
-          res = res "\047"; j++
-        } else {
-          res = res c2
-        }
-      }
-      return res
-    }
-  }
-  return out
-}
-'
-
 _plugin_is_builtin() {
   _pib_name="${1:-}"
   _pib_dir="${2:-}"
@@ -117,11 +69,29 @@ _plugin_is_builtin() {
   return 1
 }
 
+_plugin_normalize_path_candidate() {
+  _pnpc_ws="$1"; _pnpc_path="$2"
+  case "$_pnpc_path" in
+    */plugin.yaml) _pnpc_path="${_pnpc_path%/plugin.yaml}" ;;
+    plugin.yaml)   _pnpc_path="." ;;
+  esac
+  _pnpc_path="$(strip_trailing_slashes "$_pnpc_path")"
+  case "$_pnpc_path" in
+    /*) printf '%s' "$_pnpc_path" ;;
+    *)
+      if [ -n "$_pnpc_ws" ] && [ "$_pnpc_ws" != "." ]; then
+        printf '%s/%s' "$_pnpc_ws" "${_pnpc_path#./}"
+      else
+        printf '%s' "$_pnpc_path"
+      fi
+      ;;
+  esac
+}
+
 plugin_resolve_dir() {
   _prd_name="$1"
   [ -n "$_prd_name" ] || return 1
 
-  # OWASP A03 / Path Traversal Guard: plugin name must strictly match allowlist
   case "$_prd_name" in
     *[!a-zA-Z0-9._-]*|"") return 1 ;;
     .|..) return 1 ;;
@@ -130,14 +100,12 @@ plugin_resolve_dir() {
   _ws_root="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
 
   # Priority 1: Explicit per-plugin path override (.local.rnex.yaml > rnex.yaml)
-  # Team rnex.yaml paths are strictly confined to the workspace root; local machine
-  # overrides in .local.rnex.yaml are trusted as explicit operator config.
+  _prd_path=""
+  _prd_from_local=0
   if command -v _yaml_plugin_get_from_file >/dev/null 2>&1; then
     _yaml_resolve_files 2>/dev/null || true
     _prd_local="${NEXUS_LOCAL_CONFIG:-${_wly:-$_ws_root/${RNEX_LOCAL_CONFIG_FILE:-.local.rnex.yaml}}}"
     _prd_main="${NEXUS_CONFIG:-${_wy:-$_ws_root/${RNEX_CONFIG_FILE:-rnex.yaml}}}"
-    _prd_path=""
-    _prd_from_local=0
     if [ -f "$_prd_local" ]; then
       _prd_path="$(_yaml_plugin_get_from_file "$_prd_local" "$_prd_name" "path" 2>/dev/null || true)"
       [ -n "$_prd_path" ] && _prd_from_local=1
@@ -145,62 +113,24 @@ plugin_resolve_dir() {
     if [ -z "$_prd_path" ] && [ -f "$_prd_main" ]; then
       _prd_path="$(_yaml_plugin_get_from_file "$_prd_main" "$_prd_name" "path" 2>/dev/null || true)"
     fi
-    if [ -n "$_prd_path" ]; then
-      # Normalize trailing /plugin.yaml to parent directory
-      case "$_prd_path" in
-        */plugin.yaml) _prd_path="${_prd_path%/plugin.yaml}" ;;
-        plugin.yaml)   _prd_path="." ;;
-      esac
-      # Strip trailing slashes
-      _prd_path="$(strip_trailing_slashes "$_prd_path")"
-      # If relative path, prefix with workspace root if needed
-      case "$_prd_path" in
-        /*) _prd_full="$_prd_path" ;;
-        *)
-          if [ -n "$_ws_root" ] && [ "$_ws_root" != "." ]; then
-            _prd_full="$_ws_root/${_prd_path#./}"
-          else
-            _prd_full="$_prd_path"
-          fi
-          ;;
-      esac
-      _prd_resolved="$(resolve_path "$_prd_full" 2>/dev/null || true)"
-      if [ "$_prd_from_local" -eq 0 ] && command -v validate_repo_target_path >/dev/null 2>&1; then
-        if ! validate_repo_target_path "$_prd_full" "$_ws_root" 0; then
-          log_err "Plugin '$_prd_name' declares path outside workspace in team config: $_prd_path"
-          return 1
-        fi
-      fi
-      if [ -n "$_prd_resolved" ] && [ -d "$_prd_resolved" ] && [ -f "$_prd_resolved/plugin.yaml" ]; then
-        printf '%s' "$_prd_resolved"
-        return 0
-      fi
-      return 1
-    fi
   elif command -v yaml_get_plugin_config >/dev/null 2>&1; then
     _prd_path="$(yaml_get_plugin_config "$_prd_name" "path" 2>/dev/null || true)"
-    if [ -n "$_prd_path" ]; then
-      case "$_prd_path" in
-        */plugin.yaml) _prd_path="${_prd_path%/plugin.yaml}" ;;
-        plugin.yaml)   _prd_path="." ;;
-      esac
-      _prd_path="$(strip_trailing_slashes "$_prd_path")"
-      case "$_prd_path" in
-        /*) _prd_full="$_prd_path" ;;
-        *)
-          if [ -n "$_ws_root" ] && [ "$_ws_root" != "." ]; then
-            _prd_full="$_ws_root/${_prd_path#./}"
-          else
-            _prd_full="$_prd_path"
-          fi
-          ;;
-      esac
-      _prd_resolved="$(resolve_path "$_prd_full" 2>/dev/null || true)"
-      if [ -n "$_prd_resolved" ] && [ -d "$_prd_resolved" ] && [ -f "$_prd_resolved/plugin.yaml" ]; then
-        printf '%s' "$_prd_resolved"
-        return 0
+  fi
+
+  if [ -n "$_prd_path" ]; then
+    _prd_full="$(_plugin_normalize_path_candidate "$_ws_root" "$_prd_path")"
+    _prd_resolved="$(resolve_path "$_prd_full" 2>/dev/null || true)"
+    if [ "$_prd_from_local" -eq 0 ] && command -v validate_repo_target_path >/dev/null 2>&1; then
+      if ! validate_repo_target_path "$_prd_full" "$_ws_root" 0; then
+        log_err "Plugin '$_prd_name' declares path outside workspace in team config: $_prd_path"
+        return 1
       fi
     fi
+    if [ -n "$_prd_resolved" ] && [ -d "$_prd_resolved" ] && [ -f "$_prd_resolved/plugin.yaml" ]; then
+      printf '%s' "$_prd_resolved"
+      return 0
+    fi
+    return 1
   fi
 
   # Priority 2: Built-in embedded plugin in $RNEX_PLUGINS_DIR/<plugin_name>
@@ -210,7 +140,8 @@ plugin_resolve_dir() {
   fi
 
   # Priority 3: Candidate plugin locations fallback (installed CLI dirs before workspace dirs)
-  _sdir="$(dirname "$SCRIPT_LOCATION")"
+  _sdir="${SCRIPT_LOCATION%/*}"
+  [ -n "$_sdir" ] || _sdir="/"
   for _cand in \
     "$SCRIPT_LOCATION/plugins/$_prd_name" \
     "$_sdir/plugins/$_prd_name" \
@@ -333,48 +264,56 @@ plugin_list_available() {
 
   # 1. Path-mapped plugins explicitly configured in YAML (.local.rnex.yaml > rnex.yaml)
   if command -v yaml_list_plugins >/dev/null 2>&1; then
-    _pla_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_pla" 2>/dev/null || mktemp)"
-    yaml_list_plugins > "$_pla_tmp" 2>/dev/null || true
-    while IFS= read -r _pname || [ -n "$_pname" ]; do
-      [ -n "$_pname" ] || continue
-      _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
-      if [ -n "$_pdir" ] && [ -f "$_pdir/plugin.yaml" ]; then
-        case " $_pla_seen " in
-          *" $_pname "*) ;;
-          *)
-            _pla_seen="$_pla_seen $_pname"
-            printf '%s\n' "$_pdir"
-            ;;
-        esac
-      fi
-    done < "$_pla_tmp"
-    rm -f "$_pla_tmp"
-  fi
-
-  # 2. Built-in embedded plugins ($RNEX_PLUGINS_DIR/*) and standard candidates
-  for _parent in \
-    "${RNEX_PLUGINS_DIR:-}" \
-    "${PLUGINS_DIR:-}" \
-    "${RNEX_ROOT:-}/plugins" \
-    "$SCRIPT_LOCATION/plugins" \
-    "$(dirname "$SCRIPT_LOCATION")/plugins" \
-    "$NEXUS_DIR/plugins"; do
-    [ -n "$_parent" ] || continue
-    if [ -d "$_parent" ]; then
-      for _sub in "$_parent"/*; do
-        if [ -d "$_sub" ] && [ -f "$_sub/plugin.yaml" ]; then
-          _pname="$(plugin_get_field "$_sub" "name" 2>/dev/null || true)"
-          [ -n "$_pname" ] || _pname="$(basename "$_sub")"
+    _pla_cfg_plugins="$(yaml_list_plugins 2>/dev/null || true)"
+    if [ -n "$_pla_cfg_plugins" ]; then
+      while IFS= read -r _pname || [ -n "$_pname" ]; do
+        [ -n "$_pname" ] || continue
+        _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
+        if [ -n "$_pdir" ] && [ -f "$_pdir/plugin.yaml" ]; then
           case " $_pla_seen " in
             *" $_pname "*) ;;
             *)
               _pla_seen="$_pla_seen $_pname"
-              printf '%s\n' "$_sub"
+              printf '%s\n' "$_pdir"
               ;;
           esac
         fi
-      done
+      done <<EOF_PLA_CFG
+$_pla_cfg_plugins
+EOF_PLA_CFG
     fi
+  fi
+
+  # 2. Built-in embedded plugins ($RNEX_PLUGINS_DIR/*) and standard candidates
+  _pla_sdir=""
+  [ -n "${SCRIPT_LOCATION:-}" ] && _pla_sdir="${SCRIPT_LOCATION%/*}"
+  [ -n "$_pla_sdir" ] || _pla_sdir="/"
+  _pla_seen_dirs=""
+  for _parent in \
+    "${RNEX_PLUGINS_DIR:-}" \
+    "${PLUGINS_DIR:-}" \
+    "${RNEX_ROOT:+$RNEX_ROOT/plugins}" \
+    "${SCRIPT_LOCATION:+$SCRIPT_LOCATION/plugins}" \
+    "$_pla_sdir/plugins" \
+    "${NEXUS_DIR:+$NEXUS_DIR/plugins}"; do
+    [ -n "$_parent" ] && [ -d "$_parent" ] || continue
+    case " $_pla_seen_dirs " in
+      *" $_parent "*) continue ;;
+    esac
+    _pla_seen_dirs="$_pla_seen_dirs $_parent"
+    for _sub in "$_parent"/*; do
+      if [ -d "$_sub" ] && [ -f "$_sub/plugin.yaml" ]; then
+        _pname="$(plugin_get_field "$_sub" "name" 2>/dev/null || true)"
+        [ -n "$_pname" ] || _pname="${_sub##*/}"
+        case " $_pla_seen " in
+          *" $_pname "*) ;;
+          *)
+            _pla_seen="$_pla_seen $_pname"
+            printf '%s\n' "$_sub"
+            ;;
+        esac
+      fi
+    done
   done
 }
 
@@ -384,15 +323,36 @@ list_all_available_plugin_dirs() {
 }
 
 # Extract a top-level scalar field (e.g. name, version, description) from plugin.yaml.
-# Strips inline comments, surrounding whitespace, and enclosing single/double quotes.
+# Zero-fork fast path for simple unquoted scalars; falls back to AWK for quotes/comments.
 plugin_get_field() {
   _pdir="$1"; _fld="$2"
   [ -f "$_pdir/plugin.yaml" ] || return 1
+  while IFS= read -r _pgf_line || [ -n "$_pgf_line" ]; do
+    case "$_pgf_line" in
+      "$_fld:"*)
+        _pgf_val="${_pgf_line#"$_fld:"}"
+        while :; do
+          case "$_pgf_val" in
+            [[:space:]]*) _pgf_val="${_pgf_val#[[:space:]]}" ;;
+            *[[:space:]]) _pgf_val="${_pgf_val%[[:space:]]}" ;;
+            *) break ;;
+          esac
+        done
+        case "$_pgf_val" in
+          *'#'*|*'"'*|*"'"*|*'\\'*) break ;;
+          *)
+            printf '%s\n' "$_pgf_val"
+            return 0
+            ;;
+        esac
+        ;;
+    esac
+  done < "$_pdir/plugin.yaml"
   if command -v _yaml_top_level_from_file >/dev/null 2>&1; then
     _yaml_top_level_from_file "$_pdir/plugin.yaml" "$_fld"
     return 0
   fi
-  awk -v fld="$_fld" "$_PLUGIN_AWK_SCALAR_FN"'
+  awk -v fld="$_fld" "${_RNEX_AWK_SCALAR_CLEAN:-}"'
     $0 ~ ("^" fld ":[ \t]*") {
       line = $0
       sub("^" fld ":[ \t]*", "", line)
@@ -489,7 +449,7 @@ plugin_get_skill_dir() {
 plugin_list_templates() {
   _pdir="$1"
   [ -f "$_pdir/plugin.yaml" ] || return 0
-  awk "$_PLUGIN_AWK_SCALAR_FN"'
+  awk "${_RNEX_AWK_SCALAR_CLEAN:-}"'
     /^templates:/ { t=1; next }
     t && /^[^ #]/ { exit }
     t && /^[ ]*-[ ]*/ {
@@ -549,7 +509,7 @@ _plugin_resolve_scalar_value() {
   _prsv_p="$1"; _prsv_pd="$2"; _prsv_k="$3"
   _prsv_v="$(yaml_plugin_get "$_prsv_p" "$_prsv_k" 2>/dev/null || true)"
   if [ -z "$_prsv_v" ] && [ -f "$_prsv_pd/plugin.yaml" ]; then
-    _prsv_v="$(awk -v k="$_prsv_k" "$_PLUGIN_AWK_SCALAR_FN"'
+    _prsv_v="$(awk -v k="$_prsv_k" "${_RNEX_AWK_SCALAR_CLEAN:-}"'
       /^config_defaults:[ ]*(#.*)?$/ { in_c=1; next }
       in_c && /^[^ #]/ { exit }
       in_c && $0 ~ ("^[ ]*" k ":") {
@@ -743,16 +703,24 @@ sync_plugin_bundle() {
   done
 }
 
+_plugin_maybe_run_disable_hook() {
+  _pmrd_name="$1"; _pmrd_pdir="${2:-}"
+  [ "${_RNEX_DISABLE_HOOK_RAN:-}" = "$_pmrd_name" ] && return 0
+  _pmrd_out=""
+  [ -n "$_pmrd_pdir" ] && _pmrd_out="$(plugin_get_field "$_pmrd_pdir" "output_file" 2>/dev/null || true)"
+  if [ -d "$NEXUS_DIR/.rnex/plugins/$_pmrd_name" ] || { [ -n "$_pmrd_out" ] && [ -e "$NEXUS_DIR/$_pmrd_out" ]; }; then
+    RNEX_PLUGIN_NAME="$_pmrd_name" run_plugin_hook "$_pmrd_name" "before_plugin_disable"
+  fi
+}
+
 # Sync plugins into scoped directories: .rnex/plugins/<plugin-name>/
 sync_plugins() {
   # 1. Prune plugins that are disabled or no longer enabled in config
   if [ -d "$NEXUS_DIR/.rnex/plugins" ]; then
     for _existing in "$NEXUS_DIR/.rnex/plugins"/*; do
       [ -d "$_existing" ] || continue
-      _pname="$(basename "$_existing")"
-      case "$_pname" in
-        *[!a-zA-Z0-9._-]*|""|.|..) continue ;;
-      esac
+      _pname="${_existing##*/}"
+      case "$_pname" in *[!a-zA-Z0-9._-]*|""|.|..) continue ;; esac
       if ! yaml_plugin_enabled "$_pname"; then
         if [ "${_RNEX_DISABLE_HOOK_RAN:-}" != "$_pname" ]; then
           RNEX_PLUGIN_NAME="$_pname" run_plugin_hook "$_pname" "before_plugin_disable"
@@ -765,53 +733,40 @@ sync_plugins() {
     rmdir "$NEXUS_DIR/.rnex/plugins" 2>/dev/null || true
   fi
 
-  # Run cleanup hook for configured-but-disabled (including aliased) and unconfigured disabled plugins
+  # Run cleanup hook for configured-but-disabled and unconfigured disabled plugins
   _sp_cleaned_keys=""
   if command -v yaml_list_plugins >/dev/null 2>&1; then
-    _sp_y_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_spy" 2>/dev/null || mktemp)"
-    yaml_list_plugins > "$_sp_y_tmp" 2>/dev/null || true
-    while IFS= read -r _pname || [ -n "$_pname" ]; do
-      case "$_pname" in
-        *[!a-zA-Z0-9._-]*|""|.|..) continue ;;
-      esac
-      _sp_cleaned_keys="$_sp_cleaned_keys $_pname"
-      if ! yaml_plugin_enabled "$_pname" 2>/dev/null; then
-        [ "${_RNEX_DISABLE_HOOK_RAN:-}" = "$_pname" ] && continue
-        _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
-        _p_out=""
-        [ -n "$_pdir" ] && _p_out="$(plugin_get_field "$_pdir" "output_file" 2>/dev/null || true)"
-        if [ -d "$NEXUS_DIR/.rnex/plugins/$_pname" ] || { [ -n "$_p_out" ] && [ -e "$NEXUS_DIR/$_p_out" ]; }; then
-          RNEX_PLUGIN_NAME="$_pname" run_plugin_hook "$_pname" "before_plugin_disable"
+    _sp_y_list="$(yaml_list_plugins 2>/dev/null || true)"
+    if [ -n "$_sp_y_list" ]; then
+      while IFS= read -r _pname || [ -n "$_pname" ]; do
+        case "$_pname" in *[!a-zA-Z0-9._-]*|""|.|..) continue ;; esac
+        _sp_cleaned_keys="$_sp_cleaned_keys $_pname"
+        if ! yaml_plugin_enabled "$_pname" 2>/dev/null; then
+          _pdir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
+          _plugin_maybe_run_disable_hook "$_pname" "$_pdir"
         fi
-      fi
-    done < "$_sp_y_tmp"
-    rm -f "$_sp_y_tmp"
+      done <<EOF_SP_Y
+$_sp_y_list
+EOF_SP_Y
+    fi
   fi
 
-  _sp_dirs_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_spd" 2>/dev/null || mktemp)"
-  list_all_available_plugin_dirs > "$_sp_dirs_tmp" 2>/dev/null || true
-  while IFS= read -r _pdir || [ -n "$_pdir" ]; do
-    [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
-    _pname="$(plugin_get_field "$_pdir" "name" 2>/dev/null || true)"
-    [ -n "$_pname" ] || _pname="$(basename "$_pdir")"
-    case "$_pname" in
-      *[!a-zA-Z0-9._-]*|""|.|..) continue ;;
-    esac
-    case " $_sp_cleaned_keys " in
-      *" $_pname "*) continue ;;
-    esac
-    _sp_cleaned_keys="$_sp_cleaned_keys $_pname"
-    if ! yaml_plugin_enabled "$_pname" 2>/dev/null; then
-      if [ "${_RNEX_DISABLE_HOOK_RAN:-}" = "$_pname" ]; then
-        continue
+  _sp_avail_dirs="$(list_all_available_plugin_dirs 2>/dev/null || true)"
+  if [ -n "$_sp_avail_dirs" ]; then
+    while IFS= read -r _pdir || [ -n "$_pdir" ]; do
+      [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
+      _pname="$(plugin_get_field "$_pdir" "name" 2>/dev/null || true)"
+      [ -n "$_pname" ] || _pname="${_pdir##*/}"
+      case "$_pname" in *[!a-zA-Z0-9._-]*|""|.|..) continue ;; esac
+      case " $_sp_cleaned_keys " in *" $_pname "*) continue ;; esac
+      _sp_cleaned_keys="$_sp_cleaned_keys $_pname"
+      if ! yaml_plugin_enabled "$_pname" 2>/dev/null; then
+        _plugin_maybe_run_disable_hook "$_pname" "$_pdir"
       fi
-      _p_out="$(plugin_get_field "$_pdir" "output_file" 2>/dev/null || true)"
-      if [ -d "$NEXUS_DIR/.rnex/plugins/$_pname" ] || { [ -n "$_p_out" ] && [ -e "$NEXUS_DIR/$_p_out" ]; }; then
-        RNEX_PLUGIN_NAME="$_pname" run_plugin_hook "$_pname" "before_plugin_disable"
-      fi
-    fi
-  done < "$_sp_dirs_tmp"
-  rm -f "$_sp_dirs_tmp"
+    done <<EOF_SP_D
+$_sp_avail_dirs
+EOF_SP_D
+  fi
 
   # 2. Sync enabled plugins in deterministic declared configuration order
   rnex_plugins_list_ordered_active | while read -r _pname || [ -n "$_pname" ]; do
@@ -920,28 +875,32 @@ validate_configured_plugins() {
       continue
     fi
 
-    # Invoke optional plugin-defined Fail-Fast config validator contract (hooks/validate_config.sh)
+    # Invoke optional plugin-defined Fail-Fast config validator contract
+    # (hooks/validate_config.sh or plugin.sh:on_validate_config).
     # Under RNEX_IGNORE_HOOKS=1, skip validators for non-builtin (untrusted/external) plugins.
     if command -v yaml_plugin_enabled >/dev/null 2>&1 && yaml_plugin_enabled "$_vcp_name" 2>/dev/null; then
       if [ "${RNEX_IGNORE_HOOKS:-0}" = "1" ] && ! _plugin_is_builtin "$_vcp_name" "$_vcp_dir"; then
         continue
       fi
       _vcp_ws="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
-      _vcp_validator=""
       if [ -f "$_vcp_dir/hooks/validate_config.sh" ]; then
-        _vcp_validator="$_vcp_dir/hooks/validate_config.sh"
-      fi
-      if [ -n "$_vcp_validator" ]; then
         if ! env \
-          RNEX_ROOT="$_vcp_ws" \
-          NEXUS_DIR="$_vcp_ws" \
+          RNEX_ROOT="$_vcp_ws" NEXUS_DIR="$_vcp_ws" \
           RNEX_PLUGIN_DIR="$_vcp_ws/.rnex/plugins/$_vcp_name" \
-          RNEX_PLUGINS_DIR="${RNEX_PLUGINS_DIR:-}" \
-          RNEX_LIB_DIR="${RNEX_LIB_DIR:-}" \
+          RNEX_PLUGINS_DIR="${RNEX_PLUGINS_DIR:-}" RNEX_LIB_DIR="${RNEX_LIB_DIR:-}" \
           RNEX_IGNORE_HOOKS="${RNEX_IGNORE_HOOKS:-0}" \
-          WORKSPACE_YAML="${WORKSPACE_YAML:-}" \
-          WORKSPACE_LOCAL_YAML="${WORKSPACE_LOCAL_YAML:-}" \
-          sh "$_vcp_validator"; then
+          WORKSPACE_YAML="${WORKSPACE_YAML:-}" WORKSPACE_LOCAL_YAML="${WORKSPACE_LOCAL_YAML:-}" \
+          sh "$_vcp_dir/hooks/validate_config.sh"; then
+          _vcp_rc=1
+        fi
+      elif [ -f "$_vcp_dir/plugin.sh" ]; then
+        if ! env \
+          RNEX_ROOT="$_vcp_ws" NEXUS_DIR="$_vcp_ws" \
+          RNEX_PLUGIN_DIR="$_vcp_ws/.rnex/plugins/$_vcp_name" \
+          RNEX_PLUGINS_DIR="${RNEX_PLUGINS_DIR:-}" RNEX_LIB_DIR="${RNEX_LIB_DIR:-}" \
+          RNEX_IGNORE_HOOKS="${RNEX_IGNORE_HOOKS:-0}" \
+          WORKSPACE_YAML="${WORKSPACE_YAML:-}" WORKSPACE_LOCAL_YAML="${WORKSPACE_LOCAL_YAML:-}" \
+          sh -c '. "$1" && if command -v on_validate_config >/dev/null 2>&1; then on_validate_config; fi' _ "$_vcp_dir/plugin.sh"; then
           _vcp_rc=1
         fi
       fi
@@ -1113,60 +1072,42 @@ plugin_has_command() {
 # List all custom command names declared for a plugin.
 # Scans commands/ directory in plugin directory and workspace scoped directory,
 # and parses any `commands:` section in plugin.yaml.
+_plugin_collect_dir_commands() {
+  _pcdc_dir="$1"
+  [ -d "$_pcdc_dir" ] || return 0
+  for _f in "$_pcdc_dir"/*; do
+    [ -f "$_f" ] || continue
+    _cname="${_f##*/}"
+    _cname="${_cname%.sh}"
+    case " $_plc_cmds " in
+      *" $_cname "*) ;;
+      *) _plc_cmds="$_plc_cmds $_cname"; printf '%s\n' "$_cname" ;;
+    esac
+  done
+}
+
 plugin_list_commands() {
   _plc_pname="$1"
   [ -n "$_plc_pname" ] || return 0
 
   _plc_cmds=""
-  # 1. From workspace scoped commands/
-  if [ -d "$NEXUS_DIR/.rnex/plugins/$_plc_pname/commands" ]; then
-    for _f in "$NEXUS_DIR/.rnex/plugins/$_plc_pname/commands"/*; do
-      [ -f "$_f" ] || continue
-      _cname="$(basename "$_f")"
-      _cname="${_cname%.sh}"
-      case " $_plc_cmds " in
-        *" $_cname "*) ;;
-        *) _plc_cmds="$_plc_cmds $_cname"; printf '%s\n' "$_cname" ;;
-      esac
-    done
-  fi
-
-  # 2. From plugin definition source directory commands/
+  _plugin_collect_dir_commands "$NEXUS_DIR/.rnex/plugins/$_plc_pname/commands"
   _pdir="$(find_plugin_dir "$_plc_pname" 2>/dev/null || true)"
-  if [ -n "$_pdir" ] && [ -d "$_pdir/commands" ]; then
-    for _f in "$_pdir/commands"/*; do
-      [ -f "$_f" ] || continue
-      _cname="$(basename "$_f")"
-      _cname="${_cname%.sh}"
-      case " $_plc_cmds " in
-        *" $_cname "*) ;;
-        *) _plc_cmds="$_plc_cmds $_cname"; printf '%s\n' "$_cname" ;;
-      esac
-    done
-  fi
+  [ -n "$_pdir" ] && _plugin_collect_dir_commands "$_pdir/commands"
 
-  # 3. From plugin.yaml commands section (if declared)
+  # From plugin.yaml commands section (if declared)
   if [ -n "$_pdir" ] && [ -f "$_pdir/plugin.yaml" ]; then
     _yaml_cmds="$(awk '
       /^commands:[ ]*$/ || /^commands:[ ]*#/ { in_cmd=1; next }
       in_cmd && /^[^ #]/ { exit }
       in_cmd && /^[ ]*-[ ]*[a-zA-Z0-9_.-]+:/ {
-        line = $0
-        sub(/^[ ]*-[ ]*/, "", line)
-        sub(/:.*/, "", line)
-        print line
+        line = $0; sub(/^[ ]*-[ ]*/, "", line); sub(/:.*/, "", line); print line
       }
       in_cmd && /^[ ]*-[ ]*[a-zA-Z0-9_.-]+[ ]*$/ {
-        line = $0
-        sub(/^[ ]*-[ ]*/, "", line)
-        gsub(/[ "]/, "", line)
-        print line
+        line = $0; sub(/^[ ]*-[ ]*/, "", line); gsub(/[ "]/, "", line); print line
       }
       in_cmd && /^[ ]{2,3}[a-zA-Z0-9_.-]+:[ ]*/ {
-        line = $0
-        sub(/^[ ]*/, "", line)
-        sub(/:.*/, "", line)
-        print line
+        line = $0; sub(/^[ ]*/, "", line); sub(/:.*/, "", line); print line
       }
     ' "$_pdir/plugin.yaml")"
     printf '%s\n' "$_yaml_cmds" | while IFS= read -r _cname || [ -n "$_cname" ]; do
@@ -1186,7 +1127,7 @@ plugin_get_command_desc() {
   _pdir="$(find_plugin_dir "$_pgc_pname" 2>/dev/null || true)"
   [ -n "$_pdir" ] && [ -f "$_pdir/plugin.yaml" ] || return 0
 
-  awk -v cmd="$_pgc_cmd" "$_PLUGIN_AWK_SCALAR_FN"'
+  awk -v cmd="$_pgc_cmd" "${_RNEX_AWK_SCALAR_CLEAN:-}"'
     /^commands:[ ]*$/ || /^commands:[ ]*#/ { in_cmd=1; next }
     in_cmd && /^[^ #]/ { exit }
     in_cmd {
@@ -1234,16 +1175,21 @@ run_plugin_command() {
 
   _rpc_root="${NEXUS_DIR:-${RNEX_ROOT:-$PWD}}"
   _src_pdir="$(find_plugin_dir "$_rpc_plugin" 2>/dev/null || true)"
-  if [ -n "$_src_pdir" ] && [ -d "$_rpc_root/.rnex/plugins/$_rpc_plugin" ] && [ "$_src_pdir" != "$_rpc_root/.rnex/plugins/$_rpc_plugin" ]; then
-    for _rpc_sub in commands lib bin; do
-      if [ -d "$_src_pdir/$_rpc_sub" ]; then
-        mkdir -p "$_rpc_root/.rnex/plugins/$_rpc_plugin/$_rpc_sub"
-        cp -R "$_src_pdir/$_rpc_sub"/. "$_rpc_root/.rnex/plugins/$_rpc_plugin/$_rpc_sub"/ 2>/dev/null || true
-        if [ "$_rpc_sub" = "commands" ] || [ "$_rpc_sub" = "bin" ]; then
-          chmod +x "$_rpc_root/.rnex/plugins/$_rpc_plugin/$_rpc_sub"/* 2>/dev/null || true
+  _rpc_scoped="$_rpc_root/.rnex/plugins/$_rpc_plugin"
+  if [ -n "$_src_pdir" ] && [ -d "$_rpc_scoped" ] && [ "$_src_pdir" != "$_rpc_scoped" ]; then
+    if [ ! -f "$_rpc_scoped/plugin.yaml" ] || ! cmp -s "$_src_pdir/plugin.yaml" "$_rpc_scoped/plugin.yaml" 2>/dev/null || \
+       { [ -d "$_src_pdir/commands" ] && [ ! -d "$_rpc_scoped/commands" ]; } || \
+       { [ -d "$_src_pdir/lib" ] && [ ! -d "$_rpc_scoped/lib" ]; }; then
+      for _rpc_sub in commands lib bin; do
+        if [ -d "$_src_pdir/$_rpc_sub" ]; then
+          mkdir -p "$_rpc_scoped/$_rpc_sub"
+          cp -R "$_src_pdir/$_rpc_sub"/. "$_rpc_scoped/$_rpc_sub"/ 2>/dev/null || true
+          if [ "$_rpc_sub" = "commands" ] || [ "$_rpc_sub" = "bin" ]; then
+            chmod +x "$_rpc_scoped/$_rpc_sub"/* 2>/dev/null || true
+          fi
         fi
-      fi
-    done
+      done
+    fi
   fi
 
   _rpc_script="$(plugin_find_command "$_rpc_plugin" "$_rpc_cmd")"

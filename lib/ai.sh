@@ -19,6 +19,40 @@ if ! command -v get_rnex_instructions >/dev/null 2>&1; then
   }
 fi
 
+_emit_filtered_gitignore_entries() {
+  _efge_entries="$1"; _efge_ard="$2"; _efge_hdr="$3"; _efge_seen="${4:-}"
+  [ -n "$_efge_entries" ] || return 0
+  _efge_hdr_done=0
+  while IFS= read -r _efge_item || [ -n "$_efge_item" ]; do
+    [ -n "$_efge_item" ] || continue
+    case "$_efge_item" in
+      "repos/"|"repos/*"|"!repos/.gitkeep"|"${_efge_ard}/"|"${_efge_ard}/*"|"!${_efge_ard}/.gitkeep"|\
+      "**/.rnex*"|"**/rnex*"|".rnex*"|"rnex*"|\
+      "**/.rnex*/"|"**/rnex*/"|".rnex*/"|"rnex*/"|\
+      "!rnex.yaml"|"!**/rnex.yaml"|\
+      "$RNEX_LOCAL_CONFIG_FILE")
+        continue
+        ;;
+    esac
+    case "
+$_efge_seen
+" in
+      *"
+$_efge_item
+"*) continue ;;
+    esac
+    _efge_seen="${_efge_seen:+$_efge_seen
+}$_efge_item"
+    if [ "$_efge_hdr_done" -eq 0 ]; then
+      printf '\n%s\n' "$_efge_hdr"
+      _efge_hdr_done=1
+    fi
+    printf '%s\n' "$_efge_item"
+  done <<EOF_EFGE
+$_efge_entries
+EOF_EFGE
+}
+
 # Emit the delimited Repo Nexus .gitignore section synced with git.ignore configuration
 # and any active plugin-registered managed entries (.rnex/plugins/<name>/.gitignore_entries).
 _build_rnex_gitignore_section() {
@@ -48,36 +82,8 @@ $RNEX_LOCAL_CONFIG_FILE
 GI_SECTION_EOF
 
   _custom_ignores="$(yaml_get_git_ignore 2>/dev/null || true)"
-  if [ -n "$_custom_ignores" ]; then
-    _added_custom_header=0
-    _seen_custom=""
-    printf '%s\n' "$_custom_ignores" | while IFS= read -r _ci || [ -n "$_ci" ]; do
-      [ -n "$_ci" ] || continue
-      case "$_ci" in
-        "repos/"|"repos/*"|"!repos/.gitkeep"|"${_active_repos_dir}/"|"${_active_repos_dir}/*"|"!${_active_repos_dir}/.gitkeep"|\
-        "**/.rnex*"|"**/rnex*"|".rnex*"|"rnex*"|\
-        "**/.rnex*/"|"**/rnex*/"|".rnex*/"|"rnex*/"|\
-        "!rnex.yaml"|"!**/rnex.yaml"|\
-        "$RNEX_LOCAL_CONFIG_FILE")
-          continue
-          ;;
-      esac
-      case "
-$_seen_custom
-" in
-        *"
-$_ci
-"*) continue ;;
-      esac
-      _seen_custom="${_seen_custom:+$_seen_custom
-}$_ci"
-      if [ "$_added_custom_header" -eq 0 ]; then
-        printf '\n# Custom entries from git.ignore in workspace configuration\n'
-        _added_custom_header=1
-      fi
-      printf '%s\n' "$_ci"
-    done
-  fi
+  _emit_filtered_gitignore_entries "$_custom_ignores" "$_active_repos_dir" \
+    "# Custom entries from git.ignore in workspace configuration" ""
 
   # Emit active plugin-registered .gitignore entries (.rnex/plugins/<name>/.gitignore_entries)
   if [ -d "$_bgi_dir/.rnex/plugins" ]; then
@@ -86,161 +92,98 @@ $_ci
       [ -d "$_pg_dir" ] || continue
       _pg_file="$_pg_dir/.gitignore_entries"
       [ -f "$_pg_file" ] || continue
-      _pg_name="$(basename "$_pg_dir")"
+      _pg_name="${_pg_dir##*/}"
       if command -v yaml_plugin_enabled >/dev/null 2>&1; then
         yaml_plugin_enabled "$_pg_name" 2>/dev/null || continue
       fi
       _pg_content="$(cat "$_pg_file" 2>/dev/null || true)"
-      if [ -n "$_pg_content" ]; then
-        _plugin_ignores="${_plugin_ignores:+$_plugin_ignores
+      [ -n "$_pg_content" ] && _plugin_ignores="${_plugin_ignores:+$_plugin_ignores
 }$_pg_content"
-      fi
     done
-
-    if [ -n "$_plugin_ignores" ]; then
-      _added_plugin_header=0
-      _seen_plugin="$_custom_ignores"
-      printf '%s\n' "$_plugin_ignores" | while IFS= read -r _pi || [ -n "$_pi" ]; do
-        [ -n "$_pi" ] || continue
-        case "$_pi" in
-          "repos/"|"repos/*"|"!repos/.gitkeep"|"${_active_repos_dir}/"|"${_active_repos_dir}/*"|"!${_active_repos_dir}/.gitkeep"|\
-          "**/.rnex*"|"**/rnex*"|".rnex*"|"rnex*"|\
-          "**/.rnex*/"|"**/rnex*/"|".rnex*/"|"rnex*/"|\
-          "!rnex.yaml"|"!**/rnex.yaml"|\
-          "$RNEX_LOCAL_CONFIG_FILE")
-            continue
-            ;;
-        esac
-        case "
-$_seen_plugin
-" in
-          *"
-$_pi
-"*) continue ;;
-        esac
-        _seen_plugin="${_seen_plugin:+$_seen_plugin
-}$_pi"
-        if [ "$_added_plugin_header" -eq 0 ]; then
-          printf '\n# Managed plugin entries\n'
-          _added_plugin_header=1
-        fi
-        printf '%s\n' "$_pi"
-      done
-    fi
+    _emit_filtered_gitignore_entries "$_plugin_ignores" "$_active_repos_dir" \
+      "# Managed plugin entries" "$_custom_ignores"
   fi
 
   printf '%s\n' "$GITIGNORE_MARKER_END"
 }
 
-# Reconcile workspace root .gitignore and .ignore:
-# - Maintains a delimited (# REPO-NEXUS:START ... # REPO-NEXUS:END) section in .gitignore
-# - Synchronizes the section with git.ignore from rnex.yaml and .local.rnex.yaml
-# - Preserves user-authored .gitignore rules outside the managed section
-# - Ensures .ignore un-ignores repos/* so ripgrep and AI tools can index member files
+_reconcile_gitignore_unlocked() {
+  _dir="$1"; _gi="$_dir/.gitignore"; _active_repos_dir="$2"
+  _sec_tmp="" _user_tmp="" _tmp=""
+  _rgi_cleanup() {
+    [ -n "${_sec_tmp:-}" ] && rm -f "$_sec_tmp" 2>/dev/null || true
+    [ -n "${_user_tmp:-}" ] && rm -f "$_user_tmp" 2>/dev/null || true
+    [ -n "${_tmp:-}" ] && rm -f "$_tmp" 2>/dev/null || true
+  }
+  trap '_rgi_cleanup' EXIT
+
+  _sec_tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi_sec")" || return 1
+  _build_rnex_gitignore_section "$_dir" > "$_sec_tmp"
+
+  if [ ! -f "$_gi" ]; then
+    rnex_atomic_write_file "$_gi" "$_sec_tmp" || return 1
+    _sec_tmp=""
+    log_ok "Created .gitignore (ignoring ${_active_repos_dir}/, recursive .rnex directories, and $RNEX_LOCAL_CONFIG_FILE)"
+  else
+    _gi_mstate=0
+    rnex_check_marker_pair "$_gi" "$GITIGNORE_MARKER_START" "$GITIGNORE_MARKER_END" || _gi_mstate=$?
+    if [ "$_gi_mstate" -eq 2 ]; then
+      log_warn "Malformed or unpaired $GITIGNORE_MARKER_START / $GITIGNORE_MARKER_END markers in .gitignore; skipping overwrite to protect user rules"
+    elif [ "$_gi_mstate" -eq 0 ]; then
+      _tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi")" || return 1
+      rnex_replace_delimited_block "$_gi" "$GITIGNORE_MARKER_START" "$GITIGNORE_MARKER_END" "$_sec_tmp" "$_tmp" 0 || return 1
+      if cmp -s "$_tmp" "$_gi"; then
+        rm -f "$_tmp"; _tmp=""
+      else
+        rnex_atomic_write_file "$_gi" "$_tmp" || return 1
+        _tmp=""
+      fi
+    else
+      _user_tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi_usr")" || return 1
+      awk -v local_cfg="$RNEX_LOCAL_CONFIG_FILE" -v ard="$_active_repos_dir" '
+        /^[ ]*#[ ]*Member repos \(managed by rnex/ { next }
+        /^[ ]*#[ ]*Recursive Repo Nexus directories/ { next }
+        /^[ ]*#?[ ]*Repo Nexus internal state/ { next }
+        /^[ ]*#[ ]*Local machine-specific configuration/ { next }
+        /^[ ]*#[ ]*Custom entries from git\.ignore in workspace configuration/ { next }
+        $0 == "repos/*" || $0 == "!repos/.gitkeep" || $0 == "repos/" { next }
+        $0 == (ard "/*") || $0 == ("!" ard "/.gitkeep") || $0 == (ard "/") { next }
+        $0 == "**/.rnex*/" || $0 == "**/rnex*/" || $0 == ".rnex*/" || $0 == "rnex*/" { next }
+        $0 == "**/.rnex*" || $0 == "**/rnex*" || $0 == ".rnex*" || $0 == "rnex*" { next }
+        $0 == "!rnex.yaml" || $0 == "!**/rnex.yaml" { next }
+        $0 == ".rnex" || $0 == "rnex" { next }
+        $0 == local_cfg { next }
+        { lines[++n] = $0 }
+        END {
+          start = 1; while (start <= n && lines[start] ~ /^[[:space:]]*$/) start++
+          end = n; while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
+          for (i = start; i <= end; i++) print lines[i]
+        }
+      ' "$_gi" > "$_user_tmp" || return 1
+
+      _tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi")" || return 1
+      if [ -s "$_user_tmp" ]; then
+        cat "$_user_tmp" > "$_tmp"
+        printf '\n' >> "$_tmp"
+      fi
+      cat "$_sec_tmp" >> "$_tmp"
+      rnex_atomic_write_file "$_gi" "$_tmp" || return 1
+      _tmp=""
+    fi
+  fi
+}
+
 reconcile_gitignore() {
   _dir="${1:-$NEXUS_DIR}"
-  _gi="$_dir/.gitignore"
   _active_repos_dir="$(yaml_get_repos_dir 2>/dev/null || printf 'repos')"
   [ -n "$_active_repos_dir" ] || _active_repos_dir="repos"
 
-  (
-    _RNEX_LOCK_OWNER=""
-    _gi_lock=""
-    _sec_tmp=""
-    _user_tmp=""
-    _tmp=""
-    _gi_cleanup() {
-      [ -n "${_sec_tmp:-}" ] && rm -f "$_sec_tmp" 2>/dev/null || true
-      [ -n "${_user_tmp:-}" ] && rm -f "$_user_tmp" 2>/dev/null || true
-      [ -n "${_tmp:-}" ] && rm -f "$_tmp" 2>/dev/null || true
-      if [ -n "${_gi_lock:-}" ] && command -v rnex_lock_release >/dev/null 2>&1; then
-        rnex_lock_release "$_gi_lock"
-      fi
-    }
-    trap '_gi_cleanup' EXIT
-    trap '_gi_cleanup; exit 130' INT
-    trap '_gi_cleanup; exit 143' TERM
-    trap '_gi_cleanup; exit 129' HUP
+  if [ "${_RNEX_GITIGNORE_LOCK_HELD:-0}" != "1" ] && [ -d "$_dir/.rnex" ] && command -v rnex_with_lock >/dev/null 2>&1; then
+    rnex_with_lock "$_dir/.rnex/tmp/gitignore.lock" 30 -- _reconcile_gitignore_unlocked "$_dir" "$_active_repos_dir" || return 1
+  else
+    ( _reconcile_gitignore_unlocked "$_dir" "$_active_repos_dir" ) || return 1
+  fi
 
-    if [ "${_RNEX_GITIGNORE_LOCK_HELD:-0}" != "1" ] && [ -d "$_dir/.rnex" ] && command -v rnex_lock_acquire >/dev/null 2>&1; then
-      _gi_lock="$_dir/.rnex/tmp/gitignore.lock"
-      rnex_lock_acquire "$_gi_lock" 30 || exit 1
-    fi
-
-    _sec_tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi_sec")" || exit 1
-    _build_rnex_gitignore_section "$_dir" > "$_sec_tmp"
-
-    if [ ! -f "$_gi" ]; then
-      rnex_atomic_write_file "$_gi" "$_sec_tmp" || exit 1
-      _sec_tmp=""
-      log_ok "Created .gitignore (ignoring ${_active_repos_dir}/, recursive .rnex directories, and $RNEX_LOCAL_CONFIG_FILE)"
-    else
-      # 1. Validate exact delimited section before touching existing .gitignore
-      _gi_mstate=0
-      rnex_check_marker_pair "$_gi" "$GITIGNORE_MARKER_START" "$GITIGNORE_MARKER_END" || _gi_mstate=$?
-      if [ "$_gi_mstate" -eq 2 ]; then
-        log_warn "Malformed or unpaired $GITIGNORE_MARKER_START / $GITIGNORE_MARKER_END markers in .gitignore; skipping overwrite to protect user rules"
-      elif [ "$_gi_mstate" -eq 0 ]; then
-        _tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi")" || exit 1
-        awk -v s="$GITIGNORE_MARKER_START" -v e="$GITIGNORE_MARKER_END" -v src="$_sec_tmp" '
-          $0 == s {
-            in_b = 1
-            while ((getline line < src) > 0) print line
-            close(src)
-            next
-          }
-          $0 == e {
-            in_b = 0
-            next
-          }
-          !in_b { print }
-        ' "$_gi" > "$_tmp" || exit 1
-        if cmp -s "$_tmp" "$_gi"; then
-          rm -f "$_tmp"
-          _tmp=""
-        else
-          rnex_atomic_write_file "$_gi" "$_tmp" || exit 1
-          _tmp=""
-        fi
-      else
-        # 2. Append managed section to existing user .gitignore
-        _user_tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi_usr")" || exit 1
-        awk -v local_cfg="$RNEX_LOCAL_CONFIG_FILE" -v ard="$_active_repos_dir" '
-          /^[ ]*#[ ]*Member repos \(managed by rnex/ { next }
-          /^[ ]*#[ ]*Recursive Repo Nexus directories/ { next }
-          /^[ ]*#?[ ]*Repo Nexus internal state/ { next }
-          /^[ ]*#[ ]*Local machine-specific configuration/ { next }
-          /^[ ]*#[ ]*Custom entries from git\.ignore in workspace configuration/ { next }
-          $0 == "repos/*" || $0 == "!repos/.gitkeep" || $0 == "repos/" { next }
-          $0 == (ard "/*") || $0 == ("!" ard "/.gitkeep") || $0 == (ard "/") { next }
-          $0 == "**/.rnex*/" || $0 == "**/rnex*/" || $0 == ".rnex*/" || $0 == "rnex*/" { next }
-          $0 == "**/.rnex*" || $0 == "**/rnex*" || $0 == ".rnex*" || $0 == "rnex*" { next }
-          $0 == "!rnex.yaml" || $0 == "!**/rnex.yaml" { next }
-          $0 == ".rnex" || $0 == "rnex" { next }
-          $0 == local_cfg { next }
-          { lines[++n] = $0 }
-          END {
-            start = 1
-            while (start <= n && lines[start] ~ /^[[:space:]]*$/) start++
-            end = n
-            while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
-            for (i = start; i <= end; i++) print lines[i]
-          }
-        ' "$_gi" > "$_user_tmp" || exit 1
-
-        _tmp="$(rnex_mktemp_in "$_dir" ".rnex_gi")" || exit 1
-        if [ -s "$_user_tmp" ]; then
-          cat "$_user_tmp" > "$_tmp"
-          printf '\n' >> "$_tmp"
-        fi
-        cat "$_sec_tmp" >> "$_tmp"
-        rnex_atomic_write_file "$_gi" "$_tmp" || exit 1
-        _tmp=""
-      fi
-    fi
-  ) || return 1
-
-  # Universal search tool ignore file (ripgrep, AI tools, and editors)
   ensure_provider_ignore "$_dir/.ignore" \
     "Member repos (un-ignored for ripgrep, AI tools, and editors)" \
     "Created .ignore (un-ignoring member repos for search tools)" \
@@ -263,10 +206,9 @@ plugin_get_instruction_file() {
 
 # Enumerate primary instruction files for currently enabled AI provider plugins
 get_active_provider_instruction_files() {
-  _gap_dir="${1:-$NEXUS_DIR}"
   _gap_files=""
-  _gap_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_gap" 2>/dev/null || mktemp)"
-  yaml_list_plugins > "$_gap_tmp" 2>/dev/null || true
+  _gap_list="$(yaml_list_plugins 2>/dev/null || true)"
+  [ -n "$_gap_list" ] || return 0
   while IFS= read -r _p || [ -n "$_p" ]; do
     [ -n "$_p" ] || continue
     yaml_plugin_enabled "$_p" 2>/dev/null || continue
@@ -277,21 +219,17 @@ get_active_provider_instruction_files() {
         *) _gap_files="${_gap_files:+$_gap_files }$_ifile" ;;
       esac
     fi
-  done < "$_gap_tmp"
-  rm -f "$_gap_tmp"
+  done <<EOF_GAP
+$_gap_list
+EOF_GAP
   printf '%s' "$_gap_files"
 }
 
-# Reconcile AI provider instruction files:
-# - When provider plugins are enabled, creates/updates their declared instruction_file
-# - Only creates AGENTS.md if it is the main instructions file for an enabled AI provider or no provider plugins are enabled
-# - Cleans up instruction files that have no user content when their provider is disabled or inactive
 reconcile_ai_instructions_files() {
   _raif_dir="${1:-$NEXUS_DIR}"
   _active_files="$(get_active_provider_instruction_files "$_raif_dir" 2>/dev/null || true)"
 
   if [ -n "$_active_files" ]; then
-    # Active AI providers are configured with their own instruction files
     for _af in $_active_files; do
       if ! _sdk_validate_workspace_rel_path "$_raif_dir" "$_af"; then
         log_err "Refusing unsafe provider instruction_file outside workspace: $_af"
@@ -300,8 +238,6 @@ reconcile_ai_instructions_files() {
       merge_rnex_instructions "$_raif_dir/$_af"
     done
 
-    # If AGENTS.md is not an active provider instruction file, clean rnex instructions from it
-    # (deleting it if solely rnex-managed, or stripping the rnex block if user content exists)
     case " $_active_files " in
       *" AGENTS.md "*) ;;
       *)
@@ -311,14 +247,11 @@ reconcile_ai_instructions_files() {
         ;;
     esac
   else
-    # No provider plugins enabled: AGENTS.md serves as the default main instructions file
     merge_rnex_instructions "$_raif_dir/AGENTS.md"
   fi
 
-  # For any existing provider instruction files on disk that are NOT currently active:
-  # Clean rnex instructions (removing file if empty outside block, or stripping rnex block)
-  _raif_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_raif" 2>/dev/null || mktemp)"
-  list_all_available_plugin_dirs > "$_raif_tmp" 2>/dev/null || true
+  _raif_pdirs="$(list_all_available_plugin_dirs 2>/dev/null || true)"
+  [ -n "$_raif_pdirs" ] || return 0
   while IFS= read -r _pdir || [ -n "$_pdir" ]; do
     [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
     _if="$(plugin_get_field "$_pdir" "instruction_file" 2>/dev/null || true)"
@@ -326,13 +259,14 @@ reconcile_ai_instructions_files() {
     case " $_active_files " in
       *" $_if "*) ;;
       *)
-        if _sdk_validate_workspace_rel_path "$_raif_dir" "$_if" && [ -f "$_raif_dir/$_if" ]; then
+        if [ -f "$_raif_dir/$_if" ] && _sdk_validate_workspace_rel_path "$_raif_dir" "$_if"; then
           clean_rnex_instructions "$_raif_dir/$_if"
         fi
         ;;
     esac
-  done < "$_raif_tmp"
-  rm -f "$_raif_tmp"
+  done <<EOF_RAIF
+$_raif_pdirs
+EOF_RAIF
 }
 
 # ==============================================================================
@@ -389,58 +323,52 @@ EOF
     _rai_ordered_plugins=""
   fi
 
-  _rai_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_rai" 2>/dev/null || mktemp)"
-  printf '%s\n' "$_rai_ordered_plugins" > "$_rai_tmp"
-  while IFS= read -r _rai_p || [ -n "$_rai_p" ]; do
-    [ -n "$_rai_p" ] || continue
+  if [ -n "$_rai_ordered_plugins" ]; then
+    while IFS= read -r _rai_p || [ -n "$_rai_p" ]; do
+      [ -n "$_rai_p" ] || continue
 
-    # OWASP A03 / Path Traversal Guard: plugin identifier allowlist
-    case "$_rai_p" in
-      *[!a-zA-Z0-9._-]*|"") continue ;;
-      .|..) continue ;;
-    esac
+      case "$_rai_p" in
+        *[!a-zA-Z0-9._-]*|"") continue ;;
+        .|..) continue ;;
+      esac
 
-    # Deduplicate plugin names while preserving strict configuration order
-    case " $_rai_seen_plugins " in
-      *" $_rai_p "*) continue ;;
-    esac
-    _rai_seen_plugins="${_rai_seen_plugins:+$_rai_seen_plugins }$_rai_p"
+      case " $_rai_seen_plugins " in
+        *" $_rai_p "*) continue ;;
+      esac
+      _rai_seen_plugins="${_rai_seen_plugins:+$_rai_seen_plugins }$_rai_p"
 
-    # Filter out plugins disabled in configuration (.local.rnex.yaml > rnex.yaml)
-    if command -v yaml_plugin_enabled >/dev/null 2>&1; then
-      yaml_plugin_enabled "$_rai_p" 2>/dev/null || continue
-    fi
+      if command -v yaml_plugin_enabled >/dev/null 2>&1; then
+        yaml_plugin_enabled "$_rai_p" 2>/dev/null || continue
+      fi
 
-    # Check whether the plugin provides an ai-instructions.md file:
-    # Source plugin directory is the authoritative source of truth.
-    _rai_has_ai=0
-    _rai_proj_ai="$_rai_dir/.rnex/plugins/$_rai_p/$_rai_plugin_ai_fn"
+      _rai_has_ai=0
+      _rai_proj_ai="$_rai_dir/.rnex/plugins/$_rai_p/$_rai_plugin_ai_fn"
 
-    _rai_pdir=""
-    if command -v plugin_resolve_dir >/dev/null 2>&1; then
-      _rai_pdir="$(plugin_resolve_dir "$_rai_p" 2>/dev/null || true)"
-    fi
-    if [ -z "$_rai_pdir" ] && [ -d "$_rai_dir/plugins/$_rai_p" ]; then
-      _rai_pdir="$_rai_dir/plugins/$_rai_p"
-    fi
+      _rai_pdir=""
+      if command -v plugin_resolve_dir >/dev/null 2>&1; then
+        _rai_pdir="$(plugin_resolve_dir "$_rai_p" 2>/dev/null || true)"
+      fi
+      if [ -z "$_rai_pdir" ] && [ -d "$_rai_dir/plugins/$_rai_p" ]; then
+        _rai_pdir="$_rai_dir/plugins/$_rai_p"
+      fi
 
-    if [ -n "$_rai_pdir" ] && [ -d "$_rai_pdir" ]; then
-      if [ -f "$_rai_pdir/$_rai_plugin_ai_fn" ] && [ -s "$_rai_pdir/$_rai_plugin_ai_fn" ]; then
+      if [ -n "$_rai_pdir" ] && [ -d "$_rai_pdir" ]; then
+        if [ -f "$_rai_pdir/$_rai_plugin_ai_fn" ] && [ -s "$_rai_pdir/$_rai_plugin_ai_fn" ]; then
+          _rai_has_ai=1
+        fi
+      elif [ -f "$_rai_proj_ai" ] && [ -s "$_rai_proj_ai" ]; then
         _rai_has_ai=1
       fi
-    elif [ -f "$_rai_proj_ai" ] && [ -s "$_rai_proj_ai" ]; then
-      # Fallback only if source directory cannot be resolved
-      _rai_has_ai=1
-    fi
 
-    # Emit mandatory numbered instruction reference when ai-instructions.md exists
-    if [ "$_rai_has_ai" -eq 1 ]; then
-      _rai_counter=$((_rai_counter + 1))
-      printf "%d. **Mandatory**: Read and follow \`.rnex/plugins/%s/%s\`.\n" \
-        "$_rai_counter" "$_rai_p" "$_rai_plugin_ai_fn"
-    fi
-  done < "$_rai_tmp"
-  rm -f "$_rai_tmp"
+      if [ "$_rai_has_ai" -eq 1 ]; then
+        _rai_counter=$((_rai_counter + 1))
+        printf "%d. **Mandatory**: Read and follow \`.rnex/plugins/%s/%s\`.\n" \
+          "$_rai_counter" "$_rai_p" "$_rai_plugin_ai_fn"
+      fi
+    done <<EOF_RAI
+$_rai_ordered_plugins
+EOF_RAI
+  fi
 
   # Invariant fallback text when no active plugins register AI instructions
   if [ "$_rai_counter" -eq 0 ]; then
@@ -493,35 +421,35 @@ Follow the access and modification constraints defined by each repository's `Mod
 EOF
 
   _rows=""
-  _rag_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_rag" 2>/dev/null || mktemp)"
-  yaml_list_all_repos_sorted > "$_rag_tmp" 2>/dev/null || true
-  while IFS= read -r _r || [ -n "$_r" ]; do
-    [ -n "$_r" ] || continue
-    if ! is_enabled_val "$(yaml_get_merged_repo_field "$_r" "enabled" "true")"; then
-      continue
-    fi
+  _rag_repos="$(yaml_list_all_repos_sorted 2>/dev/null || true)"
+  if [ -n "$_rag_repos" ]; then
+    while IFS= read -r _r || [ -n "$_r" ]; do
+      [ -n "$_r" ] || continue
+      if ! is_enabled_val "$(yaml_get_merged_repo_field "$_r" "enabled" "true")"; then
+        continue
+      fi
 
-    # Determine mode: read-only if explicitly truthy or mode/access alias, otherwise read-write
-    _mode="read-write"
-    if command -v repo_is_readonly >/dev/null 2>&1; then
-      repo_is_readonly "$_r" && _mode="read-only"
-    elif is_truthy "$(yaml_get_merged_repo_field "$_r" "readonly" "false")"; then
-      _mode="read-only"
-    fi
+      _mode="read-write"
+      if command -v repo_is_readonly >/dev/null 2>&1; then
+        repo_is_readonly "$_r" && _mode="read-only"
+      elif is_truthy "$(yaml_get_merged_repo_field "$_r" "readonly" "false")"; then
+        _mode="read-only"
+      fi
 
-    # Determine normalized relative repository path
-    _custom_path="$(yaml_get_merged_repo_field "$_r" "path" "")"
-    if [ -n "$_custom_path" ]; then
-      _r_path="$(normalize_rel_path "$_custom_path")"
-    else
-      _r_path="${_rd}/${_r}"
-    fi
-    _r_path="$(clean_rel_subpath "$_r_path")"
+      _custom_path="$(yaml_get_merged_repo_field "$_r" "path" "")"
+      if [ -n "$_custom_path" ]; then
+        _r_path="$(normalize_rel_path "$_custom_path")"
+      else
+        _r_path="${_rd}/${_r}"
+      fi
+      _r_path="$(clean_rel_subpath "$_r_path")"
 
-    _rows="${_rows}| \`${_r_path}\` | \`${_mode}\` |
+      _rows="${_rows}| \`${_r_path}\` | \`${_mode}\` |
 "
-  done < "$_rag_tmp"
-  rm -f "$_rag_tmp"
+    done <<EOF_RAG
+$_rag_repos
+EOF_RAG
+  fi
 
   if [ -n "$_rows" ]; then
     printf '| Path | Mode |\n'
@@ -627,8 +555,8 @@ write_rnex_env_script() {
 
 get_active_provider_skill_dirs() {
   _dirs=""
-  _gaps_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_gaps" 2>/dev/null || mktemp)"
-  yaml_list_plugins > "$_gaps_tmp" 2>/dev/null || true
+  _gaps_list="$(yaml_list_plugins 2>/dev/null || true)"
+  [ -n "$_gaps_list" ] || return 0
   while IFS= read -r _p || [ -n "$_p" ]; do
     [ -n "$_p" ] || continue
     yaml_plugin_enabled "$_p" 2>/dev/null || continue
@@ -641,8 +569,9 @@ get_active_provider_skill_dirs() {
         esac
       fi
     fi
-  done < "$_gaps_tmp"
-  rm -f "$_gaps_tmp"
+  done <<EOF_GAPS
+$_gaps_list
+EOF_GAPS
   printf '%s' "$_dirs"
 }
 
@@ -680,26 +609,28 @@ sync_rnex_base_assets() {
 
   # Purge any plugin-declared skills that may have been placed in core .rnex/skills/
   _active_prov_skill_dirs="$(get_active_provider_skill_dirs 2>/dev/null || true)"
-  _srba_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_srba" 2>/dev/null || mktemp)"
-  list_all_available_plugin_dirs > "$_srba_tmp" 2>/dev/null || true
-  while IFS= read -r _pdir || [ -n "$_pdir" ]; do
-    [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
-    if [ -d "$_pdir/skills" ]; then
-      for _psk in "$_pdir/skills"/*.md; do
-        [ -f "$_psk" ] || continue
-        _sbase="$(basename -- "$_psk")"
-        _sname="$(basename -- "$_psk" .md)"
-        rnex_validate_safe_identifier "$_sname" || continue
-        rm -f "$NEXUS_DIR/.rnex/skills/$_sbase" "$NEXUS_DIR/.rnex/skills/rnex-$_sbase" 2>/dev/null || true
-        for _p_dir in $_active_prov_skill_dirs; do
-          _sdk_validate_workspace_rel_path "$NEXUS_DIR" "$_p_dir" || continue
-          rm -f "$NEXUS_DIR/$_p_dir/rnex-$_sbase" 2>/dev/null || true
-          rm -rf "${NEXUS_DIR:?}/${_p_dir:?}/rnex-${_sname:?}" 2>/dev/null || true
+  _srba_pdirs="$(list_all_available_plugin_dirs 2>/dev/null || true)"
+  if [ -n "$_srba_pdirs" ]; then
+    while IFS= read -r _pdir || [ -n "$_pdir" ]; do
+      [ -n "$_pdir" ] && [ -d "$_pdir" ] || continue
+      if [ -d "$_pdir/skills" ]; then
+        for _psk in "$_pdir/skills"/*.md; do
+          [ -f "$_psk" ] || continue
+          _sbase="${_psk##*/}"
+          _sname="${_sbase%.md}"
+          rnex_validate_safe_identifier "$_sname" || continue
+          rm -f "$NEXUS_DIR/.rnex/skills/$_sbase" "$NEXUS_DIR/.rnex/skills/rnex-$_sbase" 2>/dev/null || true
+          for _p_dir in $_active_prov_skill_dirs; do
+            _sdk_validate_workspace_rel_path "$NEXUS_DIR" "$_p_dir" || continue
+            rm -f "$NEXUS_DIR/$_p_dir/rnex-$_sbase" 2>/dev/null || true
+            rm -rf "${NEXUS_DIR:?}/${_p_dir:?}/rnex-${_sname:?}" 2>/dev/null || true
+          done
         done
-      done
-    fi
-  done < "$_srba_tmp"
-  rm -f "$_srba_tmp"
+      fi
+    done <<EOF_SRBA
+$_srba_pdirs
+EOF_SRBA
+  fi
 
   # Register core User Skills across active provider directories
   for _sk_file in "$NEXUS_DIR/.rnex/skills"/*.md; do

@@ -104,6 +104,18 @@ _exec_hook_cmd() {
   )
 }
 
+# Check if a plugin declares any manifest-driven AI provider contract fields.
+_hook_plugin_is_manifest_provider() {
+  _hpimp_dir="$1"
+  [ -f "$_hpimp_dir/plugin.yaml" ] || return 1
+  for _hpimp_k in instruction_file skill_dir hooks_file ignore_file; do
+    if [ -n "$(plugin_get_field "$_hpimp_dir" "$_hpimp_k" 2>/dev/null || true)" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 _run_hook_internal() {
   _hook_target_plugin="$1"
   _hook_phase_cmd="$2"
@@ -127,7 +139,7 @@ _run_hook_internal() {
   WORKSPACE_LOCAL_YAML="$_hook_root/$RNEX_LOCAL_CONFIG_FILE"
   _skill_dirs="$(get_active_provider_skill_dirs 2>/dev/null || true)"
 
-  # 1. Execute internal plugin hook scripts (when not suppressed, or when reconciling plugin state)
+  # 1. Execute internal plugin hook scripts (or plugin.sh / manifest provider fallback)
   _run_plugin_scripts=1
   if [ "$_ignore_hooks" = "1" ]; then
     case "$_hook_phase_cmd" in
@@ -144,56 +156,129 @@ _run_hook_internal() {
       _plugins="$(yaml_list_plugins 2>/dev/null || true)"
     fi
 
-    _rhi_plugins_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_rhp" 2>/dev/null || mktemp)"
-    printf '%s\n' "$_plugins" > "$_rhi_plugins_tmp"
-    while IFS= read -r _pname || [ -n "$_pname" ]; do
-      [ -n "$_pname" ] || continue
-      if [ -z "$_hook_target_plugin" ]; then
-        yaml_plugin_enabled "$_pname" 2>/dev/null || continue
-      fi
+    if [ -n "$_plugins" ]; then
+      while IFS= read -r _pname || [ -n "$_pname" ]; do
+        [ -n "$_pname" ] || continue
+        if [ -z "$_hook_target_plugin" ]; then
+          yaml_plugin_enabled "$_pname" 2>/dev/null || continue
+        fi
 
-      RNEX_PLUGIN_DIR="$_hook_root/.rnex/plugins/$_pname"
-      if [ "$_hook_phase_cmd" = "after_init" ]; then
-        _hook_script="$(_resolve_plugin_hook_script "$_hook_root" "$_pname" "after_init.sh" "after_sync.sh" || true)"
-      else
-        _hook_script="$(_resolve_plugin_hook_script "$_hook_root" "$_pname" "$_hook_file" || true)"
-      fi
+        RNEX_PLUGIN_DIR="$_hook_root/.rnex/plugins/$_pname"
+        if [ "$_hook_phase_cmd" = "after_init" ]; then
+          _hook_script="$(_resolve_plugin_hook_script "$_hook_root" "$_pname" "after_init.sh" "after_sync.sh" || true)"
+        else
+          _hook_script="$(_resolve_plugin_hook_script "$_hook_root" "$_pname" "$_hook_file" || true)"
+        fi
 
-      if [ -n "$_hook_script" ] && [ -f "$_hook_script" ]; then
-        if [ "$_ignore_hooks" = "1" ] && command -v _plugin_is_builtin >/dev/null 2>&1; then
-          _hook_pdir="$(dirname -- "$(dirname -- "$_hook_script")")"
-          if ! _plugin_is_builtin "$_pname" "$_hook_pdir"; then
-            continue
+        _hook_facade=""
+        _hook_src_dir=""
+        if [ -z "$_hook_script" ]; then
+          _hook_src_dir="$(plugin_resolve_dir "$_pname" 2>/dev/null || true)"
+          [ -n "$_hook_src_dir" ] || _hook_src_dir="$(find_plugin_dir "$_pname" 2>/dev/null || true)"
+          if [ -n "$_hook_src_dir" ] && [ -f "$_hook_src_dir/plugin.sh" ]; then
+            _hook_facade="$_hook_src_dir/plugin.sh"
+          elif [ "$_ignore_hooks" != "1" ] && [ -f "$RNEX_PLUGIN_DIR/plugin.sh" ]; then
+            _hook_facade="$RNEX_PLUGIN_DIR/plugin.sh"
           fi
         fi
-        chmod +x "$_hook_script" 2>/dev/null || true
-        _ph_rc=0
-        case "$-" in
-          *e*) _ph_had_e=1 ;;
-          *)   _ph_had_e=0 ;;
-        esac
-        set +e
-        # shellcheck disable=SC2030
-        (
-          set -e
-          RNEX_ROOT="$_hook_root"
-          RNEX_CONFIG_MERGED="$_hook_config_merged"
-          RNEX_CMD="$_hook_cmd"
-          RNEX_ARGS="$_hook_args"
-          RNEX_QUIET="$_hook_quiet"
-          RNEX_PROVIDER_SKILL_DIRS="$_skill_dirs"
-          RNEX_IGNORE_HOOKS=1
-          export RNEX_ROOT RNEX_CONFIG_MERGED RNEX_PLUGIN_DIR RNEX_PLUGINS_DIR RNEX_CMD RNEX_ARGS RNEX_QUIET RNEX_PROVIDER_SKILL_DIRS RNEX_LIB_DIR RNEX_IGNORE_HOOKS
-          set -- "$@"
-          # shellcheck source=/dev/null
-          . "$_hook_script"
-        )
-        _ph_rc=$?
-        [ "$_ph_had_e" -eq 1 ] && set -e
-        [ "$_ph_rc" -eq 0 ] || _plugin_hook_rc="$_ph_rc"
-      fi
-    done < "$_rhi_plugins_tmp"
-    rm -f "$_rhi_plugins_tmp"
+
+        _hook_manifest_action=""
+        if [ -z "$_hook_script" ] && [ -z "$_hook_facade" ] && [ -n "$_hook_src_dir" ]; then
+          if _hook_plugin_is_manifest_provider "$_hook_src_dir"; then
+            case "$_hook_phase_cmd" in
+              after_sync|after_init) _hook_manifest_action="sync" ;;
+              before_plugin_disable) _hook_manifest_action="disable" ;;
+            esac
+          fi
+        fi
+
+        if [ -n "$_hook_script" ] || [ -n "$_hook_facade" ]; then
+          _hook_target_path="${_hook_script:-$_hook_facade}"
+          _hook_pdir="${_hook_src_dir:-${_hook_target_path%/*}}"
+          [ -n "$_hook_script" ] && _hook_pdir="${_hook_script%/*/*}"
+          if [ "$_ignore_hooks" = "1" ] && command -v _plugin_is_builtin >/dev/null 2>&1; then
+            if ! _plugin_is_builtin "$_pname" "$_hook_pdir"; then
+              continue
+            fi
+          fi
+          chmod +x "$_hook_target_path" 2>/dev/null || true
+          _ph_rc=0
+          case "$-" in
+            *e*) _ph_had_e=1 ;;
+            *)   _ph_had_e=0 ;;
+          esac
+          set +e
+          # shellcheck disable=SC2030
+          (
+            set -e
+            RNEX_ROOT="$_hook_root"
+            RNEX_CONFIG_MERGED="$_hook_config_merged"
+            RNEX_CMD="$_hook_cmd"
+            RNEX_ARGS="$_hook_args"
+            RNEX_QUIET="$_hook_quiet"
+            RNEX_PROVIDER_SKILL_DIRS="$_skill_dirs"
+            RNEX_IGNORE_HOOKS=1
+            export RNEX_ROOT RNEX_CONFIG_MERGED RNEX_PLUGIN_DIR RNEX_PLUGINS_DIR RNEX_CMD RNEX_ARGS RNEX_QUIET RNEX_PROVIDER_SKILL_DIRS RNEX_LIB_DIR RNEX_IGNORE_HOOKS
+            set -- "$@"
+            if [ -n "$_hook_script" ]; then
+              # shellcheck source=/dev/null
+              . "$_hook_script"
+            else
+              # shellcheck source=/dev/null
+              . "$_hook_facade"
+              _hf_fn=""
+              case "$_hook_phase_cmd" in
+                after_init)
+                  if command -v on_init >/dev/null 2>&1; then _hf_fn="on_init"
+                  elif command -v on_sync >/dev/null 2>&1; then _hf_fn="on_sync"; fi
+                  ;;
+                before_plugin_disable)
+                  command -v on_plugin_disable >/dev/null 2>&1 && _hf_fn="on_plugin_disable"
+                  ;;
+                after_*)
+                  _hf_short="on_${_hook_phase_cmd#after_}"
+                  command -v "$_hf_short" >/dev/null 2>&1 && _hf_fn="$_hf_short"
+                  ;;
+              esac
+              if [ -z "$_hf_fn" ] && command -v "on_${_hook_phase_cmd}" >/dev/null 2>&1; then
+                _hf_fn="on_${_hook_phase_cmd}"
+              fi
+              [ -z "$_hf_fn" ] || "$_hf_fn" "$@"
+            fi
+          )
+          _ph_rc=$?
+          [ "$_ph_had_e" -eq 1 ] && set -e
+          [ "$_ph_rc" -eq 0 ] || _plugin_hook_rc="$_ph_rc"
+        elif [ -n "$_hook_manifest_action" ]; then
+          _ph_rc=0
+          case "$-" in
+            *e*) _ph_had_e=1 ;;
+            *)   _ph_had_e=0 ;;
+          esac
+          set +e
+          (
+            set -e
+            RNEX_ROOT="$_hook_root"
+            RNEX_CONFIG_MERGED="$_hook_config_merged"
+            RNEX_QUIET="$_hook_quiet"
+            RNEX_PROVIDER_SKILL_DIRS="$_skill_dirs"
+            export RNEX_ROOT RNEX_CONFIG_MERGED RNEX_PLUGIN_DIR RNEX_PLUGINS_DIR RNEX_QUIET RNEX_PROVIDER_SKILL_DIRS RNEX_LIB_DIR
+            if [ "$_hook_manifest_action" = "sync" ]; then
+              rnex_sdk_sync_provider "$_hook_root" "$_pname"
+            else
+              RNEX_PLUGIN_NAME="$_pname"
+              export RNEX_PLUGIN_NAME
+              rnex_sdk_disable_provider "$_hook_root" "$_pname"
+            fi
+          )
+          _ph_rc=$?
+          [ "$_ph_had_e" -eq 1 ] && set -e
+          [ "$_ph_rc" -eq 0 ] || _plugin_hook_rc="$_ph_rc"
+        fi
+      done <<EOF_RHI_PLUGINS
+$_plugins
+EOF_RHI_PLUGINS
+    fi
   fi
 
   # 2. Execute configured commands from rnexHooks.<hookName>
@@ -371,8 +456,8 @@ run_plugin_git_hooks() {
   fi
 
   _rpgh_rc=0
-  _rpgh_plugins_tmp="$(rnex_mktemp_in "${TMPDIR:-/tmp}" ".rnex_pgh" 2>/dev/null || mktemp)"
-  yaml_list_plugins > "$_rpgh_plugins_tmp" 2>/dev/null || true
+  _rpgh_plugins="$(yaml_list_plugins 2>/dev/null || true)"
+  [ -n "$_rpgh_plugins" ] || return 0
   while IFS= read -r _pname || [ -n "$_pname" ]; do
     [ -n "$_pname" ] || continue
     yaml_plugin_enabled "$_pname" 2>/dev/null || continue
@@ -384,7 +469,7 @@ run_plugin_git_hooks() {
       # shellcheck disable=SC2031
       _rpgh_ignore_hooks="${RNEX_IGNORE_HOOKS:-0}"
       if [ "$_rpgh_ignore_hooks" = "1" ] && command -v _plugin_is_builtin >/dev/null 2>&1; then
-        _h_pdir="$(dirname -- "$(dirname -- "$_h_cand")")"
+        _h_pdir="${_h_cand%/*/*}"
         if ! _plugin_is_builtin "$_pname" "$_h_pdir"; then
           continue
         fi
@@ -413,8 +498,9 @@ run_plugin_git_hooks() {
         _rpgh_rc="$_rpgh_item_rc"
       fi
     fi
-  done < "$_rpgh_plugins_tmp"
-  rm -f "$_rpgh_plugins_tmp"
+  done <<EOF_RPGH
+$_rpgh_plugins
+EOF_RPGH
   return "$_rpgh_rc"
 }
 
