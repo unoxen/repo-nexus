@@ -59,9 +59,20 @@ if sh "$_vws/scripts/sync-plugin-versions.sh" >/dev/null 2>&1; then
   fail "sync-plugin-versions should reject invalid semver"; exit 1
 fi
 
-if PREFIX=/usr sh "$DIR/scripts/install.sh" --from "$DIR" >/dev/null 2>&1; then
-  fail "install.sh should reject unsafe prefix /usr"; exit 1
+_inst_home="$_T_TMP/inst-home"; mkdir -p "$_inst_home"
+if _inst_err="$(HOME="$_inst_home" RNEX_INSTALL_DIR=/usr RNEX_BIN_DIR="$_T_TMP/inst-bin" RNEX_INSTALL_SRC_DIR="$DIR" sh "$DIR/scripts/install.sh" 2>&1)"; then
+  fail "install.sh should reject unsafe RNEX_INSTALL_DIR /usr"; exit 1
 fi
+printf '%s\n' "$_inst_err" | grep -q 'Refusing unsafe INSTALL_DIR' || {
+  fail "install.sh rejected /usr for unexpected reason: $_inst_err"; exit 1
+}
+
+_inst_prefix="$_T_TMP/safe-install"
+_inst_bin="$_T_TMP/safe-bin"
+HOME="$_inst_home" RNEX_INSTALL_DIR="$_inst_prefix" RNEX_BIN_DIR="$_inst_bin" RNEX_INSTALL_SRC_DIR="$DIR" sh "$DIR/scripts/install.sh" >/dev/null
+[ -x "$_inst_prefix/rnex" ] && [ -x "$_inst_bin/rnex" ] || {
+  fail "install.sh local isolated install failed"; exit 1
+}
 pass
 
 run_test "scripts: maintainer pre-commit skips docs, bumps CLI edits, and guards unstaged version files"
