@@ -32,6 +32,7 @@ jobs:
   changes:
     name: Detect Changed Modules
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -76,9 +77,9 @@ jobs:
               DIFF_BASE="$(git merge-base "origin/${BASE_REF}" "$HEAD_SHA" || true)"
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
+            FORCE_SMOKE_FLAG="--force-smoke"
             case "$REF_NAME" in
               refs/tags/v[0-9]*)
-                FORCE_SMOKE_FLAG="--force-smoke"
                 DIFF_BASE="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${HEAD_SHA}^" 2>/dev/null || true)"
                 ;;
               *)
@@ -103,11 +104,17 @@ jobs:
     needs: changes
     if: needs.changes.outputs.cli_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.x'
 
       - name: Run ShellCheck
         run: |
@@ -137,6 +144,7 @@ jobs:
     needs: [changes, lint]
     if: needs.changes.outputs.cli_changed == 'true' && needs.changes.outputs.modules != '[]'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
     permissions:
       contents: read
     strategy:
@@ -158,6 +166,7 @@ jobs:
     needs: [changes, lint]
     if: needs.changes.outputs.cli_changed == 'true' && needs.changes.outputs.run_smoke == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
     permissions:
       contents: read
     strategy:
@@ -178,6 +187,7 @@ jobs:
     needs: [changes, lint, test-modules, test-smoke]
     if: always() && needs.changes.outputs.cli_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

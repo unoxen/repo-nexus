@@ -7,7 +7,7 @@ Thank you for your interest in contributing to **Repo Nexus**! We welcome contri
 ## 1. Architecture & Coding Standards
 
 ### Pure POSIX Shell Compliance
-- All executable code in `./rnex`, `lib/*.sh`, `lib/commands/*.sh`, `scripts/`, `tests/`, and plugin hooks must be strictly **POSIX `/bin/sh` compliant**.
+- All executable code in `./rnex`, `lib/*.sh`, `lib/*/*.sh`, `lib/commands/*.sh`, `scripts/`, `tests/`, and plugin hooks must be strictly **POSIX `/bin/sh` compliant**.
 - **Zero Runtime Dependencies**: Never introduce dependencies on external interpreters (Python, Node.js, Ruby, Go) or non-standard binaries. Rely only on standard POSIX system utilities (`awk`, `sed`, `grep`, `cat`, `mkdir`, `cp`, `rm`, `cksum`, `git`).
 - Avoid bashisms (such as `[[ ... ]]`, `function foo()`, arrays `arr=(...)`, `<<<`, `source`, `export VAR=val` on non-POSIX shells, or `${var//pattern/replace}`).
 - Scripts must explicitly include the POSIX shebang and shellcheck header:

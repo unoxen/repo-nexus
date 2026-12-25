@@ -1,12 +1,9 @@
 # =============================================================================
 # File: .github/workflows/vscode-ci.yml
 # Architectural Layer: VS Code Extension Continuous Integration
-# Single Responsibility: Validate dependencies, strict TypeScript types,
-# esbuild bundling, `.vscodeignore` allowlist hygiene, and `.vsix` packaging
-# for `editors/vscode/` on pull requests and main-branch pushes.
-#
-# Security: Least-privilege `contents: read` permissions, isolated lockfile
-# verification (`npm ci` + `npm audit`), and zero secret access.
+# Single Responsibility: Run typecheck & bundle verification, execute per-module
+# unit tests strictly for changed modules on PRs, and run E2E smoke + VSIX
+# packaging checks on main/master pushes or packaging/runtime changes.
 # =============================================================================
 
 name: VS Code Extension CI
@@ -35,9 +32,132 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
-    name: Typecheck, Bundle & Package VSIX
+  changes:
+    name: Detect Changed VS Code Modules
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      test_files: ${{ steps.filter.outputs.test_files }}
+      has_unit_tests: ${{ steps.filter.outputs.has_unit_tests }}
+      run_smoke: ${{ steps.filter.outputs.run_smoke }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Map Changed Files to Unit Test Modules
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          DIFF_BASE=""
+          RUN_SMOKE="false"
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            if git rev-parse --verify --quiet "origin/${BASE_REF}^{commit}" >/dev/null; then
+              DIFF_BASE="$(git merge-base "origin/${BASE_REF}" "$HEAD_SHA" || true)"
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            RUN_SMOKE="true"
+            if [ -n "$BEFORE_SHA" ] && \
+               [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && \
+               git rev-parse --verify --quiet "${BEFORE_SHA}^{commit}" >/dev/null; then
+              DIFF_BASE="$BEFORE_SHA"
+            fi
+          fi
+
+          if [ -n "$DIFF_BASE" ]; then
+            CHANGED="$(git diff --name-only "$DIFF_BASE" "$HEAD_SHA")"
+          else
+            CHANGED="$(git ls-files editors/vscode)"
+            RUN_SMOKE="true"
+          fi
+
+          TESTS=""
+          ALL_UNITS="false"
+          add_test() {
+            [ -f "editors/vscode/$1" ] || return 0
+            case " $TESTS " in
+              *" $1 "*) ;;
+              *) TESTS="${TESTS:+$TESTS }$1" ;;
+            esac
+          }
+
+          while IFS= read -r p || [ -n "$p" ]; do
+            [ -n "$p" ] || continue
+            case "$p" in
+              editors/vscode/src/config/*|editors/vscode/tests/config.test.mjs)
+                add_test "tests/config.test.mjs" ;;
+              editors/vscode/src/utils/*.ts)
+                mod="${p#editors/vscode/src/utils/}"; mod="${mod%.ts}"
+                add_test "tests/utils.${mod}.test.mjs" ;;
+              editors/vscode/src/helpers/*.ts)
+                mod="${p#editors/vscode/src/helpers/}"; mod="${mod%.ts}"
+                add_test "tests/helpers.${mod}.test.mjs" ;;
+              editors/vscode/src/adapters/CliProcessGateway.ts|editors/vscode/tests/adapters.cliGateway.test.mjs)
+                add_test "tests/adapters.cliGateway.test.mjs" ;;
+              editors/vscode/src/adapters/OutputLogger.ts|editors/vscode/tests/adapters.outputLogger.test.mjs)
+                add_test "tests/adapters.outputLogger.test.mjs" ;;
+              editors/vscode/src/adapters/WorkspaceFsAdapter.ts|editors/vscode/tests/adapters.workspaceFs.test.mjs)
+                add_test "tests/adapters.workspaceFs.test.mjs" ;;
+              editors/vscode/src/services/StatusService.ts|editors/vscode/tests/services.statusService.test.mjs)
+                add_test "tests/services.statusService.test.mjs" ;;
+              editors/vscode/src/services/CommandRegistry.ts|editors/vscode/tests/services.commandRegistry.test.mjs)
+                add_test "tests/services.commandRegistry.test.mjs" ;;
+              editors/vscode/src/views/NexusTreeProvider.ts|editors/vscode/tests/views.nexusTreeProvider.test.mjs)
+                add_test "tests/views.nexusTreeProvider.test.mjs" ;;
+              editors/vscode/src/views/StatusBarController.ts|editors/vscode/tests/views.statusBarController.test.mjs)
+                add_test "tests/views.statusBarController.test.mjs" ;;
+              editors/vscode/src/commands/*|editors/vscode/tests/commands.test.mjs)
+                add_test "tests/commands.test.mjs" ;;
+              editors/vscode/tests/*.test.mjs)
+                add_test "${p#editors/vscode/}" ;;
+              editors/vscode/src/contracts/*|editors/vscode/package.json|editors/vscode/package-lock.json|editors/vscode/tsconfig.json|editors/vscode/esbuild.config.mjs|.github/workflows/vscode-ci.yml)
+                ALL_UNITS="true"
+                RUN_SMOKE="true"
+                ;;
+              editors/vscode/src/extension.ts|editors/vscode/schemas/*|editors/vscode/scripts/*|editors/vscode/media/*|editors/vscode/.vscodeignore|editors/vscode/tests/smoke/*|templates/rnex.example.yaml|LICENSE)
+                RUN_SMOKE="true"
+                ;;
+            esac
+          done <<EOF_CHANGED
+          $CHANGED
+          EOF_CHANGED
+
+          if [ "$ALL_UNITS" = "true" ]; then
+            for f in editors/vscode/tests/*.test.mjs; do
+              [ -f "$f" ] && add_test "${f#editors/vscode/}"
+            done
+          fi
+
+          JSON="["
+          FIRST=1
+          for t in $TESTS; do
+            [ "$FIRST" -eq 0 ] && JSON="${JSON},"
+            FIRST=0
+            JSON="${JSON}\"${t}\""
+          done
+          JSON="${JSON}]"
+
+          HAS_UNIT="false"
+          [ "$JSON" != "[]" ] && HAS_UNIT="true"
+
+          echo "test_files=${JSON}" >> "$GITHUB_OUTPUT"
+          echo "has_unit_tests=${HAS_UNIT}" >> "$GITHUB_OUTPUT"
+          echo "run_smoke=${RUN_SMOKE}" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Typecheck, Schema & Bundle
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     defaults:
@@ -61,24 +181,81 @@ jobs:
       - name: Audit Extension Dependencies
         run: npm audit --audit-level=moderate
 
-      - name: Validate Example Manifest Against JSON Schema
-        run: npm run validate:schema
+      - name: Validate Example Manifest & Test Isolation
+        run: |
+          npm run validate:schema
+          sh ../../scripts/check-test-isolation.sh
 
-      - name: Run Strict TypeScript Check
-        run: npm run typecheck
+      - name: Run Strict TypeScript Check & Production Bundle
+        run: |
+          npm run typecheck
+          npm run build
 
-      - name: Bundle Extension
-        run: npm run build
+  unit-tests:
+    name: Selective Module Unit Tests
+    needs: [changes, verify]
+    if: needs.changes.outputs.has_unit_tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: editors/vscode
 
-      - name: Check Unit Test Isolation
-        working-directory: .
-        run: sh scripts/check-test-isolation.sh --strict
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Run Extension Unit Tests
-        run: npm test
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+          cache-dependency-path: 'editors/vscode/package-lock.json'
 
-      - name: Verify VSIX Allowlist, Package & Smoke-Test Bundle
-        run: npm run verify:vsix
+      - name: Build Test Output & Run Changed Unit Modules
+        env:
+          UNIT_TESTS_JSON: ${{ needs.changes.outputs.test_files }}
+        run: |
+          npm ci
+          npm run build:test
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const files = JSON.parse(process.env.UNIT_TESTS_JSON || "[]");
+            if (files.length === 0) process.exit(0);
+            execFileSync(process.execPath, ["--test", ...files], { stdio: "inherit" });
+          '
+
+  smoke-and-vsix:
+    name: Extension Smoke & Package VSIX
+    needs: [changes, verify]
+    if: needs.changes.outputs.run_smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: editors/vscode
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+          cache-dependency-path: 'editors/vscode/package-lock.json'
+
+      - name: Build, Run Smoke Suite & Package VSIX
+        run: |
+          npm ci
+          npm run build
+          node --test tests/smoke/extension.smoke.test.mjs
+          npm run verify:vsix
 
       - name: Upload VSIX Artifact for Manual Testing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
