@@ -191,24 +191,10 @@ repo_is_enabled() {
 repo_is_readonly() {
   _rir_name="${1:-}"
   [ -n "$_rir_name" ] || return 1
-
-  _rir_ro="$(yaml_get "$_rir_name" "readonly" 2>/dev/null || true)"
-  if [ -n "$_rir_ro" ]; then
-    is_truthy "$_rir_ro"
+  if command -v yaml_repo_readonly >/dev/null 2>&1; then
+    yaml_repo_readonly "$_rir_name"
     return $?
   fi
-
-  for _rir_fld in mode access; do
-    _rir_val="$(yaml_get "$_rir_name" "$_rir_fld" 2>/dev/null || true)"
-    if [ -n "$_rir_val" ]; then
-      _rir_lc="$(printf '%s' "$_rir_val" | tr '[:upper:]' '[:lower:]')"
-      case "$_rir_lc" in
-        readonly|read-only|ro|reference) return 0 ;;
-        readwrite|read-write|rw|default|writable) return 1 ;;
-      esac
-    fi
-  done
-
   return 1
 }
 
