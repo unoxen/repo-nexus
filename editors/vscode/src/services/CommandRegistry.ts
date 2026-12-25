@@ -1,7 +1,5 @@
 import * as vscode from 'vscode';
-import type { ICommand } from '../contracts/ICommand';
-import type { IConfigService } from '../contracts/IConfigService';
-import type { ILogger } from '../contracts/ILogger';
+import type { ICommand, IConfigService, ILogger } from '../contracts/interfaces';
 import {
   CliExecutionError,
   CliNotFoundError,
@@ -61,6 +59,10 @@ export class CommandRegistry implements DisposableLike {
     }
   }
 
+  public registerOpenOutput(id = 'rnex.openOutput'): DisposableLike {
+    return this.register({ id, execute: () => this.logger.show(false) });
+  }
+
   public dispose(): void {
     for (const sub of this.disposables) {
       sub.dispose();
@@ -69,10 +71,14 @@ export class CommandRegistry implements DisposableLike {
   }
 
   private async handleError(commandId: string, err: unknown): Promise<void> {
-    if (err instanceof CliNotFoundError) {
-      this.logger.error(`[${commandId}] ${err.message}`);
+    const code = err !== null && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+
+    if (err instanceof CliNotFoundError || code === 'RNEX_CLI_NOT_FOUND') {
+      const cliPath = err !== null && typeof err === 'object' && 'cliPath' in err ? String((err as { cliPath?: unknown }).cliPath ?? 'rnex') : 'rnex';
+      const msg = err instanceof Error ? err.message : `Repo Nexus CLI not found at "${cliPath}".`;
+      this.logger.error(`[${commandId}] ${msg}`);
       const choice = await vscode.window.showErrorMessage(
-        `Repo Nexus CLI ("${err.cliPath}") was not found.`,
+        `Repo Nexus CLI ("${cliPath}") was not found.`,
         'Setup CLI',
         'Open Settings',
       );
@@ -84,49 +90,57 @@ export class CommandRegistry implements DisposableLike {
       return;
     }
 
-    if (err instanceof WorkspaceUntrustedError) {
-      this.logger.warn(`[${commandId}] ${err.message}`);
-      const choice = await vscode.window.showWarningMessage(
-        err.message,
-        'Manage Workspace Trust',
-      );
+    if (err instanceof WorkspaceUntrustedError || code === 'RNEX_WORKSPACE_UNTRUSTED') {
+      const msg = err instanceof Error ? err.message : 'Workspace is untrusted.';
+      this.logger.warn(`[${commandId}] ${msg}`);
+      const choice = await vscode.window.showWarningMessage(msg, 'Manage Workspace Trust');
       if (choice === 'Manage Workspace Trust') {
         await vscode.commands.executeCommand('workbench.action.manageTrust');
       }
       return;
     }
 
-    if (err instanceof WorkspaceNotFoundError) {
-      this.logger.warn(`[${commandId}] ${err.message}`);
+    if (err instanceof WorkspaceNotFoundError || code === 'RNEX_WORKSPACE_NOT_FOUND') {
+      const msg = err instanceof Error ? err.message : 'No Repo Nexus workspace found.';
+      this.logger.warn(`[${commandId}] ${msg}`);
       if (commandId === 'rnex.init') {
-        const choice = await vscode.window.showWarningMessage(err.message, 'Open Folder');
+        const choice = await vscode.window.showWarningMessage(msg, 'Open Folder');
         if (choice === 'Open Folder') {
           await vscode.commands.executeCommand('workbench.action.files.openFolder');
         }
         return;
       }
-      const choice = await vscode.window.showWarningMessage(err.message, 'Initialize Workspace');
+      const choice = await vscode.window.showWarningMessage(msg, 'Initialize Workspace');
       if (choice === 'Initialize Workspace') {
         await vscode.commands.executeCommand('rnex.init');
       }
       return;
     }
 
-    if (err instanceof InputValidationError || err instanceof ConfigValidationError) {
-      this.logger.warn(`[${commandId}] ${err.message}`);
-      await vscode.window.showWarningMessage(redactUrlCredentials(err.message));
+    if (
+      err instanceof InputValidationError ||
+      err instanceof ConfigValidationError ||
+      code === 'RNEX_INPUT_VALIDATION' ||
+      code === 'RNEX_CONFIG_VALIDATION'
+    ) {
+      const msg = err instanceof Error ? err.message : 'Validation failed.';
+      this.logger.warn(`[${commandId}] ${msg}`);
+      await vscode.window.showWarningMessage(redactUrlCredentials(msg));
       return;
     }
 
-    if (err instanceof CliExecutionError) {
-      const safeCommand = redactUrlCredentials(err.command);
-      const safeDetail = sanitizeForLog(err.stderr || err.message);
-      this.logger.error(`[${commandId}] ${safeCommand} failed (exit ${String(err.exitCode)})\n${safeDetail}`);
+    if (err instanceof CliExecutionError || code === 'RNEX_CLI_EXECUTION_FAILED') {
+      const rawCmd = err !== null && typeof err === 'object' && 'command' in err ? String((err as { command?: unknown }).command ?? commandId) : commandId;
+      const exitCode = err !== null && typeof err === 'object' && 'exitCode' in err ? Number((err as { exitCode?: unknown }).exitCode ?? 1) : 1;
+      const stderr = err !== null && typeof err === 'object' && 'stderr' in err ? String((err as { stderr?: unknown }).stderr ?? '') : '';
+      const safeCommand = redactUrlCredentials(rawCmd);
+      const safeDetail = sanitizeForLog(stderr || (err instanceof Error ? err.message : 'Execution failed'));
+      this.logger.error(`[${commandId}] ${safeCommand} failed (exit ${String(exitCode)})\n${safeDetail}`);
       if (this.configService.getConfig().revealOutputOnRun !== 'never') {
         this.logger.show(true);
       }
       const choice = await vscode.window.showErrorMessage(
-        `Repo Nexus command failed (exit ${String(err.exitCode)}): ${safeCommand}`,
+        `Repo Nexus command failed (exit ${String(exitCode)}): ${safeCommand}`,
         'Show Logs',
       );
       if (choice === 'Show Logs') {

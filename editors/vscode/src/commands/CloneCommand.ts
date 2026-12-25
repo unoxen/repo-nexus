@@ -1,13 +1,19 @@
 import * as vscode from 'vscode';
-import type { ICliGateway } from '../contracts/ICliGateway';
-import type { ICommand } from '../contracts/ICommand';
-import type { IConfigService } from '../contracts/IConfigService';
-import type { ILogger } from '../contracts/ILogger';
-import type { IStatusService } from '../contracts/IStatusService';
-import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
+import type {
+  ICliGateway,
+  ICommand,
+  IConfigService,
+  ILogger,
+  IStatusService,
+  IWorkspaceFs,
+} from '../contracts/interfaces';
 import { redactUrlCredentials, validateRepoName } from '../utils/sanitizeCliArg';
-import type { RepoTreeNode } from '../views/NexusTreeProvider';
-import { OperationQueue, requireWorkspaceRoot, runStreamingWithProgress } from './commandHelpers';
+import {
+  OperationQueue,
+  executeQueuedCliCommand,
+  extractRepoName,
+  requireWorkspaceRoot,
+} from './commandHelpers';
 
 export class CloneCommand implements ICommand {
   public readonly id = 'rnex.clone';
@@ -37,24 +43,19 @@ export class CloneCommand implements ICommand {
 
   public async execute(): Promise<void> {
     const cwd = await requireWorkspaceRoot(this.statusService, this.workspaceFs);
-    await this.queue.enqueue(async () => {
-      this.statusService.setRefreshing('cloning...');
-      try {
-        const result = await runStreamingWithProgress({
-          title: 'Repo Nexus: Cloning member repositories...',
-          args: ['clone'],
-          cwd,
-          cliGateway: this.cliGateway,
-          configService: this.configService,
-          logger: this.logger,
-          cancellable: true,
-        });
-        if (!result.cancelled) {
-          await vscode.window.showInformationMessage('Repo Nexus: Member repositories cloned.');
-        }
-      } finally {
-        await this.statusService.refresh('clone');
-      }
+    await executeQueuedCliCommand({
+      queue: this.queue,
+      statusService: this.statusService,
+      refreshingLabel: 'cloning...',
+      refreshReason: 'clone',
+      title: 'Repo Nexus: Cloning member repositories...',
+      args: ['clone'],
+      cwd,
+      cliGateway: this.cliGateway,
+      configService: this.configService,
+      logger: this.logger,
+      cancellable: true,
+      successMessage: 'Repo Nexus: Member repositories cloned.',
     });
   }
 }
@@ -90,9 +91,7 @@ export class CloneSingleRepoCommand implements ICommand {
     let repoName = extractRepoName(target);
 
     if (!repoName) {
-      const uncloned = this.statusService
-        .getSnapshot()
-        .repos.filter((repo) => repo.enabled && !repo.cloned);
+      const uncloned = this.statusService.getSnapshot().repos.filter((r) => r.enabled && !r.cloned);
       if (uncloned.length === 0) {
         await vscode.window.showInformationMessage('All enabled member repositories are already cloned.');
         return;
@@ -104,46 +103,24 @@ export class CloneSingleRepoCommand implements ICommand {
         })),
         { placeHolder: 'Select an uncloned repository to clone' },
       );
-      if (!picked) {
-        return;
-      }
+      if (!picked) return;
       repoName = picked.label;
     }
 
     const safeName = validateRepoName(repoName);
-    await this.queue.enqueue(async () => {
-      this.statusService.setRefreshing(`cloning ${safeName}...`);
-      try {
-        const result = await runStreamingWithProgress({
-          title: `Repo Nexus: Cloning "${safeName}"...`,
-          args: ['repo', 'clone', safeName],
-          cwd,
-          cliGateway: this.cliGateway,
-          configService: this.configService,
-          logger: this.logger,
-          cancellable: true,
-        });
-        if (!result.cancelled) {
-          await vscode.window.showInformationMessage(`Repo Nexus: Cloned "${safeName}".`);
-        }
-      } finally {
-        await this.statusService.refresh('repo-clone');
-      }
+    await executeQueuedCliCommand({
+      queue: this.queue,
+      statusService: this.statusService,
+      refreshingLabel: `cloning ${safeName}...`,
+      refreshReason: 'repo-clone',
+      title: `Repo Nexus: Cloning "${safeName}"...`,
+      args: ['repo', 'clone', safeName],
+      cwd,
+      cliGateway: this.cliGateway,
+      configService: this.configService,
+      logger: this.logger,
+      cancellable: true,
+      successMessage: `Repo Nexus: Cloned "${safeName}".`,
     });
   }
-}
-
-function extractRepoName(target: unknown): string | undefined {
-  if (typeof target === 'string' && target.trim().length > 0) {
-    return target;
-  }
-  if (
-    target !== null &&
-    typeof target === 'object' &&
-    'kind' in target &&
-    (target as RepoTreeNode).kind === 'repo'
-  ) {
-    return (target as RepoTreeNode).repo.name;
-  }
-  return undefined;
 }

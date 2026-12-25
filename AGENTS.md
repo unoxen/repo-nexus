@@ -16,16 +16,18 @@ Instructions and operational constraints for AI agents working within the `repo-
 
 ## 2. Testing & Verification Workflow
 Before proposing or committing changes:
-- **Linting**: Ensure shell scripts comply with ShellCheck:
+- **Linting & Test Isolation**: Ensure shell scripts comply with ShellCheck and unit tests remain self-contained:
   ```sh
-  shellcheck -s sh rnex lib/*.sh lib/commands/*.sh scripts/*.sh scripts/githooks/* tests/*.sh tests/suites/*.sh plugins/*/*.sh plugins/*/*/*.sh
+  shellcheck -s sh rnex lib/*.sh lib/*/*.sh lib/commands/*.sh scripts/*.sh scripts/githooks/* tests/*.sh tests/unit/*.sh tests/smoke/*.sh plugins/*/*.sh plugins/*/*/*.sh
+  sh scripts/check-test-isolation.sh --strict
   ```
 - **CLI Test Suite**: Run the automated test suite to ensure tests pass:
   ```sh
-  ./tests/test_cli.sh           # Run entire test suite (core + plugins)
-  ./tests/test_cli.sh core      # Run core engine test suites
-  ./tests/test_cli.sh plugins   # Run all plugin test suites
-  ./tests/test_cli.sh <name>    # Run specific suite or plugin (e.g., ./tests/test_cli.sh 01, ./tests/test_cli.sh claude)
+  ./tests/test_cli.sh                  # Run all unit modules + plugins + E2E smoke suite
+  ./tests/test_cli.sh core             # Run core module unit suites (tests/unit/*.sh)
+  ./tests/test_cli.sh plugins          # Run all plugin unit suites
+  ./tests/test_cli.sh smoke            # Run end-to-end integration smoke suite
+  ./tests/test_cli.sh --module <id>    # Run one module (e.g., yaml, sdk, plugin-vscode, smoke)
   sh plugins/<name>/tests/test_plugin.sh # Run a plugin test independently
   ```
 - **Documentation**: When updating docs or specs, verify the VitePress build:

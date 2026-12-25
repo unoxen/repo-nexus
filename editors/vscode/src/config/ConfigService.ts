@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { IConfigService } from '../contracts/IConfigService';
+import type { IConfigService } from '../contracts/interfaces';
 import {
   ConfigValidationError,
   type DisposableLike,

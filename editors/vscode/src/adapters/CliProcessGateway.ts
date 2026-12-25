@@ -1,7 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import type { ICliGateway } from '../contracts/ICliGateway';
-import type { IConfigService } from '../contracts/IConfigService';
-import type { ILogger } from '../contracts/ILogger';
+import type { ICliGateway, IConfigService, ILogger } from '../contracts/interfaces';
 import {
   CliNotFoundError,
   WorkspaceUntrustedError,
@@ -17,7 +15,11 @@ const MAX_STREAM_RETAINED_BYTES = 256 * 1024;
 const STREAM_TRUNCATION_BANNER = '...[output truncated to last 256 KiB]...\n';
 const HEALTH_CHECK_TIMEOUT_MS = 10_000;
 const GIT_DIRTY_TIMEOUT_MS = 5_000;
-const SIGKILL_GRACE_MS = 1500;
+const DEFAULT_SIGKILL_GRACE_MS = 1500;
+
+export interface CliProcessGatewayOptions {
+  readonly sigkillGraceMs?: number;
+}
 
 interface CappedStreamBuffer {
   value: string;
@@ -55,15 +57,20 @@ export class CliProcessGateway implements ICliGateway {
   private readonly configService: IConfigService;
   private readonly logger: ILogger;
   private readonly isTrusted: () => boolean;
+  private readonly sigkillGraceMs: number;
 
   public constructor(
     configService: IConfigService,
     logger: ILogger,
     isTrusted: () => boolean = () => true,
+    options?: CliProcessGatewayOptions,
   ) {
     this.configService = configService;
     this.logger = logger;
     this.isTrusted = isTrusted;
+    const grace = options?.sigkillGraceMs;
+    this.sigkillGraceMs =
+      grace !== undefined && Number.isFinite(grace) && grace >= 0 ? grace : DEFAULT_SIGKILL_GRACE_MS;
   }
 
   public async checkHealth(cwd?: string): Promise<CliHealthResult> {
@@ -189,7 +196,7 @@ export class CliProcessGateway implements ICliGateway {
           if (!settled && isChildAlive()) {
             sendSignal('SIGKILL');
           }
-        }, SIGKILL_GRACE_MS);
+        }, this.sigkillGraceMs);
         killTimer.unref?.();
       };
 
@@ -261,6 +268,7 @@ export class CliProcessGateway implements ICliGateway {
     timeoutMs: number = GIT_DIRTY_TIMEOUT_MS,
     signal?: AbortSignal,
   ): Promise<boolean> {
+    this.assertTrusted();
     if (signal?.aborted) {
       return false;
     }

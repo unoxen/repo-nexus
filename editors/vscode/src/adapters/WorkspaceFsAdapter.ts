@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
-import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
+import type { IWorkspaceFs } from '../contracts/interfaces';
 import type { DisposableLike } from '../contracts/types';
 
 export class WorkspaceFsAdapter implements IWorkspaceFs {

@@ -30,19 +30,21 @@ permissions:
 
 jobs:
   changes:
-    name: Detect CLI Path Changes
+    name: Detect Changed Modules
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       cli_changed: ${{ steps.filter.outputs.cli_changed }}
+      modules: ${{ steps.filter.outputs.modules }}
+      run_smoke: ${{ steps.filter.outputs.run_smoke }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - name: Evaluate Changed Paths Against Non-CLI Exclusions
+      - name: Resolve Affected Test Modules & Smoke Gate
         id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -57,63 +59,47 @@ jobs:
           case "$REF_NAME" in
             refs/tags/vscode-*)
               echo "Detected VS Code extension tag ($REF_NAME); skipping CLI pipeline."
-              echo "cli_changed=false" >> "$GITHUB_OUTPUT"
+              {
+                echo "cli_changed=false"
+                echo "modules=[]"
+                echo "run_smoke=false"
+              } >> "$GITHUB_OUTPUT"
               exit 0
               ;;
           esac
 
-          # Return CLI-relevant files changed between two refs (excluding docs, editors, and non-CLI workflows)
-          diff_cli_paths() {
-            git diff --name-only "$1" "$2" -- \
-              . \
-              ':!docs' \
-              ':!editors' \
-              ':!.gitattributes' \
-              ':!.github/workflows/vscode-*' \
-              ':!.github/workflows/deploy-docs.yml'
-          }
-
-          CLI_CHANGED="true"
+          DIFF_BASE=""
+          FORCE_SMOKE_FLAG=""
 
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
             if git rev-parse --verify --quiet "origin/${BASE_REF}^{commit}" >/dev/null; then
-              MERGE_BASE="$(git merge-base "origin/${BASE_REF}" "$HEAD_SHA" || true)"
-              if [ -n "$MERGE_BASE" ]; then
-                CHANGED_FILES="$(diff_cli_paths "$MERGE_BASE" "$HEAD_SHA")"
-                if [ -z "$CHANGED_FILES" ]; then
-                  CLI_CHANGED="false"
-                fi
-              fi
+              DIFF_BASE="$(git merge-base "origin/${BASE_REF}" "$HEAD_SHA" || true)"
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
             case "$REF_NAME" in
               refs/tags/v[0-9]*)
-                PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${HEAD_SHA}^" 2>/dev/null || true)"
-                if [ -n "$PREV_TAG" ]; then
-                  CHANGED_FILES="$(diff_cli_paths "$PREV_TAG" "$HEAD_SHA")"
-                  if [ -z "$CHANGED_FILES" ]; then
-                    CLI_CHANGED="false"
-                  fi
-                fi
+                FORCE_SMOKE_FLAG="--force-smoke"
+                DIFF_BASE="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${HEAD_SHA}^" 2>/dev/null || true)"
                 ;;
               *)
                 if [ -n "$BEFORE_SHA" ] && \
                    [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && \
                    git rev-parse --verify --quiet "${BEFORE_SHA}^{commit}" >/dev/null; then
-                  CHANGED_FILES="$(diff_cli_paths "$BEFORE_SHA" "$HEAD_SHA")"
-                  if [ -z "$CHANGED_FILES" ]; then
-                    CLI_CHANGED="false"
-                  fi
+                  DIFF_BASE="$BEFORE_SHA"
                 fi
                 ;;
             esac
           fi
 
-          echo "CLI path changes detected: ${CLI_CHANGED}"
-          echo "cli_changed=${CLI_CHANGED}" >> "$GITHUB_OUTPUT"
+          if [ -n "$DIFF_BASE" ]; then
+            sh scripts/ci-changed-modules.sh --base "$DIFF_BASE" --head "$HEAD_SHA" ${FORCE_SMOKE_FLAG:+$FORCE_SMOKE_FLAG} --github-output "$GITHUB_OUTPUT"
+          else
+            # Initial commit or unavailable baseline: evaluate all tracked CLI/plugin files
+            git ls-files | sh scripts/ci-changed-modules.sh --force-smoke --github-output "$GITHUB_OUTPUT"
+          fi
 
   lint:
-    name: ShellCheck Lint
+    name: ShellCheck & Isolation Lint
     needs: changes
     if: needs.changes.outputs.cli_changed == 'true'
     runs-on: ubuntu-latest
@@ -130,35 +116,86 @@ jobs:
           shellcheck -s sh \
             rnex \
             lib/*.sh \
+            lib/*/*.sh \
             lib/commands/*.sh \
             scripts/*.sh \
             scripts/githooks/* \
             plugins/*/*.sh \
             plugins/*/*/*.sh \
             tests/*.sh \
-            tests/suites/*.sh
+            tests/unit/*.sh \
+            tests/smoke/*.sh
+
+      - name: Check Unit Test Isolation
+        run: sh scripts/check-test-isolation.sh --strict
 
       - name: Validate Example Manifest Against JSON Schema
         run: node editors/vscode/scripts/validate-example-schema.mjs
 
-  test:
-    name: Automated Tests (${{ matrix.os }})
+  test-modules:
+    name: Module Unit Tests (${{ matrix.module }} / ${{ matrix.os }})
     needs: [changes, lint]
-    if: needs.changes.outputs.cli_changed == 'true'
+    if: needs.changes.outputs.cli_changed == 'true' && needs.changes.outputs.modules != '[]'
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        module: ${{ fromJson(needs.changes.outputs.modules) }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run Module Tests
+        run: |
+          chmod +x rnex tests/test_cli.sh
+          ./tests/test_cli.sh --module "${{ matrix.module }}"
+
+  test-smoke:
+    name: Integration Smoke Tests (${{ matrix.os }})
+    needs: [changes, lint]
+    if: needs.changes.outputs.cli_changed == 'true' && needs.changes.outputs.run_smoke == 'true'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Run Test Suite
+      - name: Run E2E Smoke Suite
         run: |
           chmod +x rnex tests/test_cli.sh
-          ./tests/test_cli.sh
+          ./tests/test_cli.sh smoke
+
+  test:
+    name: Automated Tests Gate
+    needs: [changes, lint, test-modules, test-smoke]
+    if: always() && needs.changes.outputs.cli_changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Verify All Scheduled Test Jobs Passed
+        env:
+          RES_LINT: ${{ needs.lint.result }}
+          RES_MODS: ${{ needs.test-modules.result }}
+          RES_SMOKE: ${{ needs.test-smoke.result }}
+        run: |
+          for r in "$RES_LINT" "$RES_MODS" "$RES_SMOKE"; do
+            case "$r" in
+              success|skipped) ;;
+              *)
+                printf 'Upstream check failed or cancelled (lint=%s, test-modules=%s, test-smoke=%s)\n' "$RES_LINT" "$RES_MODS" "$RES_SMOKE" >&2
+                exit 1
+                ;;
+            esac
+          done
 
   publish:
     name: Publish to npm & GitHub Packages

@@ -1,10 +1,12 @@
 import * as vscode from 'vscode';
-import type { ICliGateway } from '../contracts/ICliGateway';
-import type { ICommand } from '../contracts/ICommand';
-import type { IConfigService } from '../contracts/IConfigService';
-import type { ILogger } from '../contracts/ILogger';
-import type { IStatusService } from '../contracts/IStatusService';
-import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
+import type {
+  ICliGateway,
+  ICommand,
+  IConfigService,
+  ILogger,
+  IStatusService,
+  IWorkspaceFs,
+} from '../contracts/interfaces';
 import { InputValidationError } from '../contracts/types';
 import { requireWorkspaceRoot, runStreamingWithProgress } from './commandHelpers';
 

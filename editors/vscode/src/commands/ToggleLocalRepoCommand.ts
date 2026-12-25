@@ -1,14 +1,15 @@
 import * as vscode from 'vscode';
-import type { ICliGateway } from '../contracts/ICliGateway';
-import type { ICommand } from '../contracts/ICommand';
-import type { ILogger } from '../contracts/ILogger';
-import type { IStatusService } from '../contracts/IStatusService';
-import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
+import type {
+  ICliGateway,
+  ICommand,
+  ILogger,
+  IStatusService,
+  IWorkspaceFs,
+} from '../contracts/interfaces';
 import { CliExecutionError, InputValidationError, type MemberRepoStatus } from '../contracts/types';
 import { formatRepoDescription } from '../helpers/formatStatusBadge';
 import { validateRepoName } from '../utils/sanitizeCliArg';
-import type { RepoTreeNode } from '../views/NexusTreeProvider';
-import { OperationQueue, requireWorkspaceRoot } from './commandHelpers';
+import { OperationQueue, extractRepoTreeNode, requireWorkspaceRoot } from './commandHelpers';
 
 export class ToggleLocalRepoCommand implements ICommand {
   public readonly id = 'rnex.repo.toggleLocal';
@@ -67,13 +68,8 @@ export class ToggleLocalRepoCommand implements ICommand {
     target: unknown,
     repos: readonly MemberRepoStatus[],
   ): Promise<MemberRepoStatus | undefined> {
-    if (
-      target !== null &&
-      typeof target === 'object' &&
-      'kind' in target &&
-      (target as RepoTreeNode).kind === 'repo'
-    ) {
-      const targetRepo = (target as RepoTreeNode).repo;
+    const targetRepo = extractRepoTreeNode(target);
+    if (targetRepo) {
       return repos.find((r) => r.name === targetRepo.name) ?? targetRepo;
     }
 

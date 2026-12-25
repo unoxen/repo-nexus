@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import type { MemberRepoStatus, PluginStatus } from '../contracts/types';
 import { redactUrlCredentials, stripAnsi } from './sanitizeCliArg';
+import { scanYamlRepoFields } from './yamlSubset';
 
 export interface ParsedStatusOutput {
   readonly manifestPath?: string;
@@ -10,91 +11,6 @@ export interface ParsedStatusOutput {
   readonly missingAiContext: boolean;
   readonly repos: readonly MemberRepoStatus[];
   readonly plugins: readonly PluginStatus[];
-}
-
-function unquoteYamlScalar(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length >= 2) {
-    const first = trimmed[0];
-    const last = trimmed[trimmed.length - 1];
-    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-      return trimmed.slice(1, -1);
-    }
-  }
-  return trimmed;
-}
-
-function stripYamlInlineComment(line: string): string {
-  let quote: '"' | "'" | undefined;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\') {
-        i += 1;
-        continue;
-      }
-      if (ch === quote) {
-        quote = undefined;
-      }
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) {
-      return line.slice(0, i);
-    }
-  }
-  return line;
-}
-
-function scanYamlRepoFields(yamlContent: string): ReadonlyMap<string, ReadonlyMap<string, string>> {
-  const fields = new Map<string, Map<string, string>>();
-  const lines = yamlContent.split(/\r?\n/);
-  let inRepos = false;
-  let currentRepo: string | undefined;
-  let repoIndent = -1;
-
-  for (const rawLine of lines) {
-    const withoutComment = stripYamlInlineComment(rawLine);
-    if (withoutComment.trim().length === 0) {
-      continue;
-    }
-
-    const indent = rawLine.length - rawLine.trimStart().length;
-    const trimmed = withoutComment.trim();
-
-    if (indent === 0) {
-      inRepos = /^repos\s*:/.test(trimmed);
-      currentRepo = undefined;
-      repoIndent = -1;
-      continue;
-    }
-
-    if (!inRepos) {
-      continue;
-    }
-
-    if (repoIndent === -1 || indent <= repoIndent) {
-      const repoMatch = /^([A-Za-z0-9._-]+)\s*:/.exec(trimmed);
-      if (repoMatch?.[1]) {
-        currentRepo = repoMatch[1];
-        repoIndent = indent;
-        if (!fields.has(currentRepo)) {
-          fields.set(currentRepo, new Map());
-        }
-      } else {
-        currentRepo = undefined;
-      }
-      continue;
-    }
-
-    if (currentRepo && indent > repoIndent) {
-      const propMatch = /^([A-Za-z0-9._-]+)\s*:\s*(.*)$/.exec(trimmed);
-      if (propMatch?.[1]) {
-        fields.get(currentRepo)?.set(propMatch[1], unquoteYamlScalar(propMatch[2] ?? ''));
-      }
-    }
-  }
-
-  return fields;
 }
 
 export function parseVersionOutput(raw: string): string {

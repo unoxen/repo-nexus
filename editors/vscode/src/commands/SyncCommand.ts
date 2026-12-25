@@ -1,11 +1,16 @@
-import * as vscode from 'vscode';
-import type { ICliGateway } from '../contracts/ICliGateway';
-import type { ICommand } from '../contracts/ICommand';
-import type { IConfigService } from '../contracts/IConfigService';
-import type { ILogger } from '../contracts/ILogger';
-import type { IStatusService } from '../contracts/IStatusService';
-import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
-import { OperationQueue, requireWorkspaceRoot, runStreamingWithProgress } from './commandHelpers';
+import type {
+  ICliGateway,
+  ICommand,
+  IConfigService,
+  ILogger,
+  IStatusService,
+  IWorkspaceFs,
+} from '../contracts/interfaces';
+import {
+  OperationQueue,
+  executeQueuedCliCommand,
+  requireWorkspaceRoot,
+} from './commandHelpers';
 
 export class SyncCommand implements ICommand {
   public readonly id = 'rnex.sync';
@@ -35,24 +40,19 @@ export class SyncCommand implements ICommand {
 
   public async execute(): Promise<void> {
     const cwd = await requireWorkspaceRoot(this.statusService, this.workspaceFs);
-    await this.queue.enqueue(async () => {
-      this.statusService.setRefreshing('syncing...');
-      try {
-        const result = await runStreamingWithProgress({
-          title: 'Repo Nexus: Syncing workspace & AI context...',
-          args: ['sync', '-y'],
-          cwd,
-          cliGateway: this.cliGateway,
-          configService: this.configService,
-          logger: this.logger,
-          cancellable: true,
-        });
-        if (!result.cancelled) {
-          await vscode.window.showInformationMessage('Repo Nexus workspace synced.');
-        }
-      } finally {
-        await this.statusService.refresh('sync');
-      }
+    await executeQueuedCliCommand({
+      queue: this.queue,
+      statusService: this.statusService,
+      refreshingLabel: 'syncing...',
+      refreshReason: 'sync',
+      title: 'Repo Nexus: Syncing workspace & AI context...',
+      args: ['sync', '-y'],
+      cwd,
+      cliGateway: this.cliGateway,
+      configService: this.configService,
+      logger: this.logger,
+      cancellable: true,
+      successMessage: 'Repo Nexus workspace synced.',
     });
   }
 }

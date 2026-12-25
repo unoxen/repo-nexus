@@ -32,6 +32,11 @@ export interface MemberRepoStatus {
   readonly localPath?: string;
 }
 
+export interface RepoTreeNode {
+  readonly kind: 'repo';
+  readonly repo: MemberRepoStatus;
+}
+
 export interface PluginStatus {
   readonly name: string;
   readonly enabled: boolean;
@@ -73,6 +78,7 @@ export interface WorkspaceStatusSnapshot {
   readonly localManifestExists: boolean;
   readonly reposDir?: string;
   readonly syncOutOfDate: boolean;
+  readonly missingAiContext?: boolean;
   readonly repos: readonly MemberRepoStatus[];
   readonly plugins: readonly PluginStatus[];
   readonly contextFiles: readonly AiContextFileStatus[];

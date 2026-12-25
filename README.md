@@ -142,11 +142,11 @@ repo-nexus/
 ├── rnex                            # CLI entrypoint (pure POSIX /bin/sh)
 ├── lib/                            # Modular POSIX shell runtime modules & rnex-env.sh
 │   ├── core.sh                     # Terminal colors, logging, path & version helpers
-│   ├── yaml.sh                     # Two-level YAML parser & config mutators
+│   ├── yaml.sh & yaml/             # Two-level YAML parser, queries & config mutators
 │   ├── workspace.sh                # Workspace root discovery & auto-sync engine
 │   ├── repos.sh                    # Member repo path resolution & operations
 │   ├── plugins.sh                  # Plugin discovery, template & command engine
-│   ├── sdk.sh                      # Plugin Hook SDK & User Skill generator
+│   ├── sdk.sh & sdk/               # Plugin Hook SDK & User Skill generator
 │   ├── ai.sh                       # AI routing instructions, core .gitignore/.ignore & skills
 │   ├── hooks.sh                    # Declarative Git hooks & lifecycle event dispatcher
 │   ├── commands.sh                 # CLI subcommand module loader
@@ -171,9 +171,9 @@ repo-nexus/
 │   ├── install.sh                  # Zero-dependency standalone installer
 │   └── githooks/                   # Repository maintainer release hooks
 ├── tests/
-│   ├── test_cli.sh                 # Main test runner (core + per-plugin suites)
-│   ├── test_helper.sh              # Shared test harness and utilities
-│   └── suites/                     # Core CLI engine test suites (01–04)
+│   ├── test_cli.sh                 # Modular parallel test runner (--module, core, plugins, smoke)
+│   ├── unit/                       # Self-contained per-module unit tests
+│   └── smoke/                      # Minimal end-to-end CLI smoke suite
 └── README.md
 ```
 

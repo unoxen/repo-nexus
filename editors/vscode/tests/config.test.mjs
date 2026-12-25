@@ -1,10 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadSrcModule } from './helpers/testHarness.mjs';
+import { createRequire } from 'node:module';
 
-const { ConfigService, parseAndValidateConfig, DEFAULT_CONFIG } = loadSrcModule(
-  'config/ConfigService.ts',
-);
+const require = createRequire(import.meta.url);
+const Module = require('node:module');
+const origLoad = Module._load;
+Module._load = (req, p, m) => (req === 'vscode' ? {} : origLoad(req, p, m));
+const { ConfigService, parseAndValidateConfig, DEFAULT_CONFIG } = require('../.test-dist/config/ConfigService.js');
+Module._load = origLoad;
 
 describe('config/ConfigService', () => {
   it('returns frozen defaults when raw settings are omitted', () => {
@@ -31,50 +34,31 @@ describe('config/ConfigService', () => {
     assert.equal(valid.autoSyncOnManifestSave, true);
     assert.equal(valid.loggingLevel, 'debug');
 
-    assert.throws(
-      () => parseAndValidateConfig({ cliPath: 'rnex; echo pwn' }),
-      /shell metacharacters/,
-    );
-    assert.throws(
-      () => parseAndValidateConfig({ 'status.pollIntervalSeconds': -5 }),
-      /integer between 0 and 3600/,
-    );
-    assert.throws(
-      () => parseAndValidateConfig({ 'exec.timeoutSeconds': 2 }),
-      /integer between 5 and 3600/,
-    );
-    assert.throws(
-      () => parseAndValidateConfig({ 'exec.revealOutputOnRun': 'sometimes' }),
-      /must be one of/,
-    );
-    assert.throws(
-      () => parseAndValidateConfig({ 'logging.level': 'trace' }),
-      /must be one of/,
-    );
+    assert.throws(() => parseAndValidateConfig({ cliPath: 'rnex; echo pwn' }), /shell metacharacters/);
+    assert.throws(() => parseAndValidateConfig({ 'status.pollIntervalSeconds': -5 }), /integer between 0 and 3600/);
+    assert.throws(() => parseAndValidateConfig({ 'exec.timeoutSeconds': 2 }), /integer between 5 and 3600/);
+    assert.throws(() => parseAndValidateConfig({ 'exec.revealOutputOnRun': 'sometimes' }), /must be one of/);
+    assert.throws(() => parseAndValidateConfig({ 'logging.level': 'trace' }), /must be one of/);
   });
 
   it('reloads live configuration changes and notifies subscribers', () => {
     let raw = { 'logging.level': 'info' };
     let triggerChange;
-    const reader = {
+    const service = new ConfigService({
       readRaw: () => raw,
       onDidChange: (listener) => {
         triggerChange = listener;
         return { dispose() {} };
       },
-    };
-
-    const service = new ConfigService(reader);
+    });
     const seen = [];
     service.onDidChange((cfg) => seen.push(cfg.loggingLevel));
 
     raw = { 'logging.level': 'debug' };
     triggerChange();
-
     assert.equal(service.getConfig().loggingLevel, 'debug');
     assert.deepEqual(seen, ['debug']);
 
-    // Unchanged effective config must not re-notify listeners
     triggerChange();
     assert.deepEqual(seen, ['debug']);
     service.dispose();
@@ -84,18 +68,18 @@ describe('config/ConfigService', () => {
     let raw = { cliPath: 'rnex' };
     let triggerChange;
     const errors = [];
-    const reader = {
-      readRaw: () => raw,
-      onDidChange: (listener) => {
-        triggerChange = listener;
-        return { dispose() {} };
+    const service = new ConfigService(
+      {
+        readRaw: () => raw,
+        onDidChange: (listener) => {
+          triggerChange = listener;
+          return { dispose() {} };
+        },
       },
-    };
-
-    const service = new ConfigService(reader, (err) => errors.push(err));
+      (err) => errors.push(err),
+    );
     raw = { cliPath: '../bad/rnex' };
     triggerChange();
-
     assert.equal(errors.length, 1);
     assert.equal(service.getConfig().cliPath, 'rnex');
     service.dispose();

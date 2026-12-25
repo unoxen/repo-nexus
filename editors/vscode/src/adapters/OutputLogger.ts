@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import type { ILogger } from '../contracts/ILogger';
+import type { ILogger } from '../contracts/interfaces';
 import type { DisposableLike, LogLevel } from '../contracts/types';
 import { sanitizeForLog } from '../utils/sanitizeCliArg';
 

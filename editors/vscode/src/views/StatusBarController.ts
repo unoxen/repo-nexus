@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
-import type { IConfigService } from '../contracts/IConfigService';
-import type { IStatusService } from '../contracts/IStatusService';
+import type { IConfigService, IStatusService } from '../contracts/interfaces';
 import type { DisposableLike } from '../contracts/types';
 import { formatStatusBarPresentation } from '../helpers/formatStatusBadge';
 

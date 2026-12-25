@@ -70,6 +70,10 @@ jobs:
       - name: Bundle Extension
         run: npm run build
 
+      - name: Check Unit Test Isolation
+        working-directory: .
+        run: sh scripts/check-test-isolation.sh --strict
+
       - name: Run Extension Unit Tests
         run: npm test
 

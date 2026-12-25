@@ -1,9 +1,11 @@
 import * as path from 'node:path';
-import type { ICliGateway } from '../contracts/ICliGateway';
-import type { IConfigService } from '../contracts/IConfigService';
-import type { ILogger } from '../contracts/ILogger';
-import type { IStatusService } from '../contracts/IStatusService';
-import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
+import type {
+  ICliGateway,
+  IConfigService,
+  ILogger,
+  IStatusService,
+  IWorkspaceFs,
+} from '../contracts/interfaces';
 import {
   CliNotFoundError,
   WorkspaceUntrustedError,
@@ -382,6 +384,7 @@ export class StatusService implements IStatusService {
         localManifestExists: parsed.localManifestExists,
         ...(parsed.reposDir ? { reposDir: parsed.reposDir } : {}),
         syncOutOfDate: parsed.syncOutOfDate,
+        missingAiContext: parsed.missingAiContext,
         repos: enrichedRepos,
         plugins: parsed.plugins,
         contextFiles,

@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import type { IWorkspaceFs } from '../contracts/IWorkspaceFs';
+import type { IWorkspaceFs } from '../contracts/interfaces';
 
 export interface ResolvedWorkspaceRoot {
   readonly workspaceRoot: string;

@@ -1,19 +1,16 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { IStatusService } from '../contracts/IStatusService';
+import type { IStatusService } from '../contracts/interfaces';
 import type {
   AiContextFileStatus,
   DisposableLike,
-  MemberRepoStatus,
   PluginStatus,
+  RepoTreeNode,
 } from '../contracts/types';
 import { formatRepoDescription, getRepoContextValue } from '../helpers/formatStatusBadge';
 import { redactUrlCredentials } from '../utils/sanitizeCliArg';
 
-export interface RepoTreeNode {
-  readonly kind: 'repo';
-  readonly repo: MemberRepoStatus;
-}
+export type { RepoTreeNode };
 
 export type ContextTreeNode =
   | { readonly kind: 'group'; readonly groupId: 'context' | 'plugins'; readonly label: string }

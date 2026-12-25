@@ -100,7 +100,9 @@ if [ "$STRICT_ALL" -eq 1 ] || [ ! -f "$REPO_ROOT/tests/test_helper.sh" ]; then
     [ -n "$_phits" ] || continue
     while IFS= read -r _pline || [ -n "$_pline" ]; do
       [ -n "$_pline" ] || continue
+      # shellcheck disable=SC2016
       case "$_pline" in
+        *'"$PDIR/lib/'*|*'${PDIR}/lib/'*|*'"$PLUGIN_ROOT/lib/'*|*'${PLUGIN_ROOT}/lib/'*|*'../lib/'*|*"plugins/${_pname}/lib/"*) ;;
         *lib/*.sh*)
           _fail "plugins/${_pname}/tests/${_pf##*/} must not import core lib/: $_pline"
           ;;

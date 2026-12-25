@@ -10,7 +10,6 @@ import { OperationQueue } from './commands/commandHelpers';
 import { ExecCommand } from './commands/ExecCommand';
 import { InitCommand } from './commands/InitCommand';
 import { OpenLocalManifestCommand, OpenManifestCommand } from './commands/OpenManifestCommand';
-import { OpenOutputCommand } from './commands/OpenOutputCommand';
 import {
   OpenRepoInTerminalCommand,
   RevealRepoInExplorerCommand,
@@ -167,11 +166,11 @@ export function activate(context: vscode.ExtensionContext): void {
     new ExecCommand(cliGateway, configService, statusService, workspaceFs, logger),
     new OpenManifestCommand(statusService, workspaceFs),
     new OpenLocalManifestCommand(statusService, workspaceFs),
-    new OpenOutputCommand(logger),
     new OpenRepoInTerminalCommand(statusService, workspaceFs),
     new RevealRepoInExplorerCommand(statusService, workspaceFs),
     new StatusMenuCommand(statusService, logger),
   ]);
+  commandRegistry.registerOpenOutput('rnex.openOutput');
 
   const disposables: DisposableLike[] = [
     commandRegistry,

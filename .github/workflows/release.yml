@@ -173,13 +173,16 @@ jobs:
           shellcheck -s sh \
             rnex \
             lib/*.sh \
+            lib/*/*.sh \
             lib/commands/*.sh \
             scripts/*.sh \
             scripts/githooks/* \
             plugins/*/*.sh \
             plugins/*/*/*.sh \
             tests/*.sh \
-            tests/suites/*.sh
+            tests/unit/*.sh \
+            tests/smoke/*.sh
+          sh scripts/check-test-isolation.sh --strict
           ./tests/test_cli.sh
 
       - name: Create and push Git tag if releasing from an untagged commit

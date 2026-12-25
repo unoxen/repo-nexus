@@ -26,7 +26,7 @@ const manifestFiles = manifestFilesRaw
   .filter(Boolean);
 
 for (const file of manifestFiles) {
-  if (/^(node_modules|src|tests|scripts)\/|\.map$|\.vsix$/.test(file)) {
+  if (/^(node_modules|src|tests|scripts|\.test-dist)\/|\.map$|\.vsix$/.test(file)) {
     console.error(`Forbidden entry detected in VSIX allowlist: ${file}`);
     process.exit(1);
   }

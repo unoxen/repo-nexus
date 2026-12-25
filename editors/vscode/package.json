@@ -304,8 +304,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node esbuild.config.mjs",
+    "build:test": "node esbuild.config.mjs --test",
     "compile": "npm run typecheck && npm run build",
-    "test": "node --test tests/*.test.mjs",
+    "test": "npm run build:test && node --test tests/*.test.mjs tests/smoke/*.test.mjs",
     "package": "vsce package --no-dependencies",
     "verify:vsix": "node scripts/verify-vsix.mjs",
     "validate:schema": "node scripts/validate-example-schema.mjs",

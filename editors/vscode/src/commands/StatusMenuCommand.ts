@@ -1,7 +1,5 @@
 import * as vscode from 'vscode';
-import type { ICommand } from '../contracts/ICommand';
-import type { ILogger } from '../contracts/ILogger';
-import type { IStatusService } from '../contracts/IStatusService';
+import type { ICommand, ILogger, IStatusService } from '../contracts/interfaces';
 
 export const NPM_INSTALL_CMD = 'npm install -g repo-nexus';
 export const CURL_INSTALL_CMD =

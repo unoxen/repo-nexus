@@ -29,9 +29,10 @@ All shell scripts must pass [ShellCheck](https://www.shellcheck.net/) with **zer
   } > "$output_file"
   ```
 - **SC2115 (Guarded deletion)**: Always guard variable expansions in recursive removals (`rm -rf "${var:?}/subdir"`).
-- Run ShellCheck before submitting your pull request:
+- Run ShellCheck and unit test isolation verification before submitting your pull request:
   ```sh
-  shellcheck -s sh rnex lib/*.sh lib/commands/*.sh scripts/*.sh scripts/githooks/* tests/*.sh tests/suites/*.sh plugins/*/*/*.sh
+  shellcheck -s sh rnex lib/*.sh lib/*/*.sh lib/commands/*.sh scripts/*.sh scripts/githooks/* tests/*.sh tests/unit/*.sh tests/smoke/*.sh plugins/*/*.sh plugins/*/*/*.sh
+  sh scripts/check-test-isolation.sh --strict
   ```
 
 ### Strict Encapsulation & Agnostic Core
@@ -58,32 +59,32 @@ Before opening a pull request, run the full automated CLI test suite:
 ```sh
 ./tests/test_cli.sh
 ```
-The test suite executes isolated end-to-end tests across core engine modules (`tests/suites/`) and every independent plugin test suite (`plugins/*/tests/test_plugin.sh`).
+The test suite executes self-contained per-module unit tests (`tests/unit/*.sh` and `plugins/*/tests/test_plugin.sh`) plus the end-to-end integration smoke suite (`tests/smoke/test_smoke.sh`).
 
-You can run individual modular test suites or plugin suites:
+You can run individual modular unit suites, plugin suites, or the smoke suite:
 ```sh
-# Run core test suites only:
+# Run core unit test suites only:
 ./tests/test_cli.sh core
 
-# Run all plugin test suites only:
+# Run all plugin unit test suites only:
 ./tests/test_cli.sh plugins
 
-# Run a specific core suite by number or prefix:
-./tests/test_cli.sh 01
-./tests/test_cli.sh 02
+# Run the E2E smoke suite only:
+./tests/test_cli.sh smoke
 
-# Run a specific plugin test suite:
-./tests/test_cli.sh claude
-./tests/test_cli.sh llm-wiki
+# Run a specific module by id (see --list-modules):
+./tests/test_cli.sh --module yaml
+./tests/test_cli.sh --module plugin-claude
+./tests/test_cli.sh --module plugin-llm-wiki
 
 # Run a plugin test suite completely standalone:
 sh plugins/claude/tests/test_plugin.sh
 ```
 
 ### Adding Tests for New Features & Plugins
-- **Core CLI & Engine**: Add test assertions to the relevant suite under `tests/suites/01_core_cli.sh` .. `04_git_hooks.sh`.
-- **Plugins**: Maintain independent test suites inside `plugins/<name>/tests/test_plugin.sh`. Each plugin test suite must be runnable standalone and isolated from other plugins.
-- **Verification**: Run `./tests/test_cli.sh` to ensure all tests pass cleanly.
+- **Core CLI & Engine**: Add self-contained module unit tests to `tests/unit/<module>.sh` (stubbing external `lib/` dependencies so module tests stay isolated) and reserve end-to-end CLI flow assertions for `tests/smoke/test_smoke.sh`.
+- **Plugins**: Maintain independent self-contained unit tests inside `plugins/<name>/tests/test_plugin.sh` without importing `lib/` or other plugins.
+- **Verification**: Run `./scripts/check-test-isolation.sh --strict` and `./tests/test_cli.sh` to ensure all checks pass cleanly.
 
 ---
 

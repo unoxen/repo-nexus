@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
-import type { ICommand } from '../contracts/ICommand';
-import type { ILogger } from '../contracts/ILogger';
-import type { IStatusService } from '../contracts/IStatusService';
+import type { ICommand, ILogger, IStatusService } from '../contracts/interfaces';
+import { getAttentionReasons } from '../helpers/formatStatusBadge';
 
 export class StatusCommand implements ICommand {
   public readonly id = 'rnex.status';
@@ -40,11 +39,14 @@ export class StatusCommand implements ICommand {
           `Repo Nexus: ${String(snapshot.counts.cloned)}/${String(snapshot.counts.active)} active repositories synced.`,
         );
         break;
-      case 'attention':
+      case 'attention': {
+        const reasons = getAttentionReasons(snapshot);
+        const detail = reasons.length > 0 ? ` (${reasons.join(', ')})` : '';
         await vscode.window.showInformationMessage(
-          `Repo Nexus: ${String(snapshot.counts.cloned)}/${String(snapshot.counts.active)} active (${String(snapshot.counts.uncloned)} uncloned, ${String(snapshot.counts.dirty)} dirty).`,
+          `Repo Nexus: ${String(snapshot.counts.cloned)}/${String(snapshot.counts.active)} active${detail}.`,
         );
         break;
+      }
       case 'refreshing':
         break;
     }
