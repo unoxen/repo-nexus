@@ -24,7 +24,8 @@ find_workspace_dir() {
       printf '%s' "$_curr"
       return 0
     fi
-    _curr="$(dirname "$_curr")"
+    _curr="${_curr%/*}"
+    [ -n "$_curr" ] || _curr="/"
   done
   if [ -f "/$RNEX_CONFIG_FILE" ] || [ -f "/.rnex.yaml" ]; then
     printf '/'
@@ -45,9 +46,9 @@ get_config_sum() {
   _dir="${1:-${NEXUS_DIR:-.}}"
   _yaml="rnex.yaml"
   if [ -n "$CUSTOM_CONFIG" ]; then
-    _yaml="$(basename -- "$CUSTOM_CONFIG")"
+    _yaml="${CUSTOM_CONFIG##*/}"
   elif [ -n "$WORKSPACE_YAML" ]; then
-    _yaml="$(basename -- "$WORKSPACE_YAML")"
+    _yaml="${WORKSPACE_YAML##*/}"
   elif [ ! -f "$_dir/rnex.yaml" ] && [ -f "$_dir/.rnex.yaml" ]; then
     _yaml=".rnex.yaml"
   fi
@@ -92,7 +93,9 @@ try_find_workspace() {
   if [ -n "${CUSTOM_CONFIG:-}" ]; then
     _tfw_cfg="$(resolve_path "$CUSTOM_CONFIG" 2>/dev/null || true)"
     if [ -f "$_tfw_cfg" ]; then
-      _tfw_ws="$(cd -P -- "$(dirname -- "$_tfw_cfg")" 2>/dev/null && pwd -P)"
+      _tfw_cfg_dir="${_tfw_cfg%/*}"
+      [ -n "$_tfw_cfg_dir" ] || _tfw_cfg_dir="/"
+      _tfw_ws="$(cd -P -- "$_tfw_cfg_dir" 2>/dev/null && pwd -P)"
     fi
   elif [ -n "${NEXUS_DIR:-}" ]; then
     _tfw_ws="$NEXUS_DIR"
@@ -113,128 +116,50 @@ try_find_workspace() {
   return 0
 }
 
-# ----------------------------------------------------------------------------
-# rnex_has_symlink_component
-# Summary: Walks every path segment of a relative path under <root> and
-#          returns 0 if ANY existing segment (intermediate dir or leaf) is a
-#          symlink, or if the relative path is empty/absolute/contains '..'.
-#          Returns 1 when the path is clean (contains no symlink components).
-# @param $1: root - Base directory path.
-# @param $2: rel_path - Relative path beneath <root>.
-# @returns: 0 if a symlink or unsafe path is detected; 1 if clean.
-# @pure (Read-only filesystem inspection)
-# ----------------------------------------------------------------------------
-rnex_has_symlink_component() {
-  _rhsc_root="${1:-}"
-  _rhsc_rel="${2:-}"
-  [ -n "$_rhsc_root" ] && [ -d "$_rhsc_root" ] || return 0
-  [ -n "$_rhsc_rel" ] || return 0
-  case "$_rhsc_rel" in
-    /*) return 0 ;;
-  esac
-  case "/$_rhsc_rel/" in
-    */../*) return 0 ;;
-  esac
-
-  _rhsc_clean="$(clean_rel_subpath "$_rhsc_rel")"
-  [ -n "$_rhsc_clean" ] || return 0
-
-  _rhsc_cur="$(strip_trailing_slashes "$_rhsc_root")"
-  _rhsc_rem="$_rhsc_clean"
-  while [ -n "$_rhsc_rem" ]; do
-    case "$_rhsc_rem" in
-      */*)
-        _rhsc_seg="${_rhsc_rem%%/*}"
-        _rhsc_rem="${_rhsc_rem#*/}"
-        ;;
-      *)
-        _rhsc_seg="$_rhsc_rem"
-        _rhsc_rem=""
-        ;;
-    esac
-    [ -n "$_rhsc_seg" ] && [ "$_rhsc_seg" != "." ] || continue
-    [ "$_rhsc_seg" != ".." ] || return 0
-    if [ "$_rhsc_cur" = "/" ]; then
-      _rhsc_cur="/$_rhsc_seg"
-    else
-      _rhsc_cur="$_rhsc_cur/$_rhsc_seg"
-    fi
-    if [ -L "$_rhsc_cur" ]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-# ----------------------------------------------------------------------------
-# rnex_is_path_within_root
-# Summary: Verifies that <candidate> (relative to <root> or absolute) resolves
-#          canonically within <root>, rejecting '..' segments and symlinks
-#          that escape <root> (including symlinks to non-existent external files).
-# @param $1: candidate - Path to validate.
-# @param $2: root - Canonical containment root directory.
-# @param $3: allow_equal - Optional "1" to permit candidate == root (default 0).
-# @returns: 0 if contained within <root>; 1 otherwise.
-# @pure (Read-only filesystem inspection)
-# ----------------------------------------------------------------------------
-rnex_is_path_within_root() {
-  _riw_cand="${1:-}"
-  _riw_root="${2:-}"
-  _riw_allow_eq="${3:-0}"
-  [ -n "$_riw_cand" ] && [ -n "$_riw_root" ] || return 1
-
-  case "/$_riw_cand/" in
-    */../*) return 1 ;;
-  esac
-
-  _riw_root_canon="$(cd -P -- "$_riw_root" 2>/dev/null && pwd -P)" || return 1
-  case "$_riw_cand" in
-    /*) _riw_abs="$_riw_cand" ;;
-    *)
-      if [ "$_riw_root_canon" = "/" ]; then
-        _riw_abs="/$_riw_cand"
-      else
-        _riw_abs="$_riw_root_canon/$_riw_cand"
-      fi
-      ;;
-  esac
-  _riw_abs="$(strip_trailing_slashes "$_riw_abs")"
-  [ -n "$_riw_abs" ] || return 1
-
-  # Walk up to longest existing directory ancestor; fail closed on non-dir symlinks
-  _riw_probe="$_riw_abs"
-  _riw_tail=""
-  while [ ! -d "$_riw_probe" ]; do
-    [ ! -L "$_riw_probe" ] || return 1
-    _riw_b="$(basename -- "$_riw_probe")"
-    _riw_p="$(dirname -- "$_riw_probe")"
-    [ "$_riw_p" != "$_riw_probe" ] || return 1
-    if [ "$_riw_b" != "." ]; then
-      _riw_tail="${_riw_b}${_riw_tail:+/$_riw_tail}"
-    fi
-    _riw_probe="$_riw_p"
-  done
-  _riw_anc_canon="$(cd -P -- "$_riw_probe" 2>/dev/null && pwd -P)" || return 1
-  if [ "$_riw_anc_canon" = "/" ]; then
-    _riw_resolved="/${_riw_tail}"
-  else
-    _riw_resolved="${_riw_anc_canon}${_riw_tail:+/$_riw_tail}"
+# Write the standalone .rnex/bin/rnex-auto-sync.sh helper used by hooks and subshells
+# to rapidly verify workspace stamp checksum and trigger rnex sync on config changes.
+_write_auto_sync_script() {
+  _dir="${1:-$NEXUS_DIR}"
+  _bin_dir="$_dir/.rnex/bin"
+  mkdir -p "$_bin_dir"
+  _script="$_bin_dir/rnex-auto-sync.sh"
+  _was_bin_esc=""
+  if [ -n "${RNEX_BIN_PATH:-}" ]; then
+    _was_bin_esc="$(printf '%s' "$RNEX_BIN_PATH" | sed "s/'/'\\\\''/g")"
   fi
-  _riw_resolved="$(strip_trailing_slashes "$_riw_resolved")"
+  _was_tmp="$(rnex_mktemp_in "$_bin_dir" ".rnex_autosync")" || return 1
+  cat > "$_was_tmp" <<EOF
+#!/bin/sh
+set -e
+_ws="\$(cd "\$(dirname "\$0")/../.." 2>/dev/null && pwd -P)"
+_cfg=""
+if [ -f "\$_ws/rnex.yaml" ]; then
+  _cfg="rnex.yaml"
+elif [ -f "\$_ws/.rnex.yaml" ]; then
+  _cfg=".rnex.yaml"
+else
+  exit 0
+fi
 
-  if [ "$_riw_allow_eq" -eq 1 ] && [ "$_riw_resolved" = "$_riw_root_canon" ]; then
-    return 0
+_stamp="\$_ws/.rnex/sync_stamp"
+[ -f "\$_stamp" ] || exit 0
+_cur_sum="\$(cd "\$_ws" 2>/dev/null && cksum "\$_cfg" .local.rnex.yaml 2>/dev/null | cksum | awk '{print \$1, \$2}')"
+_saved_sum="\$(cat "\$_stamp" 2>/dev/null || true)"
+_rnex_installed_bin='${_was_bin_esc}'
+
+if [ "\$_cur_sum" != "\$_saved_sum" ]; then
+  if [ -n "\$_rnex_installed_bin" ] && [ -x "\$_rnex_installed_bin" ]; then
+    "\$_rnex_installed_bin" --ignore-hooks --config "\$_ws/\$_cfg" sync --no-prune -y --quiet
+  elif command -v rnex >/dev/null 2>&1; then
+    (cd "\$_ws" && rnex --ignore-hooks sync --no-prune -y --quiet)
   fi
-  if [ "$_riw_root_canon" = "/" ]; then
-    case "$_riw_resolved" in
-      /?*) return 0 ;;
-      *)   return 1 ;;
-    esac
-  fi
-  case "$_riw_resolved" in
-    "$_riw_root_canon"/?*) return 0 ;;
-    *) return 1 ;;
-  esac
+fi
+EOF
+  chmod +x "$_was_tmp"
+  _was_rc=0
+  rnex_atomic_write_file "$_script" "$_was_tmp" 0755 || _was_rc=$?
+  rm -f "$_was_tmp"
+  return "$_was_rc"
 }
 
 # ----------------------------------------------------------------------------
@@ -249,7 +174,7 @@ rnex_is_path_within_root() {
 # ----------------------------------------------------------------------------
 check_auto_sync() {
   if [ -n "${CUSTOM_CONFIG:-}" ]; then
-    _cas_cfg_base="$(basename -- "$CUSTOM_CONFIG")"
+    _cas_cfg_base="${CUSTOM_CONFIG##*/}"
     case "$_cas_cfg_base" in
       "$RNEX_CONFIG_FILE"|".rnex.yaml") ;;
       *) return 0 ;;
@@ -261,6 +186,10 @@ check_auto_sync() {
   # Only auto-reconcile workspaces already initialized/synced by the user
   [ -f "$_stamp" ] || return 0
   if [ "$(get_config_sum "$_ws")" != "$(cat "$_stamp" 2>/dev/null)" ]; then
+    if ! command -v cmd_sync >/dev/null 2>&1 && [ -n "${RNEX_LIB_DIR:-}" ] && [ -f "$RNEX_LIB_DIR/commands/sync.sh" ]; then
+      # shellcheck source=/dev/null
+      . "$RNEX_LIB_DIR/commands/sync.sh"
+    fi
     _prev_ignore="${RNEX_IGNORE_HOOKS:-0}"
     _prev_no_prune="${_RNEX_NO_PRUNE:-0}"
     RNEX_IGNORE_HOOKS=1

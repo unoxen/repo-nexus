@@ -408,26 +408,6 @@ yaml_get_repos_dir() {
   printf '%s' "$_ygrd_val"
 }
 
-# Return the absolute path to the member repositories root folder
-get_repos_root() {
-  _grr_dir="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
-  printf '%s/%s' "$_grr_dir" "$(yaml_get_repos_dir)"
-}
-
-# Resolve filesystem path for a specific member repository
-get_repo_path() {
-  _grp_name="$1"
-  _grp_custom="$(yaml_get "$_grp_name" "path" 2>/dev/null || true)"
-  if [ -n "$_grp_custom" ]; then
-    case "$_grp_custom" in
-      /*) printf '%s' "$_grp_custom" ;;
-      *)  printf '%s/%s' "${NEXUS_DIR:-${RNEX_ROOT:-.}}" "$_grp_custom" ;;
-    esac
-  else
-    printf '%s/%s' "$(get_repos_root)" "$_grp_name"
-  fi
-}
-
 # Extract all item keys defined under a given top-level section (e.g., 'repos' or 'plugins').
 # Handles block mappings ("  name:"), sequence items ("  - name"), and inline flow maps ("plugins: { a: true }").
 _yaml_section_keys() {

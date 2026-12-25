@@ -36,12 +36,15 @@ export RNEX_ROOT
 if [ -z "${RNEX_LIB_DIR:-}" ]; then
   _rnex_bin_cand=""
   if command -v rnex >/dev/null 2>&1; then
-    _rnex_bin_cand="$(dirname -- "$(command -v rnex)")"
+    _rnex_bin_cand="$(command -v rnex)"
+    _rnex_bin_cand="${_rnex_bin_cand%/*}"
+    [ -n "$_rnex_bin_cand" ] || _rnex_bin_cand="/"
   fi
   _renv_self_dir=""
   case "$0" in
     -*) ;;
-    *) _renv_self_dir="$(dirname -- "$0")" ;;
+    */*) _renv_self_dir="${0%/*}"; [ -n "$_renv_self_dir" ] || _renv_self_dir="/" ;;
+    *) _renv_self_dir="." ;;
   esac
   for _lib_cand in \
     "${RNEX_INSTALL_DIR:+$RNEX_INSTALL_DIR/lib}" \
@@ -62,21 +65,15 @@ if [ -z "${RNEX_LIB_DIR:-}" ]; then
   done
 fi
 
-# Source SDK helpers (which also bootstrap core.sh, yaml.sh, RNEX_REPOS_DIR, and REPOS_DIR)
+# Source core.sh and sdk.sh (sdk.sh bootstraps remaining helpers if needed)
+if [ -n "${RNEX_LIB_DIR:-}" ] && [ -f "$RNEX_LIB_DIR/core.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$RNEX_LIB_DIR/core.sh" 2>/dev/null || true
+fi
 if [ -n "${RNEX_LIB_DIR:-}" ] && [ -f "$RNEX_LIB_DIR/sdk.sh" ]; then
   # shellcheck source=/dev/null
   . "$RNEX_LIB_DIR/sdk.sh" 2>/dev/null || true
 else
-  if [ -n "${RNEX_LIB_DIR:-}" ] && [ -f "$RNEX_LIB_DIR/core.sh" ]; then
-    # shellcheck source=/dev/null
-    . "$RNEX_LIB_DIR/core.sh" 2>/dev/null || true
-    # shellcheck source=/dev/null
-    [ -f "$RNEX_LIB_DIR/yaml.sh" ] && . "$RNEX_LIB_DIR/yaml.sh" 2>/dev/null || true
-    # shellcheck source=/dev/null
-    [ -f "$RNEX_LIB_DIR/workspace.sh" ] && . "$RNEX_LIB_DIR/workspace.sh" 2>/dev/null || true
-    # shellcheck source=/dev/null
-    [ -f "$RNEX_LIB_DIR/repos.sh" ] && . "$RNEX_LIB_DIR/repos.sh" 2>/dev/null || true
-  fi
   RNEX_REPOS_DIR="${REPOS_DIR_REL:-repos}"
   [ -n "$RNEX_REPOS_DIR" ] || RNEX_REPOS_DIR="repos"
   REPOS_DIR="${REPOS_DIR:-$RNEX_ROOT/$RNEX_REPOS_DIR}"

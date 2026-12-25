@@ -13,20 +13,33 @@ set -e
 resolve_script_file() {
   _source="$1"
   while [ -L "$_source" ]; do
-    _dir="$(cd "$(dirname "$_source")" 2>/dev/null && pwd -P)"
+    case "$_source" in
+      */*) _s_parent="${_source%/*}"; [ -n "$_s_parent" ] || _s_parent="/" ;;
+      *)   _s_parent="." ;;
+    esac
+    _dir="$(cd -- "$_s_parent" 2>/dev/null && pwd -P)"
     _source="$(readlink "$_source")"
     case "$_source" in
       /*) ;;
       *)  _source="$_dir/$_source" ;;
     esac
   done
-  _dir="$(cd "$(dirname "$_source")" 2>/dev/null && pwd -P)"
-  printf '%s/%s' "$_dir" "$(basename -- "$_source")"
+  case "$_source" in
+    */*) _s_parent="${_source%/*}"; [ -n "$_s_parent" ] || _s_parent="/"; _s_base="${_source##*/}" ;;
+    *)   _s_parent="."; _s_base="$_source" ;;
+  esac
+  _dir="$(cd -- "$_s_parent" 2>/dev/null && pwd -P)"
+  if [ "$_dir" = "/" ]; then
+    printf '/%s' "$_s_base"
+  else
+    printf '%s/%s' "$_dir" "$_s_base"
+  fi
 }
 
 RNEX_BIN_PATH="$(resolve_script_file "$0")"
 export RNEX_BIN_PATH
-SCRIPT_LOCATION="$(dirname -- "$RNEX_BIN_PATH")"
+SCRIPT_LOCATION="${RNEX_BIN_PATH%/*}"
+[ -n "$SCRIPT_LOCATION" ] || SCRIPT_LOCATION="/"
 
 # Locate lib directory
 find_lib_dir() {
@@ -34,8 +47,11 @@ find_lib_dir() {
     printf '%s' "$RNEX_LIB_DIR"
     return 0
   fi
-  _sdir="$(dirname "$SCRIPT_LOCATION")"
-  for _cand in "$SCRIPT_LOCATION/lib" "$_sdir/lib" "$_sdir/../lib"; do
+  _sdir="${SCRIPT_LOCATION%/*}"
+  [ -n "$_sdir" ] || _sdir="/"
+  _sdir_parent="${_sdir%/*}"
+  [ -n "$_sdir_parent" ] || _sdir_parent="/"
+  for _cand in "$SCRIPT_LOCATION/lib" "$_sdir/lib" "$_sdir_parent/lib"; do
     if [ -d "$_cand" ]; then
       printf '%s' "$_cand"
       return 0
@@ -49,17 +65,10 @@ if [ -z "$RNEX_LIB_DIR" ]; then
   printf '\033[0;31m[✗]\033[0m Could not locate rnex library directory (lib/)\n' >&2
   exit 1
 fi
+export RNEX_LIB_DIR
 
-# Load modules
+# Always load core utilities first (fast-path commands like --version need nothing else)
 . "$RNEX_LIB_DIR/core.sh"
-. "$RNEX_LIB_DIR/yaml.sh"
-. "$RNEX_LIB_DIR/workspace.sh"
-. "$RNEX_LIB_DIR/repos.sh"
-. "$RNEX_LIB_DIR/plugins.sh"
-. "$RNEX_LIB_DIR/sdk.sh"
-. "$RNEX_LIB_DIR/ai.sh"
-. "$RNEX_LIB_DIR/hooks.sh"
-. "$RNEX_LIB_DIR/commands.sh"
 
 # ============================================================================
 # Entry Point & Option Parsing
@@ -141,6 +150,54 @@ while [ "$i" -lt "$ORIG_COUNT" ]; do
   esac
 done
 
+_subcmd="${1:-help}"
+
+# Fast-path version before loading heavy YAML/SDK/command modules
+case "$_subcmd" in
+  version|-v|--version)
+    printf 'rnex %s\n' "$RNEX_VERSION"
+    exit 0
+    ;;
+esac
+
+# Lazy-load only required libraries and the target subcommand module
+case "$_subcmd" in
+  help|-h|--help)
+    . "$RNEX_LIB_DIR/yaml.sh"
+    . "$RNEX_LIB_DIR/workspace.sh"
+    . "$RNEX_LIB_DIR/plugins.sh"
+    . "$RNEX_LIB_DIR/commands/system.sh"
+    ;;
+  completion)
+    . "$RNEX_LIB_DIR/yaml.sh"
+    . "$RNEX_LIB_DIR/workspace.sh"
+    . "$RNEX_LIB_DIR/plugins.sh"
+    . "$RNEX_LIB_DIR/commands/completion.sh"
+    ;;
+  *)
+    . "$RNEX_LIB_DIR/yaml.sh"
+    . "$RNEX_LIB_DIR/workspace.sh"
+    . "$RNEX_LIB_DIR/repos.sh"
+    . "$RNEX_LIB_DIR/plugins.sh"
+    . "$RNEX_LIB_DIR/sdk.sh"
+    . "$RNEX_LIB_DIR/ai.sh"
+    . "$RNEX_LIB_DIR/hooks.sh"
+    case "$_subcmd" in
+      init)                 . "$RNEX_LIB_DIR/commands/init.sh" ;;
+      install)              . "$RNEX_LIB_DIR/commands/system.sh" ;;
+      repo|clone|exec|list) . "$RNEX_LIB_DIR/commands/repo.sh" ;;
+      status)               . "$RNEX_LIB_DIR/commands/status.sh" ;;
+      sync)                 . "$RNEX_LIB_DIR/commands/sync.sh" ;;
+      plugin)
+        . "$RNEX_LIB_DIR/commands/sync.sh"
+        . "$RNEX_LIB_DIR/commands/plugin.sh"
+        ;;
+      _hook)                ;;
+      *)                    die "Unknown command: $_subcmd (try 'rnex help')" ;;
+    esac
+    ;;
+esac
+
 # Export workspace root and repos directory variables if inside a workspace
 if [ -n "$CUSTOM_CONFIG" ]; then
   _cfg_p="$(resolve_path "$CUSTOM_CONFIG" 2>/dev/null || true)"
@@ -149,16 +206,21 @@ if [ -n "$CUSTOM_CONFIG" ]; then
     export WORKSPACE_YAML
   fi
 fi
-_ws_cand="$(try_find_workspace 2>/dev/null || true)"
-if [ -n "$_ws_cand" ]; then
-  NEXUS_DIR="${NEXUS_DIR:-$_ws_cand}"
-  RNEX_ROOT="${RNEX_ROOT:-$_ws_cand}"
-  export NEXUS_DIR RNEX_ROOT
-  _yaml_resolve_files
-  REPOS_DIR_REL="$(yaml_get_repos_dir)"
-  REPOS_DIR="$(get_repos_root)"
-  export REPOS_DIR_REL REPOS_DIR
-fi
+case "$_subcmd" in
+  help|-h|--help|completion|init|install) ;;
+  *)
+    _ws_cand="$(try_find_workspace 2>/dev/null || true)"
+    if [ -n "$_ws_cand" ]; then
+      NEXUS_DIR="${NEXUS_DIR:-$_ws_cand}"
+      RNEX_ROOT="${RNEX_ROOT:-$_ws_cand}"
+      export NEXUS_DIR RNEX_ROOT
+      _yaml_resolve_files
+      REPOS_DIR_REL="$(yaml_get_repos_dir)"
+      REPOS_DIR="$(get_repos_root)"
+      export REPOS_DIR_REL REPOS_DIR
+    fi
+    ;;
+esac
 
 # Pre-flight auto-sync: reconcile workspace if configuration changed on disk.
 # Recovery, help, and read-only inspection subcommands are exempted so users

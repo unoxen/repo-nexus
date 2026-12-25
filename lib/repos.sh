@@ -141,45 +141,27 @@ validate_repo_target_path() {
   _vrt_raw="${1:-}"
   _vrt_ws="${2:-${NEXUS_DIR:-${RNEX_ROOT:-.}}}"
   _vrt_allow_leaf_sym="${3:-0}"
-  [ -n "$_vrt_raw" ] || return 1
+  rnex_is_path_within_root "$_vrt_raw" "$_vrt_ws" 0 "$_vrt_allow_leaf_sym"
+}
 
-  # Reject any '..' path segments up front
-  case "/$_vrt_raw/" in
-    */../*) return 1 ;;
-  esac
+# Return the absolute path to the member repositories root folder
+get_repos_root() {
+  _grr_dir="${NEXUS_DIR:-${RNEX_ROOT:-.}}"
+  printf '%s/%s' "$_grr_dir" "$(yaml_get_repos_dir)"
+}
 
-  _vrt_ws_canon="$(cd -P -- "$_vrt_ws" 2>/dev/null && pwd -P)" || return 1
-  _vrt_clean="$(strip_trailing_slashes "$_vrt_raw")"
-  [ -n "$_vrt_clean" ] || return 1
-
-  # Leaf symlink handling: allowed ONLY when caller explicitly passes allow_leaf_symlink=1
-  # (e.g. deletion paths cmd_repo_remove / prune_unlisted_repos). All other callers reject symlinks.
-  if [ -L "$_vrt_clean" ]; then
-    [ "$_vrt_allow_leaf_sym" -eq 1 ] || return 1
-    _vrt_parent="$(dirname -- "$_vrt_clean")"
-    _vrt_base="$(basename -- "$_vrt_clean")"
-    _vrt_parent_canon="$(cd -P -- "$_vrt_parent" 2>/dev/null && pwd -P)" || return 1
-    _vrt_resolved="$_vrt_parent_canon/$_vrt_base"
+# Resolve filesystem path for a specific member repository
+get_repo_path() {
+  _grp_name="$1"
+  _grp_custom="$(yaml_get "$_grp_name" "path" 2>/dev/null || true)"
+  if [ -n "$_grp_custom" ]; then
+    case "$_grp_custom" in
+      /*) printf '%s' "$_grp_custom" ;;
+      *)  printf '%s/%s' "${NEXUS_DIR:-${RNEX_ROOT:-.}}" "$_grp_custom" ;;
+    esac
   else
-    # Walk up until we find an existing ancestor directory and canonicalize it
-    _vrt_probe="$_vrt_clean"
-    _vrt_tail=""
-    while [ ! -d "$_vrt_probe" ]; do
-      [ ! -L "$_vrt_probe" ] || return 1
-      _vrt_b="$(basename -- "$_vrt_probe")"
-      _vrt_p="$(dirname -- "$_vrt_probe")"
-      [ "$_vrt_p" != "$_vrt_probe" ] || return 1
-      _vrt_tail="${_vrt_b}${_vrt_tail:+/$_vrt_tail}"
-      _vrt_probe="$_vrt_p"
-    done
-    _vrt_anc_canon="$(cd -P -- "$_vrt_probe" 2>/dev/null && pwd -P)" || return 1
-    _vrt_resolved="${_vrt_anc_canon}${_vrt_tail:+/$_vrt_tail}"
+    printf '%s/%s' "$(get_repos_root)" "$_grp_name"
   fi
-
-  case "$_vrt_resolved" in
-    "$_vrt_ws_canon"/?*) return 0 ;;
-    *) return 1 ;;
-  esac
 }
 
 # Resolve the absolute filesystem path for a member repository.
@@ -254,18 +236,6 @@ ensure_repos_dir() {
   [ -n "$REPOS_DIR" ] || REPOS_DIR="$(get_repos_root)"
   mkdir -p "$REPOS_DIR"
   [ -f "$REPOS_DIR/.gitkeep" ] || touch "$REPOS_DIR/.gitkeep"
-}
-
-# Pure POSIX check whether a directory contains zero entries (including dotfiles).
-_rnex_dir_is_empty() {
-  _rdie_dir="$1"
-  [ -d "$_rdie_dir" ] || return 1
-  for _rdie_entry in "$_rdie_dir"/* "$_rdie_dir"/.[!.]* "$_rdie_dir"/..?*; do
-    if [ -e "$_rdie_entry" ] || [ -L "$_rdie_entry" ]; then
-      return 1
-    fi
-  done
-  return 0
 }
 
 # Reconcile the repositories root directory (<reposDir>) by detecting and
@@ -374,7 +344,7 @@ EOF_PUR_LISTED
         rm -rf "${_pur_clean_entry:?}"
         log_ok "Removed deleted repo directory '$_pur_base' from $(basename -- "$_pur_rd_canon")"
       elif [ -d "$_pur_clean_entry" ]; then
-        if [ "$_pur_force" -eq 0 ] && ! _rnex_dir_is_empty "$_pur_clean_entry"; then
+        if [ "$_pur_force" -eq 0 ] && ! rnex_dir_is_empty "$_pur_clean_entry"; then
           log_warn "Preserving unlisted non-empty directory '$_pur_base' in $(basename -- "$_pur_rd_canon") (remove manually or pass --force)"
           continue
         fi

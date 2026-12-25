@@ -4,52 +4,6 @@
 # lib/commands/sync.sh — Workspace reconciliation and compilation
 # ============================================================================
 
-# Write the standalone .rnex/bin/rnex-auto-sync.sh helper used by hooks and subshells
-# to rapidly verify workspace stamp checksum and trigger rnex sync on config changes.
-_write_auto_sync_script() {
-  _dir="${1:-$NEXUS_DIR}"
-  _bin_dir="$_dir/.rnex/bin"
-  mkdir -p "$_bin_dir"
-  _script="$_bin_dir/rnex-auto-sync.sh"
-  _was_bin_esc=""
-  if [ -n "${RNEX_BIN_PATH:-}" ]; then
-    _was_bin_esc="$(printf '%s' "$RNEX_BIN_PATH" | sed "s/'/'\\\\''/g")"
-  fi
-  _was_tmp="$(rnex_mktemp_in "$_bin_dir" ".rnex_autosync")" || return 1
-  cat > "$_was_tmp" <<EOF
-#!/bin/sh
-set -e
-_ws="\$(cd "\$(dirname "\$0")/../.." 2>/dev/null && pwd -P)"
-_cfg=""
-if [ -f "\$_ws/rnex.yaml" ]; then
-  _cfg="rnex.yaml"
-elif [ -f "\$_ws/.rnex.yaml" ]; then
-  _cfg=".rnex.yaml"
-else
-  exit 0
-fi
-
-_stamp="\$_ws/.rnex/sync_stamp"
-[ -f "\$_stamp" ] || exit 0
-_cur_sum="\$(cd "\$_ws" 2>/dev/null && cksum "\$_cfg" .local.rnex.yaml 2>/dev/null | cksum | awk '{print \$1, \$2}')"
-_saved_sum="\$(cat "\$_stamp" 2>/dev/null || true)"
-_rnex_installed_bin='${_was_bin_esc}'
-
-if [ "\$_cur_sum" != "\$_saved_sum" ]; then
-  if [ -n "\$_rnex_installed_bin" ] && [ -x "\$_rnex_installed_bin" ]; then
-    "\$_rnex_installed_bin" --ignore-hooks --config "\$_ws/\$_cfg" sync --no-prune -y --quiet
-  elif command -v rnex >/dev/null 2>&1; then
-    (cd "\$_ws" && rnex --ignore-hooks sync --no-prune -y --quiet)
-  fi
-fi
-EOF
-  chmod +x "$_was_tmp"
-  _was_rc=0
-  rnex_atomic_write_file "$_script" "$_was_tmp" 0755 || _was_rc=$?
-  rm -f "$_was_tmp"
-  return "$_was_rc"
-}
-
 # Primary workspace reconciliation command:
 # Reconciles .gitignore / .ignore routing, AGENTS.md / provider instruction files,
 # core skills, AI instruction compilation, active plugins, Git hooks, and member
