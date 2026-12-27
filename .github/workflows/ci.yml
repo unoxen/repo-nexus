@@ -34,22 +34,20 @@ concurrency:
 
 jobs:
   changes:
-    name: Detect Changed Modules
+    name: Detect CLI Changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       cli_changed: ${{ steps.filter.outputs.cli_changed }}
-      modules: ${{ steps.filter.outputs.modules }}
-      run_smoke: ${{ steps.filter.outputs.run_smoke }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - name: Resolve Affected Test Modules & Smoke Gate
+      - name: Resolve Whether CLI Paths Changed
         id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -64,24 +62,18 @@ jobs:
           case "$REF_NAME" in
             refs/tags/vscode-*)
               echo "Detected VS Code extension tag ($REF_NAME); skipping CLI pipeline."
-              {
-                echo "cli_changed=false"
-                echo "modules=[]"
-                echo "run_smoke=false"
-              } >> "$GITHUB_OUTPUT"
+              echo "cli_changed=false" >> "$GITHUB_OUTPUT"
               exit 0
               ;;
           esac
 
           DIFF_BASE=""
-          FORCE_SMOKE_FLAG=""
 
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
             if git rev-parse --verify --quiet "origin/${BASE_REF}^{commit}" >/dev/null; then
               DIFF_BASE="$(git merge-base "origin/${BASE_REF}" "$HEAD_SHA" || true)"
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
-            FORCE_SMOKE_FLAG="--force-smoke"
             case "$REF_NAME" in
               refs/tags/v[0-9]*)
                 DIFF_BASE="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${HEAD_SHA}^" 2>/dev/null || true)"
@@ -97,10 +89,10 @@ jobs:
           fi
 
           if [ -n "$DIFF_BASE" ]; then
-            sh scripts/ci-changed-modules.sh --base "$DIFF_BASE" --head "$HEAD_SHA" ${FORCE_SMOKE_FLAG:+$FORCE_SMOKE_FLAG} --github-output "$GITHUB_OUTPUT"
+            sh scripts/ci-cli-changed.sh --base "$DIFF_BASE" --head "$HEAD_SHA" --github-output "$GITHUB_OUTPUT"
           else
             # Initial commit or unavailable baseline: evaluate all tracked CLI/plugin files
-            git ls-files | sh scripts/ci-changed-modules.sh --force-smoke --github-output "$GITHUB_OUTPUT"
+            git ls-files | sh scripts/ci-cli-changed.sh --github-output "$GITHUB_OUTPUT"
           fi
 
   lint:
@@ -143,78 +135,32 @@ jobs:
       - name: Validate Example Manifest Against JSON Schema
         run: node editors/vscode/scripts/validate-example-schema.mjs
 
-  test-modules:
-    name: Module Unit Tests (${{ matrix.module }} / ubuntu-latest)
+  # Always the full suite: unit modules stub cross-module dependencies, so only
+  # the complete run (unit + plugins + smoke) catches lib/ contract breaks.
+  test-suite:
+    name: Full Test Suite (${{ matrix.os }})
     needs: [changes, lint]
-    if: needs.changes.outputs.cli_changed == 'true' && needs.changes.outputs.modules != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    if: needs.changes.outputs.cli_changed == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        module: ${{ fromJson(needs.changes.outputs.modules) }}
+        os: [ubuntu-latest, macos-15-intel]
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Run Module Tests
+      - name: Run Full Test Suite
         run: |
           chmod +x rnex tests/test_cli.sh
-          ./tests/test_cli.sh --module "${{ matrix.module }}"
-
-  test-smoke:
-    name: Integration Smoke Tests (ubuntu-latest)
-    needs: [changes, lint]
-    if: needs.changes.outputs.cli_changed == 'true' && needs.changes.outputs.run_smoke == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Run E2E Smoke Suite
-        run: |
-          chmod +x rnex tests/test_cli.sh
-          ./tests/test_cli.sh smoke
-
-  test-macos:
-    name: macOS Parity Tests
-    needs: [changes, lint]
-    if: needs.changes.outputs.cli_changed == 'true' && (needs.changes.outputs.modules != '[]' || needs.changes.outputs.run_smoke == 'true')
-    runs-on: macos-15-intel
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Run Changed Modules & Smoke Gate on macOS
-        env:
-          MODULES_JSON: ${{ needs.changes.outputs.modules }}
-          RUN_SMOKE: ${{ needs.changes.outputs.run_smoke }}
-        run: |
-          set -eu
-          chmod +x rnex tests/test_cli.sh
-          _mods="$(printf '%s' "$MODULES_JSON" | tr -d '[]"[:space:]')"
-          _old_ifs="$IFS"
-          IFS=','
-          for _m in $_mods; do
-            [ -n "$_m" ] || continue
-            ./tests/test_cli.sh --module "$_m"
-          done
-          IFS="$_old_ifs"
-          if [ "$RUN_SMOKE" = "true" ]; then
-            ./tests/test_cli.sh smoke
-          fi
+          ./tests/test_cli.sh
 
   test:
     name: Automated Tests Gate
-    needs: [changes, lint, test-modules, test-smoke, test-macos]
+    needs: [changes, lint, test-suite]
     if: always() && needs.changes.outputs.cli_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -224,15 +170,14 @@ jobs:
       - name: Verify All Scheduled Test Jobs Passed
         env:
           RES_LINT: ${{ needs.lint.result }}
-          RES_MODS: ${{ needs.test-modules.result }}
-          RES_SMOKE: ${{ needs.test-smoke.result }}
-          RES_MACOS: ${{ needs.test-macos.result }}
+          RES_TESTS: ${{ needs.test-suite.result }}
         run: |
-          for r in "$RES_LINT" "$RES_MODS" "$RES_SMOKE" "$RES_MACOS"; do
+          for r in "$RES_LINT" "$RES_TESTS"; do
             case "$r" in
-              success|skipped) ;;
+              # The gate only runs when cli_changed is true, so neither job may be skipped
+              success) ;;
               *)
-                printf 'Upstream check failed or cancelled (lint=%s, test-modules=%s, test-smoke=%s, test-macos=%s)\n' "$RES_LINT" "$RES_MODS" "$RES_SMOKE" "$RES_MACOS" >&2
+                printf 'Upstream check failed, cancelled, or skipped (lint=%s, test-suite=%s)\n' "$RES_LINT" "$RES_TESTS" >&2
                 exit 1
                 ;;
             esac

@@ -24,25 +24,30 @@ _t_finish() {
   printf '  %d/%d Passed, %d FAILED\n====================================\n' "$_T_PASS" "$_T_TOT" "$_T_FAIL"; return 1
 }
 
-run_test "scripts: ci-changed-modules mapper covers updates, creates, deletes, and docs exclusion"
-_m_yaml="$(printf 'lib/yaml/query.sh\n' | sh "$DIR/scripts/ci-changed-modules.sh")"
-if ! printf '%s\n' "$_m_yaml" | grep -q 'modules=\["yaml"\]' || ! printf '%s\n' "$_m_yaml" | grep -q 'cli_changed=true'; then
-  fail "ci-changed-modules failed for lib/yaml/query.sh: $_m_yaml"; exit 1
-fi
-
-_m_vs="$(printf 'plugins/vscode/lib/helpers.sh\n' | sh "$DIR/scripts/ci-changed-modules.sh")"
-printf '%s\n' "$_m_vs" | grep -q 'modules=\["plugin-vscode"\]' || {
-  fail "ci-changed-modules failed for plugin-vscode: $_m_vs"; exit 1
+run_test "scripts: ci-cli-changed flags any non-excluded path and skips docs/editors-only changes"
+_cc() { printf '%b' "$1" | sh "$DIR/scripts/ci-cli-changed.sh"; }
+# lib/yaml/query.sh is the regression case: it previously selected only the yaml module
+for _cc_in in 'lib/yaml/query.sh\n' 'plugins/vscode/lib/helpers.sh\n' 'rnex\n' 'Makefile\n' \
+              'docs/guide.md\nlib/sdk/provider.sh\n'; do
+  _cc_out="$(_cc "$_cc_in")"
+  [ "$_cc_out" = "cli_changed=true" ] || {
+    fail "ci-cli-changed should flag CLI change for '$_cc_in', got: $_cc_out"; exit 1
+  }
+done
+for _cc_in in 'docs/guide.md\neditors/vscode/src/extension.ts\n' \
+              '.github/workflows/vscode-ci.yml\n.gitattributes\n' ''; do
+  _cc_out="$(_cc "$_cc_in")"
+  [ "$_cc_out" = "cli_changed=false" ] || {
+    fail "ci-cli-changed should skip non-CLI paths '$_cc_in', got: $_cc_out"; exit 1
+  }
+done
+_cc_gh="$_T_TMP/gh-out"
+printf 'lib/core.sh\n' | sh "$DIR/scripts/ci-cli-changed.sh" --github-output "$_cc_gh" >/dev/null
+[ "$(cat "$_cc_gh")" = "cli_changed=true" ] || {
+  fail "ci-cli-changed --github-output wrote unexpected content: $(cat "$_cc_gh")"; exit 1
 }
-
-_m_docs="$(printf 'docs/guide.md\neditors/vscode/src/extension.ts\n' | sh "$DIR/scripts/ci-changed-modules.sh")"
-if ! printf '%s\n' "$_m_docs" | grep -q 'cli_changed=false' || ! printf '%s\n' "$_m_docs" | grep -q 'modules=\[\]'; then
-  fail "ci-changed-modules failed to skip docs/editors: $_m_docs"; exit 1
-fi
-
-_m_entry="$(printf 'rnex\n' | sh "$DIR/scripts/ci-changed-modules.sh")"
-if ! printf '%s\n' "$_m_entry" | grep -q 'run_smoke=true' || ! printf '%s\n' "$_m_entry" | grep -q 'modules=\["commands"\]'; then
-  fail "ci-changed-modules failed for rnex entrypoint: $_m_entry"; exit 1
+if sh "$DIR/scripts/ci-cli-changed.sh" --bogus </dev/null >/dev/null 2>&1; then
+  fail "ci-cli-changed should reject unknown options"; exit 1
 fi
 pass
 
