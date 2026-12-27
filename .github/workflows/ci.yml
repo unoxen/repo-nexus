@@ -185,7 +185,7 @@ jobs:
     name: macOS Parity Tests
     needs: [changes, lint]
     if: needs.changes.outputs.cli_changed == 'true' && (needs.changes.outputs.modules != '[]' || needs.changes.outputs.run_smoke == 'true')
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 10
     permissions:
       contents: read
