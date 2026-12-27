@@ -28,6 +28,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: cli-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
     name: Detect Changed Modules
@@ -140,17 +144,16 @@ jobs:
         run: node editors/vscode/scripts/validate-example-schema.mjs
 
   test-modules:
-    name: Module Unit Tests (${{ matrix.module }} / ${{ matrix.os }})
+    name: Module Unit Tests (${{ matrix.module }} / ubuntu-latest)
     needs: [changes, lint]
     if: needs.changes.outputs.cli_changed == 'true' && needs.changes.outputs.modules != '[]'
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         module: ${{ fromJson(needs.changes.outputs.modules) }}
     steps:
       - name: Checkout Code
@@ -162,17 +165,13 @@ jobs:
           ./tests/test_cli.sh --module "${{ matrix.module }}"
 
   test-smoke:
-    name: Integration Smoke Tests (${{ matrix.os }})
+    name: Integration Smoke Tests (ubuntu-latest)
     needs: [changes, lint]
     if: needs.changes.outputs.cli_changed == 'true' && needs.changes.outputs.run_smoke == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -182,9 +181,40 @@ jobs:
           chmod +x rnex tests/test_cli.sh
           ./tests/test_cli.sh smoke
 
+  test-macos:
+    name: macOS Parity Tests
+    needs: [changes, lint]
+    if: needs.changes.outputs.cli_changed == 'true' && (needs.changes.outputs.modules != '[]' || needs.changes.outputs.run_smoke == 'true')
+    runs-on: macos-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run Changed Modules & Smoke Gate on macOS
+        env:
+          MODULES_JSON: ${{ needs.changes.outputs.modules }}
+          RUN_SMOKE: ${{ needs.changes.outputs.run_smoke }}
+        run: |
+          set -eu
+          chmod +x rnex tests/test_cli.sh
+          _mods="$(printf '%s' "$MODULES_JSON" | tr -d '[]"[:space:]')"
+          _old_ifs="$IFS"
+          IFS=','
+          for _m in $_mods; do
+            [ -n "$_m" ] || continue
+            ./tests/test_cli.sh --module "$_m"
+          done
+          IFS="$_old_ifs"
+          if [ "$RUN_SMOKE" = "true" ]; then
+            ./tests/test_cli.sh smoke
+          fi
+
   test:
     name: Automated Tests Gate
-    needs: [changes, lint, test-modules, test-smoke]
+    needs: [changes, lint, test-modules, test-smoke, test-macos]
     if: always() && needs.changes.outputs.cli_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -196,12 +226,13 @@ jobs:
           RES_LINT: ${{ needs.lint.result }}
           RES_MODS: ${{ needs.test-modules.result }}
           RES_SMOKE: ${{ needs.test-smoke.result }}
+          RES_MACOS: ${{ needs.test-macos.result }}
         run: |
-          for r in "$RES_LINT" "$RES_MODS" "$RES_SMOKE"; do
+          for r in "$RES_LINT" "$RES_MODS" "$RES_SMOKE" "$RES_MACOS"; do
             case "$r" in
               success|skipped) ;;
               *)
-                printf 'Upstream check failed or cancelled (lint=%s, test-modules=%s, test-smoke=%s)\n' "$RES_LINT" "$RES_MODS" "$RES_SMOKE" >&2
+                printf 'Upstream check failed or cancelled (lint=%s, test-modules=%s, test-smoke=%s, test-macos=%s)\n' "$RES_LINT" "$RES_MODS" "$RES_SMOKE" "$RES_MACOS" >&2
                 exit 1
                 ;;
             esac
