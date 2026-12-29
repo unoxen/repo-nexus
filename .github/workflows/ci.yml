@@ -6,8 +6,9 @@
 #
 # Isolation Contract:
 # - Uses a fast `changes` path-filter job (instead of top-level `paths-ignore`)
-#   so GitHub Branch Protection checks resolve cleanly as Skipped (never stuck
-#   in "Waiting for status") on PRs touching only `docs/**` or `editors/**`.
+#   so GitHub Branch Protection checks resolve cleanly (never stuck in
+#   "Waiting for status") on PRs touching only `docs/**` or `editors/**`, while
+#   `Automated Tests Gate` still fails closed if `changes` itself errors.
 # - Restricts tag triggers to `v[0-9]*` (`!vscode-*`) so `vscode-v*` extension
 #   release tags never trigger CLI CI or npm/GitHub Packages publishing.
 # - Enforces a defense-in-depth path & tag guard inside `publish` prior to
@@ -28,8 +29,11 @@ on:
 permissions:
   contents: read
 
+# Only group pull_request runs; push runs get a unique group per run_id so
+# rapid pushes to main (e.g. a docs-only commit behind a CLI commit) can never
+# evict a queued push run from the 1-pending-run concurrency slot.
 concurrency:
-  group: cli-ci-${{ github.workflow }}-${{ github.ref }}
+  group: cli-ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -161,7 +165,7 @@ jobs:
   test:
     name: Automated Tests Gate
     needs: [changes, lint, test-suite]
-    if: always() && needs.changes.outputs.cli_changed == 'true'
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -169,23 +173,41 @@ jobs:
     steps:
       - name: Verify All Scheduled Test Jobs Passed
         env:
+          RES_CHANGES: ${{ needs.changes.result }}
+          CLI_CHANGED: ${{ needs.changes.outputs.cli_changed }}
           RES_LINT: ${{ needs.lint.result }}
           RES_TESTS: ${{ needs.test-suite.result }}
         run: |
-          for r in "$RES_LINT" "$RES_TESTS"; do
-            case "$r" in
-              # The gate only runs when cli_changed is true, so neither job may be skipped
-              success) ;;
-              *)
-                printf 'Upstream check failed, cancelled, or skipped (lint=%s, test-suite=%s)\n' "$RES_LINT" "$RES_TESTS" >&2
-                exit 1
-                ;;
-            esac
-          done
+          if [ "$RES_CHANGES" != "success" ]; then
+            printf 'Change detection job did not succeed (changes=%s)\n' "$RES_CHANGES" >&2
+            exit 1
+          fi
+          case "$CLI_CHANGED" in
+            false)
+              echo "No CLI paths changed; CLI test gate satisfied."
+              exit 0
+              ;;
+            true)
+              for r in "$RES_LINT" "$RES_TESTS"; do
+                case "$r" in
+                  # When cli_changed is true, neither lint nor test-suite may be skipped
+                  success) ;;
+                  *)
+                    printf 'Upstream check failed, cancelled, or skipped (changes=%s, lint=%s, test-suite=%s)\n' "$RES_CHANGES" "$RES_LINT" "$RES_TESTS" >&2
+                    exit 1
+                    ;;
+                esac
+              done
+              ;;
+            *)
+              printf 'Unexpected cli_changed output "%s" (changes=%s, lint=%s, test-suite=%s)\n' "$CLI_CHANGED" "$RES_CHANGES" "$RES_LINT" "$RES_TESTS" >&2
+              exit 1
+              ;;
+          esac
 
   publish:
     name: Publish to npm & GitHub Packages
-    needs: [changes, lint, test]
+    needs: [changes, lint, test-suite, test]
     concurrency:
       group: ci-publish
       cancel-in-progress: false
@@ -220,8 +242,8 @@ jobs:
           if [ -n "$BEFORE_SHA" ] && \
              [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && \
              git rev-parse --verify --quiet "${BEFORE_SHA}^{commit}" >/dev/null; then
-            CHANGED="$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" -- . ':!docs' ':!editors' ':!.gitattributes' ':!.github/workflows/vscode-*' ':!.github/workflows/deploy-docs.yml')"
-            if [ -z "$CHANGED" ]; then
+            RESULT="$(sh scripts/ci-cli-changed.sh --base "$BEFORE_SHA" --head "$HEAD_SHA")"
+            if [ "$RESULT" != "cli_changed=true" ]; then
               echo "Skipping publish: zero CLI paths changed between ${BEFORE_SHA} and ${HEAD_SHA}."
               ELIGIBLE="false"
             fi
