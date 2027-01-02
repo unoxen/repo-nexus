@@ -64,11 +64,12 @@ _status_config() {
 }
 
 _status_git_hooks() {
-  _git_dir_label=".git"
-  if git -C "$NEXUS_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    _git_dir="$(git -C "$NEXUS_DIR" rev-parse --git-dir 2>/dev/null || echo "$NEXUS_DIR/.git")"
-    _git_dir_label="${_git_dir##*/}"
+  if ! git -C "$NEXUS_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    printf '  %b○%b Git Hooks:     not a Git repository (skipped)\n\n' "$_DIM" "$_NC"
+    return 0
   fi
+  _git_dir="$(git -C "$NEXUS_DIR" rev-parse --git-dir 2>/dev/null || echo "$NEXUS_DIR/.git")"
+  _git_dir_label="${_git_dir##*/}"
 
   _hooks_verify_rc=0
   hooks_verify_all "$NEXUS_DIR" || _hooks_verify_rc=$?

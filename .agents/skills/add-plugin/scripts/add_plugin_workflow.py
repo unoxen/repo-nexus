@@ -345,6 +345,9 @@ def _build_docs_prompt(p):
 
 11. `templates/rnex.example.yaml`:
     - Add a `{name}:` example block under `plugins:` matching sibling disabled providers.
+
+12. `editors/vscode/schemas/rnex.schema.json`:
+    - Add `"{name}": {{ "$ref": "#/definitions/aiProviderPlugin" }}` under `properties.plugins.properties`.
 """
     else:
         provider_updates = f"""
@@ -430,8 +433,9 @@ Checks to run:
 1. Syntax check & ShellCheck availability:
    - Run `sh -n` on all `.sh` files under `plugins/{name}/`.
    - Check `command -v shellcheck`. If installed, run `shellcheck -s sh` on all `.sh` files under `plugins/{name}/`. If not installed, note explicitly that `shellcheck` is not installed on PATH.
-2. Test isolation check:
+2. Test isolation & schema validation:
    - `sh scripts/check-test-isolation.sh --strict`
+   - `node editors/vscode/scripts/validate-example-schema.mjs`
 3. Plugin & CLI test suites:
    - `sh plugins/{name}/tests/test_plugin.sh`
    - `./tests/test_cli.sh --module plugin-{name}`

@@ -1,5 +1,5 @@
 name: grok
-version: 0.10.47
+version: 0.10.48
 description: xAI Grok integration (maintains GROK.md instructions and generates user skills in .grok/skills/)
 author: unoxen
 homepage: https://github.com/unoxen/repo-nexus

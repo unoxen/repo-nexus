@@ -93,6 +93,7 @@
         "gemini": { "$ref": "#/definitions/aiProviderPlugin" },
         "windsurf": { "$ref": "#/definitions/aiProviderPlugin" },
         "copilot": { "$ref": "#/definitions/aiProviderPlugin" },
+        "grok": { "$ref": "#/definitions/aiProviderPlugin" },
         "vscode": { "$ref": "#/definitions/vscodePlugin" },
         "llm-wiki": { "$ref": "#/definitions/llmWikiPlugin" }
       },

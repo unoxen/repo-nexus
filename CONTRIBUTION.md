@@ -17,7 +17,7 @@ Thank you for your interest in contributing to **Repo Nexus**! We welcome contri
   ```
 
 ### ShellCheck Linting
-All shell scripts must pass [ShellCheck](https://www.shellcheck.net/) with **zero warnings**:
+All shell scripts must pass [ShellCheck](https://www.shellcheck.net/) with **zero warnings** (install locally with `brew install shellcheck` on macOS or `apt-get install shellcheck` on Debian/Ubuntu):
 - **SC2016 (Quoting in single quotes)**: Ensure variables intended for literal output in scripts/heredocs are intentionally quoted, or use double quotes when expansion is expected.
 - **SC2129 (Multiple redirections)**: Group consecutive redirections into a single block:
   ```sh
@@ -48,7 +48,7 @@ When developing Repo Nexus locally, enable the maintainer Git hooks located in `
 ```sh
 git config core.hooksPath scripts/githooks
 # or via npm:
-npm run prepare
+npm run setup:hooks
 ```
 These maintainer hooks automatically:
 - Verify staged commits and ShellCheck compliance.
@@ -85,6 +85,13 @@ sh plugins/claude/tests/test_plugin.sh
 - **Core CLI & Engine**: Add self-contained module unit tests to `tests/unit/<module>.sh` (stubbing external `lib/` dependencies so module tests stay isolated) and reserve end-to-end CLI flow assertions for `tests/smoke/test_smoke.sh`.
 - **Plugins**: Maintain independent self-contained unit tests inside `plugins/<name>/tests/test_plugin.sh` without importing `lib/` or other plugins.
 - **Verification**: Run `./scripts/check-test-isolation.sh --strict` and `./tests/test_cli.sh` to ensure all checks pass cleanly.
+
+### Building Documentation
+When building or previewing the VitePress docs from a clean checkout, install Node dev dependencies first:
+```sh
+npm ci
+npm run docs:build
+```
 
 ---
 

@@ -16,7 +16,7 @@ Instructions and operational constraints for AI agents working within the `repo-
 
 ## 2. Testing & Verification Workflow
 Before proposing or committing changes:
-- **Linting & Test Isolation**: Ensure shell scripts comply with ShellCheck and unit tests remain self-contained:
+- **Linting & Test Isolation**: Ensure shell scripts comply with ShellCheck (install via `brew install shellcheck` on macOS or `apt-get install shellcheck` on Debian/Ubuntu) and unit tests remain self-contained:
   ```sh
   shellcheck -s sh rnex lib/*.sh lib/*/*.sh lib/commands/*.sh scripts/*.sh scripts/githooks/* tests/*.sh tests/unit/*.sh tests/smoke/*.sh plugins/*/*.sh plugins/*/*/*.sh
   sh scripts/check-test-isolation.sh --strict
@@ -30,7 +30,8 @@ Before proposing or committing changes:
   ./tests/test_cli.sh --module <id>    # Run one module (e.g., yaml, sdk, plugin-vscode, smoke)
   sh plugins/<name>/tests/test_plugin.sh # Run a plugin test independently
   ```
-- **Documentation**: When updating docs or specs, verify the VitePress build:
+- **Documentation**: When updating docs or specs, verify the VitePress build (run `npm ci` first on a clean checkout where `node_modules/` is absent):
   ```sh
+  npm ci          # first run on a clean checkout
   npm run docs:build
   ```

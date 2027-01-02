@@ -93,8 +93,10 @@ run_test "commands: repo, status, sync, init, and plugin isolation subshells"
   list_all_available_plugin_dirs() { printf ''; }
   # shellcheck source=lib/commands/status.sh
   . "$DIR/lib/commands/status.sh"
-  # Verify cmd_status exits 0 even when active plugin has no skills/hooks options
-  cmd_status >/dev/null || exit 20
+  # Verify cmd_status exits 0 and skips git hooks cleanly in a non-Git workspace
+  _st_out="$(cmd_status)" || exit 20
+  printf '%s\n' "$_st_out" | grep -q 'not a Git repository (skipped)' || exit 26
+  if printf '%s\n' "$_st_out" | grep -q 'wrappers missing'; then exit 27; fi
   if (cmd_status --fix >/dev/null 2>&1); then exit 21; fi
 ) || { fail "status command checks failed ($?)"; exit 1; }
 
