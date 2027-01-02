@@ -45,6 +45,7 @@ rnex init [options] [directory]
 * `--cursor`: Enable Cursor plugin (`.cursorrules`, `.cursor/rules/`).
 * `--codex`: Enable OpenAI Codex plugin (`CODEX.md`, `.codex/skills/`).
 * `--gemini`: Enable Google Gemini plugin (`GEMINI.md`, `.agents/skills/`).
+* `--grok`: Enable xAI Grok plugin (`GROK.md`, `.grok/skills/`).
 * `--windsurf`: Enable Windsurf plugin (`.windsurfrules`, `.windsurf/rules/`).
 * `--vscode`: Enable VS Code plugin (generates `<name>.code-workspace` via `plugins.vscode.codeWorkspace`).
 * `--llm-wiki`: Enable LLM Wiki plugin (`plugins.llm-wiki.wikiDir`, `plugins.llm-wiki.sources`).

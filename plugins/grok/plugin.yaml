@@ -1,0 +1,21 @@
+name: grok
+version: 0.10.47
+description: xAI Grok integration (maintains GROK.md instructions and generates user skills in .grok/skills/)
+author: unoxen
+homepage: https://github.com/unoxen/repo-nexus
+instruction_file: GROK.md
+skill_dir: .grok/skills
+hooks_file: .grok/hooks/rnex.json
+hooks_mode: standalone
+hooks_style: envelope
+hooks_events: "sessionStart:SessionStart SessionStart:SessionStart sessionEnd:SessionEnd SessionEnd:SessionEnd userPromptSubmit:UserPromptSubmit UserPromptSubmit:UserPromptSubmit preToolUse:PreToolUse PreToolUse:PreToolUse postToolUse:PostToolUse PostToolUse:PostToolUse stop:Stop Stop:Stop"
+
+config_defaults:
+  skills: true
+
+config_descriptions:
+  skills: "true|false        (generate user skills in {skill_dir})"
+  hooks: "event map         (configure AI provider lifecycle hooks, e.g. SessionStart)"
+
+instructions:
+  - instructions/rnex-grok-integration.md: .rnex/plugins/grok/instructions/rnex-grok-integration.md

@@ -127,6 +127,12 @@ plugins:
     hooks:
       SessionStart:
         - "rnex sync --quiet"
+  grok:
+    enabled: false
+    skills: true
+    hooks:
+      SessionStart:
+        - "rnex sync --quiet"
   # VS Code multi-root workspace integration (.code-workspace generation & .gitignore ownership)
   # - folders: Optional explicit folder list (replaces default root + enabled repos; atomic .local.rnex.yaml > rnex.yaml)
   # - codeWorkspace.name: Base filename for <name>.code-workspace (default: "rnex")

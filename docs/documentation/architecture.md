@@ -84,7 +84,7 @@ The `.rnex/` directory encapsulates active plugins, automation hooks, and agenti
 * **`.rnex/plugins/`**: Isolated directory per enabled plugin (`.rnex/plugins/<plugin-name>/`), encapsulating plugin `ai-instructions.md`, skills, rules, and commands without naming collisions.
 
 ### 3. Non-Destructive Delimited Merging & Permanent Routing
-Repo Nexus injects workspace routing rules into developer instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEX.md`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`) by isolating managed blocks inside explicit HTML comments:
+Repo Nexus injects workspace routing rules into developer instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEX.md`, `GROK.md`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`) by isolating managed blocks inside explicit HTML comments:
 
 ```markdown
 <!-- REPO-NEXUS:START -->

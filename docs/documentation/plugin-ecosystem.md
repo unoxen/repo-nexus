@@ -23,7 +23,7 @@ Member repositories live in the configured `reposDir` (default: `./repos/`) and 
 Repo Nexus decouples functional plugins from AI provider plugins:
 - **Core Skills (`skills/` $\rightarrow$ `.rnex/skills/`)**: Workspace-level capabilities owned by Repo Nexus core.
 - **Plugin Skills (`<plugin-dir>/skills/` $\rightarrow$ `.rnex/plugins/<plugin>/skills/`)**: Scoped domain skills owned exclusively by individual plugins.
-- **User Skills**: Provider plugins (`copilot`, `claude`, `codex`, `gemini`, `cursor`, and `windsurf`) project zero-logic user skill pointers into active provider directories using native `SKILL.md` bundles with YAML frontmatter in skill directories (`.github/skills/`, `.claude/skills/`, `.codex/skills/`, `.agents/skills/`) and flat files in rule directories (`.cursor/rules/`, `.windsurf/rules/`), redirecting AI assistants directly to the underlying agentic skills in `.rnex/`.
+- **User Skills**: Provider plugins (`copilot`, `claude`, `codex`, `gemini`, `grok`, `cursor`, and `windsurf`) project zero-logic user skill pointers into active provider directories using native `SKILL.md` bundles with YAML frontmatter in skill directories (`.github/skills/`, `.claude/skills/`, `.codex/skills/`, `.agents/skills/`, `.grok/skills/`) and flat files in rule directories (`.cursor/rules/`, `.windsurf/rules/`), redirecting AI assistants directly to the underlying agentic skills in `.rnex/`.
 
 ### 4. Extensible Plugin Command Engine
 Plugins can declare parameterized CLI commands in their `plugin.yaml`:
@@ -60,6 +60,7 @@ Plugins are not limited to built-in packages. Any external plugin directory on d
 | [`cursor`](../plugins/cursor) | AI Provider | Cursor IDE integration: maintains `.cursorrules`, `.cursorignore`, and generates user skills in `.cursor/rules/`. | [Read Guide](../plugins/cursor) |
 | [`gemini`](../plugins/gemini) | AI Provider | Google Gemini CLI & Antigravity IDE integration: maintains `GEMINI.md`, `.geminiignore`, and generates user skills in `.agents/skills/`. | [Read Guide](../plugins/gemini) |
 | [`copilot`](../plugins/copilot) | AI Provider | GitHub Copilot integration: maintains `.github/copilot-instructions.md` and generates user skills in `.github/skills/`. | [Read Guide](../plugins/copilot) |
+| [`grok`](../plugins/grok) | AI Provider | xAI Grok integration: maintains `GROK.md` and generates user skills in `.grok/skills/`. | [Read Guide](../plugins/grok) |
 | [`windsurf`](../plugins/windsurf) | AI Provider | Windsurf IDE integration: maintains `.windsurfrules` and generates user skills in `.windsurf/rules/`. | [Read Guide](../plugins/windsurf) |
 | [`vscode`](../plugins/vscode) | IDE Integration | VS Code & Cursor multi-root workspace integration: generates `<name>.code-workspace` (default `rnex.code-workspace`) with enabled-only filtering, read-only repo controls, custom `settings`, and automatic `.gitignore` management. | [Read Guide](../plugins/vscode) |
 

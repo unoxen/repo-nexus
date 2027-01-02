@@ -72,6 +72,7 @@ my-workspace/
 ├── CLAUDE.md                        # Permanent Claude Code routing file
 ├── CODEX.md                         # Permanent OpenAI Codex routing file
 ├── GEMINI.md                        # Permanent Google Gemini routing file
+├── GROK.md                          # Permanent xAI Grok routing file
 ├── .cursorrules                     # Permanent Cursor routing file
 ├── .windsurfrules                   # Permanent Windsurf routing file
 └── .github/copilot-instructions.md  # Permanent GitHub Copilot routing file

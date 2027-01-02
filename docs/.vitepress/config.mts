@@ -132,6 +132,7 @@ export default defineConfig({
             { text: 'Cursor', link: '/plugins/cursor' },
             { text: 'Google Gemini & Antigravity', link: '/plugins/gemini' },
             { text: 'GitHub Copilot', link: '/plugins/copilot' },
+            { text: 'xAI Grok', link: '/plugins/grok' },
             { text: 'Windsurf', link: '/plugins/windsurf' },
             { text: 'VS Code', link: '/plugins/vscode' }
           ]
@@ -197,6 +198,7 @@ export default defineConfig({
             { text: 'Cursor (.cursorrules)', link: '/plugins/cursor' },
             { text: 'Google Gemini (GEMINI.md)', link: '/plugins/gemini' },
             { text: 'GitHub Copilot (.github)', link: '/plugins/copilot' },
+            { text: 'xAI Grok (GROK.md)', link: '/plugins/grok' },
             { text: 'Windsurf (.windsurfrules)', link: '/plugins/windsurf' },
             { text: 'VS Code (.code-workspace)', link: '/plugins/vscode' }
           ]

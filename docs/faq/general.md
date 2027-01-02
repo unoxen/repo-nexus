@@ -114,7 +114,7 @@ This writes `enabled: false` for that repository into the local manifest file `.
 - **Targeted Navigation**: `AGENTS.md` acts as a lean router that directs AI coding assistants (Claude Code, Cursor, Codex, Gemini, Copilot, Windsurf) to specific workspace contracts, repository maps, and plugin documentation on demand.
 
 ### Are AI instruction files generated automatically by default?
-Yes, core routing files like `AGENTS.md` are established during `rnex init`. Specific provider tool configurations (e.g. `.cursor/rules/`, `.github/copilot-instructions.md`, `CLAUDE.md`) follow an **opt-in AI projection model**: they are generated and kept synchronized only when their corresponding provider plugins (`cursor`, `copilot`, `claude`, `gemini`, `codex`, `windsurf`) are enabled.
+Yes, core routing files like `AGENTS.md` are established during `rnex init`. Specific provider tool configurations (e.g. `.cursor/rules/`, `.github/copilot-instructions.md`, `CLAUDE.md`) follow an **opt-in AI projection model**: they are generated and kept synchronized only when their corresponding provider plugins (`cursor`, `copilot`, `claude`, `gemini`, `codex`, `grok`, `windsurf`) are enabled.
 
 ---
 

@@ -30,6 +30,7 @@ rnex init [options] [directory]
 | `--cursor` | | boolean | `false` | Enable Cursor plugin (`.cursorrules`, `.cursor/rules/`). |
 | `--codex` | | boolean | `false` | Enable OpenAI Codex plugin (`CODEX.md`, `.codex/skills/`). |
 | `--gemini` | | boolean | `false` | Enable Google Gemini plugin (`GEMINI.md`, `.agents/skills/`). |
+| `--grok` | | boolean | `false` | Enable xAI Grok plugin (`GROK.md`, `.grok/skills/`). |
 | `--windsurf` | | boolean | `false` | Enable Windsurf plugin (`.windsurfrules`, `.windsurf/rules/`). |
 | `--vscode` | | boolean | `false` | Enable VS Code plugin (generates `<name>.code-workspace` via `plugins.vscode.codeWorkspace`). |
 | `--llm-wiki` | | boolean | `false` | Enable LLM Wiki plugin (`wiki/`, `docs/`). |

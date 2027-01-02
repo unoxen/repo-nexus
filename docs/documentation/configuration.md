@@ -138,6 +138,12 @@ plugins:
     hooks:
       SessionStart:
         - "rnex sync --quiet"
+  grok:
+    enabled: false
+    skills: true
+    hooks:
+      SessionStart:
+        - "rnex sync --quiet"
 
   # Built-in VS Code / Cursor multi-root workspace plugin
   vscode:
@@ -204,7 +210,7 @@ Plugins provide specialized AI assistant integration, agentic skills, and domain
 | `plugins.<name>.enabled` | boolean | `false` | Enables or disables the plugin for the workspace (`rnex sync` installs enabled plugins into `.rnex/plugins/<name>/`). |
 | **`plugins.<name>.path`** | string | *(built-in)* | **External plugin location.** Relative (to workspace root) or absolute path to an external plugin directory (or its `plugin.yaml` manifest). Overrides built-in `plugins/<name>`. |
 | `plugins.<name>.skills` | boolean | `true` | Controls whether AI provider plugins generate user skill/rule pointers (`rnex-*`) for active skills. |
-| `plugins.<name>.hooks` | map | *(none)* | Strictly opt-in lifecycle hooks projected into provider manifests (`.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, `.github/hooks/rnex.json`, `.windsurf/hooks.json`). Canonical events like `SessionStart` are normalized automatically per provider schema. Cleanly removed when unconfigured. |
+| `plugins.<name>.hooks` | map | *(none)* | Strictly opt-in lifecycle hooks projected into provider manifests (`.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, `.github/hooks/rnex.json`, `.grok/hooks/rnex.json`, `.windsurf/hooks.json`). Canonical events like `SessionStart` are normalized automatically per provider schema. Cleanly removed when unconfigured. |
 | `plugins.<name>.<option>` | any | `config_defaults` | Plugin-specific configuration options defined in the plugin's `plugin.yaml` (e.g., `codeWorkspace` for [`vscode`](/plugins/vscode), `wikiDir` and `sources` for [`llm-wiki`](/plugins/llm-wiki)). |
 
 #### External Plugin Resolution (`plugins.<name>.path`)
